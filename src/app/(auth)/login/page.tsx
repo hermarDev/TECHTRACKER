@@ -81,7 +81,7 @@ export default function LoginPage() {
               Sign in to TechTracker
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              Use your institutional or registered account.
+              Sign in with your registered email and password.
             </p>
           </div>
 

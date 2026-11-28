@@ -28,7 +28,7 @@ export default async function Home() {
                 Monitor laboratories.
               </h1>
               <p className="mt-5 max-w-xl text-base leading-7 text-muted-foreground">
-                A single institutional portal for verified duty hours, technical tasks, and
+                A single portal for verified duty hours, technical tasks, and
                 room-by-unit laboratory condition audits — bounded strictly by college policy.
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-4">
