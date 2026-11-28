@@ -4,7 +4,7 @@ Compatibility rule: additions only. Existing paths, request fields, status value
 and response fields remain unchanged. Role checks continue to enforce preserved
 product scope.
 
-## Planned: `GET /api/attendance/current-duty`
+## Implemented: `GET /api/attendance/current-duty`
 
 Student-only endpoint. Uses the authenticated student's current database role and
 batch. `serverTime` is an RFC 3339 UTC timestamp; `shiftDate` is the current date
@@ -50,6 +50,9 @@ in Asia/Manila (`YYYY-MM-DD`), calculated by the server.
 - Missing/invalid session returns `401`; a non-student role returns `403`.
 - Duplicate open Time-In submissions return `409` and create no second record.
   Repeated Time-Out remains `409`, protected by the existing row lock.
+
+The backend serializes Time-In requests per student inside a database transaction
+and checks for any unclosed session before inserting a new attendance record.
 
 ## Already supported; no addition planned
 

@@ -288,13 +288,11 @@ async fn reports(
             );
             if admin_scope {
                 data_query
-                    .push(" AND (r.\"assignedAdminId\"=")
-                    .push_bind(&auth.0.sub)
-                    .push(" OR r.\"assignedAdminId\" IS NULL)");
+                    .push(" AND r.\"assignedAdminId\"=")
+                    .push_bind(&auth.0.sub);
                 count_query
-                    .push(" AND (r.\"assignedAdminId\"=")
-                    .push_bind(&auth.0.sub)
-                    .push(" OR r.\"assignedAdminId\" IS NULL)");
+                    .push(" AND r.\"assignedAdminId\"=")
+                    .push_bind(&auth.0.sub);
             }
             let total = count_query
                 .build()
@@ -539,9 +537,8 @@ async fn students_list(
     if auth.0.role == "ADMIN" {
         for query in [&mut count_query, &mut data_query] {
             query
-                .push(" AND (u.\"batchId\" IS NULL OR b.\"coordinatorId\"=")
-                .push_bind(&auth.0.sub)
-                .push(")");
+                .push(" AND b.\"coordinatorId\"=")
+                .push_bind(&auth.0.sub);
         }
     }
     let total: i64 = count_query
@@ -604,15 +601,14 @@ async fn students_patch(
             .bind(student_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
         let batch_id: Option<String> = row.try_get("batchId")?;
         if auth.0.role == "ADMIN" {
-            if let Some(batch_id) = &batch_id {
-                let coordinator: String =
-                    sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-                        .bind(batch_id)
-                        .fetch_one(&state.db)
-                        .await?;
-                if coordinator != auth.0.sub {
-                    return Err(AppError::Forbidden);
-                }
+            let batch_id = batch_id.as_deref().ok_or(AppError::Forbidden)?;
+            let coordinator: String =
+                sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
+                    .bind(batch_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            if coordinator != auth.0.sub {
+                return Err(AppError::Forbidden);
             }
         }
         sqlx::query("UPDATE \"User\" SET status='ACTIVE',\"verificationToken\"=NULL,\"verificationSentAt\"=NULL,\"updatedAt\"=NOW() WHERE id=$1")
@@ -637,15 +633,14 @@ async fn students_patch(
             .ok_or(AppError::NotFound)?;
     let current_batch: Option<String> = current.try_get("batchId")?;
     if auth.0.role == "ADMIN" {
-        if let Some(batch_id) = &current_batch {
-            let coordinator: String =
-                sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-                    .bind(batch_id)
-                    .fetch_one(&state.db)
-                    .await?;
-            if coordinator != auth.0.sub {
-                return Err(AppError::Forbidden);
-            }
+        let batch_id = current_batch.as_deref().ok_or(AppError::Forbidden)?;
+        let coordinator: String =
+            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
+                .bind(batch_id)
+                .fetch_one(&state.db)
+                .await?;
+        if coordinator != auth.0.sub {
+            return Err(AppError::Forbidden);
         }
     }
     let status = body.get("status").and_then(serde_json::Value::as_str);

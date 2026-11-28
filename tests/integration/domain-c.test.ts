@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import type { Role } from "@/lib/types";
-const BACKEND_URL = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8080";
+const BACKEND_URL = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8082";
 const DEMO_PASSWORD = "TechTrack@2026";
 const mockJson = vi.fn();
 let sessionCookie = "";

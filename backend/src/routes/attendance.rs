@@ -32,11 +32,111 @@ struct AccredPdfQuery {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/attendance/current-duty", get(current_duty))
         .route("/api/attendance", get(list).post(create))
         .route("/api/attendance/:id/review", post(review))
         .route("/api/attendance/:id/correct", post(correct))
         .route("/api/attendance/:id/escalate", post(escalate))
         .route("/api/attendance/accreditation-pdf", get(accreditation_pdf))
+}
+
+async fn current_duty(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>> {
+    if auth.0.role != "STUDENT" {
+        return Err(AppError::Forbidden);
+    }
+
+    let now = Utc::now();
+    let now_local = now.with_timezone(&manila_tz());
+    let shift_day = now_local.date_naive();
+    let batch_id = auth.0.batch_id.clone();
+    let schedules = match batch_id.as_deref() {
+        Some(batch_id) => {
+            sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
+                .bind(batch_id)
+                .fetch_all(&state.db)
+                .await?
+        }
+        None => Vec::new(),
+    };
+    let open_row = sqlx::query(
+        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL ORDER BY a.\"timeIn\" DESC LIMIT 1",
+    )
+    .bind(&auth.0.sub)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let open_session = open_row.as_ref().map(|row| {
+        json!({
+            "id": row.try_get::<String,_>("id").unwrap_or_default(),
+            "scheduleId": row.try_get::<Option<String>,_>("scheduleId").unwrap_or(None),
+            "timeIn": row.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
+            "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.with_timezone(&manila_tz()).date_naive().format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        })
+    });
+    let can_time_in = open_row.is_none() && batch_id.is_some() && !schedules.is_empty();
+    let can_time_out = open_row.is_some();
+    let current_minute = now_local.hour() as i32 * 60 + now_local.minute() as i32;
+    let warning = if let Some(row) = open_row.as_ref() {
+        let prior_shift = row
+            .try_get::<chrono::DateTime<Utc>, _>("shiftDate")
+            .ok()
+            .is_some_and(|date| date.with_timezone(&manila_tz()).date_naive() < shift_day);
+        let start_time = row.try_get::<Option<String>, _>("startTime").ok().flatten();
+        let end_time = row.try_get::<Option<String>, _>("endTime").ok().flatten();
+        let grace = row
+            .try_get::<Option<i32>, _>("graceMinutes")
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        if prior_shift {
+            Some("An open shift is from an earlier Manila date. Complete Time-Out and ask your coordinator to review its hours.".to_string())
+        } else if let (Some(start), Some(end)) = (start_time, end_time) {
+            (!schedule_window_contains(current_minute, &start, &end, grace)).then(|| {
+                "Time-Out is outside the schedule window; hours may be capped.".to_string()
+            })
+        } else {
+            Some("The open shift has no matching schedule; ask your coordinator to review its hours.".to_string())
+        }
+    } else if batch_id.is_none() {
+        Some("A batch assignment is required before Time-In.".to_string())
+    } else if schedules.is_empty() {
+        Some("No active schedule is available for your batch.".to_string())
+    } else if !schedules.iter().any(|row| {
+        let start = row.try_get::<String, _>("startTime").unwrap_or_default();
+        let end = row.try_get::<String, _>("endTime").unwrap_or_default();
+        let grace = row.try_get::<i32, _>("graceMinutes").unwrap_or(0);
+        schedule_window_contains(current_minute, &start, &end, grace)
+    }) {
+        Some("Time-In is outside the schedule window and will be marked irregular.".to_string())
+    } else {
+        None
+    };
+    let schedules_json: Vec<serde_json::Value> = schedules
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.try_get::<String,_>("id").unwrap_or_default(),
+                "label": row.try_get::<String,_>("label").unwrap_or_default(),
+                "startTime": row.try_get::<String,_>("startTime").unwrap_or_default(),
+                "endTime": row.try_get::<String,_>("endTime").unwrap_or_default(),
+                "graceMinutes": row.try_get::<i32,_>("graceMinutes").unwrap_or(0),
+                "batchId": row.try_get::<String,_>("batchId").unwrap_or_default(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "serverTime": now.to_rfc3339(),
+        "shiftDate": shift_day.format("%Y-%m-%d").to_string(),
+        "openSession": open_session,
+        "schedules": schedules_json,
+        "canTimeIn": can_time_in,
+        "canTimeOut": can_time_out,
+        "warning": warning,
+    })))
 }
 
 /// Philippines has no DST; a fixed UTC+8 offset is sufficient for local punch times.
@@ -135,6 +235,17 @@ fn attendance_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
         "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     })
+}
+
+pub(super) fn schedule_window_contains(
+    punch_minute: i32,
+    start_time: &str,
+    end_time: &str,
+    grace: i32,
+) -> bool {
+    let start_minute = schedule_minutes(start_time);
+    let end_minute = schedule_minutes(end_time);
+    (start_minute - grace..=end_minute + grace).contains(&punch_minute)
 }
 
 async fn list(
@@ -435,17 +546,21 @@ async fn create(
             ));
         }
 
-        // reject duplicate open time-in for today
+        // Serialize Time-In requests for this student, including simultaneous submissions.
+        let mut tx = state.db.begin().await?;
+        sqlx::query("SELECT id FROM \"User\" WHERE id=$1 FOR UPDATE")
+            .bind(&auth.0.sub)
+            .fetch_one(&mut *tx)
+            .await?;
         let open_exists = sqlx::query(
-            "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL AND \"shiftDate\"::date=$2",
+            "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL LIMIT 1",
         )
         .bind(&auth.0.sub)
-        .bind(shift_day)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?;
         if open_exists.is_some() {
             return Err(AppError::Conflict(
-                "An open attendance record already exists for today.".into(),
+                "An open attendance record already exists.".into(),
             ));
         }
 
@@ -492,18 +607,22 @@ async fn create(
             .bind(&key)
             .bind(is_irregular)
             .bind(irregular_reason.as_deref())
-            .execute(&state.db).await;
+            .execute(&mut *tx).await;
         if let Err(e) = insert {
+            let _ = tx.rollback().await;
             let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
             if let sqlx::Error::Database(db) = &e {
                 if db.code().as_deref() == Some("23505") {
                     return Err(AppError::Conflict(
-                        "An open attendance record already exists for today.".into(),
+                        "An open attendance record already exists.".into(),
                     ));
                 }
             }
             return Err(e.into());
         }
+        // Keep the evidence file if commit reports an error: the database may
+        // have committed before the connection failed to confirm it.
+        tx.commit().await?;
 
         crate::audit::write_audit_log(
             &state,
