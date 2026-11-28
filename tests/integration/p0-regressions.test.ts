@@ -300,7 +300,7 @@ describe("A8 fresh-database schema", () => {
 });
 
 describe("P0 F8 duplicate simultaneous time-ins", () => {
-  it("accepts exactly one of two concurrent time-ins for the same day", async () => {
+  it("rejects duplicate concurrent Time-In and repeated Time-Out requests", async () => {
     const student = await createVerifiedStudent("timein");
     const batch = await batchA();
     await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
@@ -326,5 +326,23 @@ describe("P0 F8 duplicate simultaneous time-ins", () => {
       where: { studentId: student.id, timeOut: null },
     });
     expect(open).toBe(1);
+
+    const acceptedResponse = responses.find((res) => res.status === 201);
+    expect(acceptedResponse).toBeDefined();
+    const acceptedBody = await jsonBody(acceptedResponse!);
+    const attendanceId = (acceptedBody.receipt as { id: string }).id;
+    expect(attendanceId).toBeTruthy();
+
+    const timeOut = () => {
+      const form = new FormData();
+      form.set("action", "TIME_OUT");
+      form.set("attendanceId", attendanceId);
+      form.set("photo", new Blob([PNG], { type: "image/png" }), "p0-time-out.png");
+      return api("/api/attendance", { method: "POST", body: form }, cookie);
+    };
+
+    expect((await timeOut()).status).toBe(200);
+    expect((await timeOut()).status).toBe(409);
+    expect(await prisma.attendanceLog.count({ where: { studentId: student.id, timeOut: null } })).toBe(0);
   });
 });

@@ -24,6 +24,7 @@ export function AuditPanel() {
   const [actionFilter, setActionFilter] = React.useState("");
   const [entityFilter, setEntityFilter] = React.useState("");
   const [exporting, setExporting] = React.useState(false);
+  const [exportError, setExportError] = React.useState("");
 
   const load = React.useCallback(async (targetPage: number, targetSize: number) => {
     const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
@@ -53,21 +54,39 @@ export function AuditPanel() {
 
   const exportCsv = async () => {
     setExporting(true);
+    setExportError("");
     try {
       const collected: AuditRow[] = [];
       const maxPages = 20;
+      let expectedTotal: number | null = null;
       for (let p = 1; p <= maxPages; p++) {
         const params = new URLSearchParams({ page: String(p), pageSize: "50" });
         if (search.trim()) params.set("search", search.trim());
         if (actionFilter.trim()) params.set("action", actionFilter.trim());
         if (entityFilter) params.set("entityType", entityFilter);
         const { ok, body } = await jsonFetch<{ data: AuditRow[]; total: number }>(`/api/superadmin/audit?${params}`);
-        if (!ok || !body.data || body.data.length === 0) break;
+        if (!ok) {
+          const reason = typeof body.error === "string" ? ` ${body.error}` : "";
+          throw new Error(`The audit export could not load page ${p}.${reason}`);
+        }
+        if (!Array.isArray(body.data) || !Number.isSafeInteger(body.total) || body.total < 0) {
+          throw new Error(`The audit export received an invalid response on page ${p}.`);
+        }
+        if (expectedTotal !== null && body.total !== expectedTotal) {
+          throw new Error("The audit log changed while it was being exported. Please try again.");
+        }
+        expectedTotal = body.total;
+        if (body.data.length === 0 && collected.length < expectedTotal) {
+          throw new Error(`The audit export stopped early on page ${p}. Please try again.`);
+        }
         collected.push(...body.data);
-        if (collected.length >= body.total) break;
+        if (collected.length >= expectedTotal) break;
+        if (p === maxPages) {
+          throw new Error("The audit export reached the 1,000-row limit. Narrow the filters and try again.");
+        }
       }
       if (collected.length === 0) {
-        toast.error("There are no audit rows to export with the current filters.");
+        setExportError("There are no audit rows to export with the current filters.");
         return;
       }
       const flat = collected.map((row) => ({
@@ -89,8 +108,8 @@ export function AuditPanel() {
       anchor.click();
       URL.revokeObjectURL(url);
       toast.success(`Audit log exported — ${flat.length} rows.`);
-    } catch {
-      toast.error("The audit export could not be generated.");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "The audit export could not be generated.");
     } finally {
       setExporting(false);
     }
@@ -165,6 +184,8 @@ export function AuditPanel() {
           </Button>
         </div>
       </div>
+
+      {exportError && <p role="alert" className="break-words text-sm text-destructive">{exportError}</p>}
 
       {rows.length === 0 ? (
         <EmptyState kind={search || actionFilter || entityFilter ? "filtered" : "empty"} title={search || actionFilter || entityFilter ? "No audit entries match these filters" : "No audit entries yet"} />
