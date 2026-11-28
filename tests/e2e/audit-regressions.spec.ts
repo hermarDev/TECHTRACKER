@@ -145,7 +145,7 @@ test("attendance rejection requires a visible remark before submitting", async (
   await page.goto("/admin/attendance");
   await page.getByRole("row", { name: /Audit Student/ }).getByRole("button", { name: "Reject" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Rejection remarks are mandatory.")).toBeVisible();
+  await expect(dialog.getByText("Review remarks are mandatory.")).toBeVisible();
   expect(submittedRemark).toBeNull();
   await dialog.getByLabel("Review remarks").fill("Photo does not show the required evidence.");
   await dialog.getByRole("button", { name: "Reject" }).click();

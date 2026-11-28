@@ -228,7 +228,7 @@ export default function AdminAttendancePage() {
       header: "Review remarks (required)",
       mobileLabel: "Review remarks (required)",
       render: (item) => item.status === "PENDING" ? (
-        <div className="min-w-48 space-y-1.5">
+        <div className="min-w-0 space-y-1.5 md:min-w-48">
           <Textarea
             rows={2}
             value={remarks[item.id] ?? ""}
@@ -239,7 +239,7 @@ export default function AdminAttendancePage() {
             aria-label={`Review remarks for ${item.student.fullName}`}
             aria-invalid={Boolean(remarkErrors[item.id])}
             aria-describedby={remarkErrors[item.id] ? `queue-remark-error-${item.id}` : undefined}
-            className="min-h-11 resize-y"
+            className="min-h-11 min-w-0 resize-y"
           />
           {remarkErrors[item.id] && <InlineError message={remarkErrors[item.id]} id={`queue-remark-error-${item.id}`} />}
         </div>

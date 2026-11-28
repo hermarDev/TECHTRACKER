@@ -165,6 +165,63 @@ beforeAll(async () => {
 // Route integration tests use the Rust HTTP API.
 // ===========================================================================
 
+describe("Domain C — GET /api/attendance/current-duty (student duty state)", () => {
+  it("returns server time, Manila shift date, current session, and active schedules for a student", async () => {
+    await authAs("STUDENT", studentId);
+    const response = await requestRust("/api/attendance/current-duty");
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(typeof body.serverTime).toBe("string");
+    expect(Number.isNaN(Date.parse(body.serverTime))).toBe(false);
+    const expectedShiftDate = new Date(Date.parse(body.serverTime) + 8 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    expect(body.shiftDate).toBe(expectedShiftDate);
+    expect(body.openSession === null || typeof body.openSession === "object").toBe(true);
+    expect(Array.isArray(body.schedules)).toBe(true);
+    for (const schedule of body.schedules as Array<Record<string, unknown>>) {
+      expect(schedule).toMatchObject({
+        id: expect.any(String),
+        label: expect.any(String),
+        startTime: expect.any(String),
+        endTime: expect.any(String),
+        graceMinutes: expect.any(Number),
+        batchId: expect.any(String),
+      });
+    }
+    expect(typeof body.canTimeIn).toBe("boolean");
+    expect(typeof body.canTimeOut).toBe("boolean");
+    expect(body.warning === null || typeof body.warning === "string").toBe(true);
+    if (body.openSession) {
+      expect(body.canTimeOut).toBe(true);
+      expect(body.canTimeIn).toBe(false);
+    }
+  });
+
+  it("requires authentication", async () => {
+    const response = await requestRust("/api/attendance/current-duty");
+    expect(response.status).toBe(401);
+  });
+
+  it.each([
+    ["ADMIN", () => adminId],
+    ["SUPERADMIN", () => superadminId],
+  ] as const)("denies %s access", async (role, getId) => {
+    await authAs(role, getId());
+    const response = await requestRust("/api/attendance/current-duty");
+    expect(response.status).toBe(403);
+  });
+});
+
+describe("Domain C — student coordinator boundary", () => {
+  it("returns 403 when a student requests the admin student directory", async () => {
+    await authAs("STUDENT", studentId);
+    const response = await requestRust("/api/admin/students?page=1&pageSize=15");
+    expect(response.status).toBe(403);
+  });
+});
+
 describe("Domain C — GET /api/inspections/rooms (A-Z ordering)", () => {
   it("returns rooms sorted A-Z with units sorted A-Z for an admin", async () => {
     await authAs("ADMIN", adminId);
