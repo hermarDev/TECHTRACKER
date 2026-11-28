@@ -14,6 +14,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
@@ -124,6 +125,7 @@ export default function AdminStudentsPage() {
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
+  const [verifyTarget, setVerifyTarget] = React.useState<Student | null>(null);
 
   const [wizardOpen, setWizardOpen] = React.useState(false);
   const [wizardStep, setWizardStep] = React.useState(1);
@@ -469,7 +471,7 @@ export default function AdminStudentsPage() {
                               type="button"
                               size="sm"
                               disabled={verifyingId === student.id}
-                              onClick={() => void verifyStudent(student)}
+                              onClick={() => setVerifyTarget(student)}
                             >
                               <BadgeCheck className="size-4" />
                               {verifyingId === student.id ? "Verifying…" : "Verify Pending"}
@@ -803,6 +805,23 @@ export default function AdminStudentsPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={verifyTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setVerifyTarget(null);
+        }}
+        title={verifyTarget ? `Verify ${verifyTarget.fullName}?` : ""}
+        description="This student account will be activated immediately and allowed to sign in."
+        confirmLabel="Verify & activate student"
+        cancelLabel="Cancel"
+        busy={verifyTarget !== null && verifyingId === verifyTarget.id}
+        onConfirm={async () => {
+          if (!verifyTarget) return;
+          await verifyStudent(verifyTarget);
+          setVerifyTarget(null);
+        }}
+      />
     </AppShell>
   );
 }

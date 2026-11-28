@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -57,6 +58,7 @@ export default function RoomChecklistPage() {
   const [photoErrors, setPhotoErrors] = React.useState<Record<string, string>>({});
   const [submitted, setSubmitted] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
   const [uploadingUnit, setUploadingUnit] = React.useState<string | null>(null);
 
   const draft = useDraftForm<InspectionDraft>(`techtracker-inspection-${roomId}`, {
@@ -480,12 +482,7 @@ export default function RoomChecklistPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => {
-                if (window.confirm("Reset session? This will clear all unit data and remarks. Are you sure?")) {
-                  draft.clearDraft();
-                  setSubmitted(false);
-                }
-              }}
+              onClick={() => setResetConfirmOpen(true)}
             >
               <RotateCcw className="size-4" />
               Reset session
@@ -499,6 +496,20 @@ export default function RoomChecklistPage() {
           </>
         )}
       </div>
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        onOpenChange={setResetConfirmOpen}
+        title="Discard checklist draft?"
+        description="This will clear all unsaved unit conditions, remarks, and summary notes for this room."
+        confirmLabel="Discard checklist draft"
+        cancelLabel="Keep editing"
+        variant="destructive"
+        onConfirm={() => {
+          draft.clearDraft();
+          setSubmitted(false);
+          setResetConfirmOpen(false);
+        }}
+      />
     </AppShell>
   );
 }

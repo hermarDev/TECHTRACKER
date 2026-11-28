@@ -3,6 +3,7 @@
 import * as React from "react";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { EvidencePreview } from "@/components/shell/EvidencePreview";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { toast } from "sonner";
@@ -57,6 +58,8 @@ export default function AdminAttendancePage() {
   const [statusFilter, setStatusFilter] = React.useState<string>("");
   const [isLoading, setIsLoading] = React.useState(true);
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
+  const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
+  const [approveBusy, setApproveBusy] = React.useState(false);
   const [correctDialogOpen, setCorrectDialogOpen] = React.useState<string | null>(null);
   const [correctTimeIn, setCorrectTimeIn] = React.useState("");
   const [correctTimeOut, setCorrectTimeOut] = React.useState("");
@@ -289,7 +292,7 @@ export default function AdminAttendancePage() {
                             </Button>
                             <Button
                               size="sm"
-                              onClick={() => void review(item.id, "APPROVED")}
+                              onClick={() => setApproveTargetId(item.id)}
                               disabled={item.status !== "PENDING"}
                             >
                               Approve
@@ -445,7 +448,7 @@ export default function AdminAttendancePage() {
                   </div>
                   <DialogFooter>
                     {reviewItem.status === "PENDING" && <>
-                      <Button onClick={() => void review(reviewItem.id, "APPROVED")}>Approve</Button>
+                      <Button onClick={() => setApproveTargetId(reviewItem.id)}>Approve</Button>
                       <Button variant="destructive" onClick={() => void review(reviewItem.id, "REJECTED")}>Reject</Button>
                     </>}
                     <Button variant="outline" onClick={() => setReviewItemId(null)}>
@@ -575,6 +578,28 @@ export default function AdminAttendancePage() {
           </Dialog>
         </CardContent>
       </section>
+
+      <ConfirmDialog
+        open={approveTargetId !== null}
+        onOpenChange={(open) => {
+          if (!open) setApproveTargetId(null);
+        }}
+        title="Approve attendance log?"
+        description="Recorded hours from this shift will be credited toward the student's 100-hour Pre-OJT total."
+        confirmLabel="Approve & credit hours"
+        cancelLabel="Cancel"
+        busy={approveBusy}
+        onConfirm={async () => {
+          if (!approveTargetId) return;
+          setApproveBusy(true);
+          try {
+            await review(approveTargetId, "APPROVED");
+          } finally {
+            setApproveBusy(false);
+            setApproveTargetId(null);
+          }
+        }}
+      />
     </AppShell>
   );
 }

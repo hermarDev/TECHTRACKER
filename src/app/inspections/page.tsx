@@ -7,6 +7,7 @@ import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Search, W
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -65,6 +66,7 @@ export default function InspectionsPage() {
   const [statusFilter, setStatusFilter] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = React.useState<InspectionRow | null>(null);
   const [roomSearch, setRoomSearch] = React.useState("");
   const [roomScope, setRoomScope] = React.useState<"ALL" | "ASSIGNED" | "OPEN">("ALL");
   const [showAllRooms, setShowAllRooms] = React.useState(false);
@@ -423,7 +425,7 @@ export default function InspectionsPage() {
                                 type="button"
                                 size="sm"
                                 disabled={busyId === row.id}
-                                onClick={() => void review(row.id)}
+                                onClick={() => setReviewTarget(row)}
                               >
                                 <CheckCircle2 className="size-4" />
                                 {busyId === row.id ? "Marking…" : "Admin Review"}
@@ -458,6 +460,26 @@ export default function InspectionsPage() {
           )}
         </section>
       </div>
+      <ConfirmDialog
+        open={reviewTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReviewTarget(null);
+        }}
+        title="Mark inspection as reviewed?"
+        description={
+          reviewTarget
+            ? `Inspection for ${reviewTarget.room.name} by ${reviewTarget.inspector.fullName} will be locked as Reviewed.`
+            : ""
+        }
+        confirmLabel="Mark as reviewed"
+        cancelLabel="Cancel"
+        busy={reviewTarget !== null && busyId === reviewTarget.id}
+        onConfirm={async () => {
+          if (!reviewTarget) return;
+          await review(reviewTarget.id);
+          setReviewTarget(null);
+        }}
+      />
     </AppShell>
   );
 }

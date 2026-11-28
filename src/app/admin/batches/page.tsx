@@ -6,6 +6,7 @@ import { CheckCircle2, CircleAlert, Layers, Pencil, PowerOff, Users } from "luci
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
@@ -101,6 +102,8 @@ export default function AdminBatchesPage() {
   const [wizardBusy, setWizardBusy] = React.useState(false);
 
   const [editing, setEditing] = React.useState<Batch | null>(null);
+  const [pendingToggle, setPendingToggle] = React.useState<Batch | null>(null);
+  const [toggleBusy, setToggleBusy] = React.useState(false);
   const [editDraft, setEditDraft] = React.useState({ name: "", section: "", academicYear: "" });
   const [editError, setEditError] = React.useState<string | null>(null);
   const [editFieldErrors, setEditFieldErrors] = React.useState({ name: "", section: "", academicYear: "" });
@@ -415,7 +418,7 @@ export default function AdminBatchesPage() {
                               <Pencil className="size-4" />
                               Edit
                             </Button>
-                            <Button type="button" variant="ghost" size="sm" onClick={() => void toggleActive(batch)}>
+                            <Button type="button" variant="ghost" size="sm" onClick={() => setPendingToggle(batch)}>
                               <PowerOff className="size-4" />
                               {batch.isActive ? "Deactivate" : "Activate"}
                             </Button>
@@ -730,6 +733,37 @@ export default function AdminBatchesPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={pendingToggle !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingToggle(null);
+        }}
+        title={
+          pendingToggle
+            ? `${pendingToggle.isActive ? "Deactivate" : "Activate"} batch “${pendingToggle.name}”?`
+            : ""
+        }
+        description={
+          pendingToggle?.isActive
+            ? "Students in this batch will no longer be able to log shifts against an inactive batch."
+            : "Students in this batch will be able to log shifts against this batch again."
+        }
+        confirmLabel={pendingToggle?.isActive ? "Deactivate batch" : "Activate batch"}
+        cancelLabel={pendingToggle?.isActive ? "Keep active" : "Cancel"}
+        variant={pendingToggle?.isActive ? "destructive" : "default"}
+        busy={toggleBusy}
+        onConfirm={async () => {
+          if (!pendingToggle) return;
+          setToggleBusy(true);
+          try {
+            await toggleActive(pendingToggle);
+          } finally {
+            setToggleBusy(false);
+            setPendingToggle(null);
+          }
+        }}
+      />
     </AppShell>
   );
 }

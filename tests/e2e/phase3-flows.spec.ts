@@ -302,13 +302,14 @@ test("Reset session asks for confirmation before discarding unit data", async ({
   await condition.selectOption("NEEDS_MAINTENANCE");
   await remarks.fill("Loose terminal block.");
 
-  page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("button", { name: "Reset session" }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Keep editing" }).click();
   await expect(condition).toHaveValue("NEEDS_MAINTENANCE");
   await expect(remarks).toHaveValue("Loose terminal block.");
 
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Reset session" }).click();
+  await page.getByRole("button", { name: "Discard checklist draft" }).click();
   await expect(condition).toHaveValue("FUNCTIONING");
   await expect(remarks).toHaveValue("");
 });

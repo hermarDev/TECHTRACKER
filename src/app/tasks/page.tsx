@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
@@ -90,6 +91,7 @@ export default function TasksPage() {
   const [attachments, setAttachments] = React.useState<File[]>([]);
   const [isSelfTaskSubmitting, setIsSelfTaskSubmitting] = React.useState(false);
   const [confirmingTaskId, setConfirmingTaskId] = React.useState<string | null>(null);
+  const [declineTarget, setDeclineTarget] = React.useState<Task | null>(null);
   const selfTaskFormRef = React.useRef<HTMLFormElement>(null);
 
   React.useEffect(() => {
@@ -589,7 +591,7 @@ export default function TasksPage() {
                                   size="sm"
                                   variant="outline"
                                   disabled={confirmingTaskId === task.id}
-                                  onClick={() => void confirmParticipation(task, "DECLINE")}
+                                  onClick={() => setDeclineTarget(task)}
                                 >
                                   <X className="size-4" aria-hidden="true" />
                                   Not Me
@@ -616,6 +618,23 @@ export default function TasksPage() {
           )}
         </CardContent>
       </section>
+      <ConfirmDialog
+        open={declineTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeclineTarget(null);
+        }}
+        title="Remove yourself from this task?"
+        description={declineTarget ? `Your assignment on “${declineTarget.title}” will be removed permanently.` : ""}
+        confirmLabel="Remove me from task"
+        cancelLabel="Keep task"
+        variant="destructive"
+        busy={declineTarget !== null && confirmingTaskId === declineTarget.id}
+        onConfirm={async () => {
+          if (!declineTarget) return;
+          await confirmParticipation(declineTarget, "DECLINE");
+          setDeclineTarget(null);
+        }}
+      />
     </AppShell>
   );
 }

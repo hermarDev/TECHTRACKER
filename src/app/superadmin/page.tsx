@@ -29,6 +29,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { PasswordInput } from "@/components/shell/PasswordInput";
@@ -184,6 +185,8 @@ function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   const [createFieldErrors, setCreateFieldErrors] = React.useState({ fullName: "", email: "", password: "" });
   const [createBusy, setCreateBusy] = React.useState(false);
   const [editing, setEditing] = React.useState<AdminRow | null>(null);
+  const [pendingToggle, setPendingToggle] = React.useState<AdminRow | null>(null);
+  const [toggleBusy, setToggleBusy] = React.useState(false);
   const [editDraft, setEditDraft] = React.useState({ fullName: "", email: "", phone: "" });
   const [editError, setEditError] = React.useState<string | null>(null);
   const [editFieldErrors, setEditFieldErrors] = React.useState({ fullName: "" });
@@ -375,7 +378,7 @@ function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
                       <Pencil className="size-4" />
                       Edit
                     </Button>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => void toggleStatus(admin)}>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setPendingToggle(admin)}>
                       <Power className="size-4" />
                       {admin.status === "ACTIVE" ? "Deactivate" : "Activate"}
                     </Button>
@@ -506,6 +509,37 @@ function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={pendingToggle !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingToggle(null);
+        }}
+        title={
+          pendingToggle
+            ? `${pendingToggle.status === "ACTIVE" ? "Deactivate" : "Reactivate"} ${pendingToggle.fullName}?`
+            : ""
+        }
+        description={
+          pendingToggle?.status === "ACTIVE"
+            ? "This coordinator will immediately lose access to TechTracker until reactivated."
+            : "This coordinator will regain access to TechTracker."
+        }
+        confirmLabel={pendingToggle?.status === "ACTIVE" ? "Deactivate account" : "Reactivate account"}
+        cancelLabel={pendingToggle?.status === "ACTIVE" ? "Keep active" : "Cancel"}
+        variant={pendingToggle?.status === "ACTIVE" ? "destructive" : "default"}
+        busy={toggleBusy}
+        onConfirm={async () => {
+          if (!pendingToggle) return;
+          setToggleBusy(true);
+          try {
+            await toggleStatus(pendingToggle);
+          } finally {
+            setToggleBusy(false);
+            setPendingToggle(null);
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1144,6 +1178,7 @@ function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
           )}
         </DialogContent>
       </Dialog>
+
     </div>
   );
 }
@@ -1807,6 +1842,7 @@ function RoomsPanel() {
           </div>
         </DialogContent>
       </Dialog>
+
     </div>
   );
 }

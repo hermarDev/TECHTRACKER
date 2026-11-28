@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { cn } from "cn";
 
 export interface ShellUser {
@@ -115,6 +116,7 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = React.useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [notifBusy, setNotifBusy] = React.useState(false);
@@ -276,7 +278,7 @@ export function AppShell({
           <Button
             type="button"
             variant="outline"
-            onClick={handleLogout}
+            onClick={() => setLogoutConfirmOpen(true)}
             disabled={loggingOut}
             className="w-full min-h-11 justify-start gap-2 border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
           >
@@ -402,7 +404,7 @@ export function AppShell({
                   <span>Account Settings</span>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" disabled={loggingOut} onClick={handleLogout}>
+                <DropdownMenuItem variant="destructive" disabled={loggingOut} onClick={() => setLogoutConfirmOpen(true)}>
                   <LogOut className="size-4" aria-hidden="true" />
                   <span>{loggingOut ? "Signing out..." : "Log out"}</span>
                 </DropdownMenuItem>
@@ -494,7 +496,10 @@ export function AppShell({
               <Button
                 type="button"
                 variant="destructive"
-                onClick={handleLogout}
+                onClick={() => {
+                  setMoreOpen(false);
+                  setLogoutConfirmOpen(true);
+                }}
                 disabled={loggingOut}
                 className="mt-2 min-h-11 justify-start gap-2"
               >
@@ -505,6 +510,18 @@ export function AppShell({
           </SheetContent>
         </Sheet>
       </nav>
+
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        onOpenChange={setLogoutConfirmOpen}
+        title="Sign out of TechTracker?"
+        description="You will need to sign in again to access your workspace."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        variant="destructive"
+        busy={loggingOut}
+        onConfirm={handleLogout}
+      />
     </div>
   );
 }

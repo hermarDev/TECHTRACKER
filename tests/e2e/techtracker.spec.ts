@@ -320,7 +320,7 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await expect(page.getByRole("heading", { name: "Notifications & System Alerts" })).toBeVisible();
   await visit(page, "/profile");
   await expect(page.getByText("Change Password", { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Account settings", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Account Settings", exact: true })).toBeVisible();
   const profilePassword = page.getByLabel("Current password");
   const profileToggle = page.getByRole("button", { name: "Show password" }).first();
   await expect(profileToggle).toBeVisible();
@@ -448,7 +448,7 @@ test("mobile header actions stay inside the sticky header and toasts sit below i
     const header = document.querySelector("header");
     if (!header) return null;
     const box = header.getBoundingClientRect();
-    const bell = document.querySelector('a[aria-label^="Notifications"]');
+    const bell = document.querySelector('[aria-label^="Notifications"]');
     const theme = document.querySelector('[role="group"][aria-label="Theme preference"]');
     const toast = document.querySelector("[data-sonner-toaster]");
     const rect = (el: Element | null) => {
