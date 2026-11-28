@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AppShell } from "@/components/shell/AppShell";
 import { PasswordInput } from "@/components/shell/PasswordInput";
-import { FloatingInput } from "@/components/shell/FloatingInput";
 
 interface ProfileUser {
   id: string;
@@ -98,6 +97,16 @@ export default function ProfilePage() {
         return;
       }
 
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              fullName: fullName.trim(),
+              phone: phone.trim() || null,
+              ...(isStudent ? { program: program.trim() || null, section: section.trim() || null } : {}),
+            }
+          : prev
+      );
       setDetailsMode("success");
       setDetailsMessage("Profile updated successfully.");
       toast.success("Profile updated successfully.");
@@ -173,15 +182,18 @@ export default function ProfilePage() {
       }
     : null;
 
+  const hasMinLength = newPassword.length >= 8;
+  const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
+
   return (
     <AppShell
       user={shellUser ?? { id: "", fullName: "Loading...", email: "", role: "STUDENT" }}
-      title="Account settings"
+      title="Account Settings"
       subtitle="View your details, update contact information and change your password"
     >
-      <div className="grid items-start gap-5 lg:grid-cols-2">
+      <div className="grid items-stretch gap-5 lg:grid-cols-2">
         {/* Profile details */}
-        <Card>
+        <Card className="flex flex-col">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <UserCog className="size-4 text-primary" aria-hidden="true" />
@@ -193,7 +205,7 @@ export default function ProfilePage() {
                 : "Update your name and phone number. Your email address is managed by the system administrator."}
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex flex-1 flex-col">
             {detailsMode === "success" && (
               <div
                 role="status"
@@ -213,26 +225,32 @@ export default function ProfilePage() {
               </div>
             )}
 
-            <form onSubmit={handleDetailsSubmit} className="space-y-4" noValidate>
-              <FloatingInput
-                id="fullName"
-                label="Full name"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-              />
+            <form onSubmit={handleDetailsSubmit} className="flex flex-1 flex-col gap-4" noValidate>
+              <div className="space-y-2">
+                <Label htmlFor="fullName">Full name</Label>
+                <Input
+                  id="fullName"
+                  className="h-11"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="email">Email address</Label>
                   <Input id="email" className="h-11 bg-muted/60" value={user?.email ?? ""} readOnly disabled />
                 </div>
-                <FloatingInput
-                  id="phone"
-                  label="Phone number"
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                />
+                <div className="space-y-2">
+                  <Label htmlFor="phone">Phone number</Label>
+                  <Input
+                    id="phone"
+                    className="h-11"
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                  />
+                </div>
               </div>
               {isStudent && (
                 <>
@@ -247,33 +265,41 @@ export default function ProfilePage() {
                         disabled
                       />
                     </div>
-                    <FloatingInput
-                      id="program"
-                      label="Program"
+                    <div className="space-y-2">
+                      <Label htmlFor="program">Program</Label>
+                      <Input
+                        id="program"
+                        className="h-11"
+                        required
+                        value={program}
+                        onChange={(e) => setProgram(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="section">Section</Label>
+                    <Input
+                      id="section"
+                      className="h-11"
                       required
-                      value={program}
-                      onChange={(e) => setProgram(e.target.value)}
+                      value={section}
+                      onChange={(e) => setSection(e.target.value)}
                     />
                   </div>
-                  <FloatingInput
-                    id="section"
-                    label="Section"
-                    required
-                    value={section}
-                    onChange={(e) => setSection(e.target.value)}
-                  />
                 </>
               )}
-              <Button type="submit" className="h-11 gap-2" disabled={detailsSubmitting || !user}>
-                <Save className="size-4" aria-hidden="true" />
-                <span>{detailsSubmitting ? "Saving..." : "Save changes"}</span>
-              </Button>
+              <div className="mt-auto pt-2">
+                <Button type="submit" className="h-11 gap-2" disabled={detailsSubmitting || !user}>
+                  <Save className="size-4" aria-hidden="true" />
+                  <span>{detailsSubmitting ? "Saving..." : "Save changes"}</span>
+                </Button>
+              </div>
             </form>
           </CardContent>
         </Card>
 
         {/* Change password */}
-        <Card>
+        <Card className="flex flex-col">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <KeyRound className="size-4 text-primary" aria-hidden="true" />
@@ -284,7 +310,7 @@ export default function ProfilePage() {
               match the confirmation.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex flex-1 flex-col">
             {passwordMode === "success" && (
               <div
                 role="status"
@@ -304,7 +330,7 @@ export default function ProfilePage() {
               </div>
             )}
 
-            <form onSubmit={handlePasswordSubmit} className="space-y-4" noValidate>
+            <form onSubmit={handlePasswordSubmit} className="flex flex-1 flex-col gap-4" noValidate>
               <PasswordInput
                 id="currentPassword"
                 label="Current password"
@@ -329,10 +355,22 @@ export default function ProfilePage() {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
-              <Button type="submit" className="h-11 gap-2" disabled={passwordSubmitting || !user}>
-                <KeyRound className="size-4" aria-hidden="true" />
-                <span>{passwordSubmitting ? "Updating..." : "Change password"}</span>
-              </Button>
+              <ul className="space-y-1 text-xs" aria-label="Password requirements">
+                <li className={hasMinLength ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>At least 8 characters</span>
+                </li>
+                <li className={passwordsMatch ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Passwords match</span>
+                </li>
+              </ul>
+              <div className="mt-auto pt-2">
+                <Button type="submit" className="h-11 gap-2" disabled={passwordSubmitting || !user}>
+                  <KeyRound className="size-4" aria-hidden="true" />
+                  <span>{passwordSubmitting ? "Updating..." : "Change password"}</span>
+                </Button>
+              </div>
             </form>
           </CardContent>
         </Card>
