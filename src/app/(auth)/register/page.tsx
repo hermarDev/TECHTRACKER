@@ -188,7 +188,7 @@ export default function RegisterPage() {
           <div className="space-y-2 text-center text-sm">
             <p className="text-muted-foreground">
               Already have an account?{" "}
-              <Link href="/login" className="inline-flex min-h-11 items-center font-medium text-primary hover:underline">
+              <Link href="/login" className="inline-flex min-h-11 min-w-11 items-center font-medium text-primary hover:underline">
                 Sign in
               </Link>
             </p>

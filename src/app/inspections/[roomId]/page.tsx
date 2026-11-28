@@ -498,7 +498,7 @@ export default function RoomChecklistPage() {
                         href={`/api/files/${item.photoKey}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted"
                       >
                         <Paperclip className="size-4" />
                         <span className="max-w-40 truncate">{item.photoName ?? "View attachment"}</span>

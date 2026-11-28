@@ -275,7 +275,7 @@ export default function InspectionsPage() {
                   }}
                   placeholder="Search rooms or building..."
                   aria-label="Search laboratory rooms"
-                  className="h-9 pl-9"
+                  className="h-11 min-h-11 pl-9 sm:h-11 sm:min-h-11 lg:h-9 lg:min-h-9"
                 />
               </div>
               {allowOpenLabInspections && (

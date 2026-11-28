@@ -706,7 +706,7 @@ export default function MessagesPage() {
                             href={`/api/files/${message.attachmentKey}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
+                            className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
                           >
                             <Paperclip className="size-4" />
                             <span className="max-w-48 truncate">{message.attachmentName ?? "Attachment"}</span>
@@ -725,7 +725,7 @@ export default function MessagesPage() {
 
               <div className="border-t border-border p-4">
                 <div className="flex items-end gap-2 rounded-lg border border-input bg-background p-2">
-                  <label className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
+                  <label className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
                     <Paperclip className="size-4" />
                     <span className="sr-only">Attach file (≤ 5 MB)</span>
                     <input
@@ -750,7 +750,7 @@ export default function MessagesPage() {
                       composer.setValues({ body: e.target.value });
                       setComposerError("");
                     }}
-                    className="min-h-10 flex-1 resize-none border-0 bg-transparent p-1.5 shadow-none focus-visible:ring-0"
+                    className="min-h-11 flex-1 resize-none border-0 bg-transparent p-1.5 shadow-none focus-visible:ring-0"
                     aria-label="Message"
                     aria-invalid={Boolean(composerError)}
                     aria-describedby={composerError ? "composer-error" : undefined}
@@ -865,7 +865,7 @@ export default function MessagesPage() {
                     <p className="p-2 text-sm text-muted-foreground">No students in your directory scope.</p>
                   )}
                   {pickerStudents.map((student) => (
-                    <label key={student.id} className="flex min-h-9 items-center gap-2 text-sm">
+                    <label key={student.id} className="flex min-h-11 items-center gap-2 text-sm">
                       <input
                         type="checkbox"
                         checked={pickerStudentIds.includes(student.id)}
