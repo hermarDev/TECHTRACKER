@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/shell/AppShell";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 
 const QUICK_LINKS = [
   { href: "/attendance", label: "Time In / Time Out", icon: CalendarClock, description: "Photo-assisted attendance punch" },
@@ -31,6 +32,7 @@ type User = {
   fullName: string;
   email: string;
   role: Role;
+  status?: string;
   studentIdNo?: string | null;
   section?: string | null;
   requiredHours?: number;
@@ -56,24 +58,36 @@ export default function StudentDashboardPage() {
   const [user, setUser] = React.useState<User | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [taskAssignments, setTaskAssignments] = React.useState<TaskAssignment[]>([]);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
 
   React.useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      setLoadError(null);
       try {
         const meResponse = await fetch("/api/auth/me");
         if (meResponse.status === 401) {
-          router.replace("/login");
+          router.replace("/login?session=inactive");
           return;
         }
         if (!meResponse.ok) throw new Error("Authentication failed.");
         const meData = (await meResponse.json()) as { user: User };
+        if (!isActiveAccountStatus(meData.user.status)) {
+          router.replace("/login?session=inactive");
+          return;
+        }
         const [profileResponse, tasksResponse, notificationsResponse] = await Promise.all([
           fetch("/api/profile"),
           fetch("/api/tasks?page=1&pageSize=50"),
           fetch("/api/notifications?page=1&pageSize=50"),
         ]);
         if (cancelled) return;
+        if ([profileResponse, tasksResponse, notificationsResponse].some((response) => response.status === 401)) {
+          router.replace("/login?session=inactive");
+          return;
+        }
+        if (!tasksResponse.ok) throw new Error("Your task assignments could not be loaded. Please retry.");
 
         let fullUser = meData.user;
         if (profileResponse.ok) {
@@ -105,7 +119,7 @@ export default function StudentDashboardPage() {
           while (fetched < total) {
             const response = await fetch("/api/tasks?page=" + page + "&pageSize=" + pageSize);
             if (response.status === 401) {
-              router.replace("/login");
+              router.replace("/login?session=inactive");
               return;
             }
             if (!response.ok) break;
@@ -129,16 +143,36 @@ export default function StudentDashboardPage() {
           else setUnread((data.data ?? data.items ?? []).filter((notification) => !notification.isRead).length);
         }
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Failed to load dashboard.");
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "Failed to load dashboard.";
+          setLoadError(message);
+          toast.error(message);
+        }
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [reloadKey, router]);
 
   if (!user) {
+    if (loadError) {
+      return (
+        <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10">
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+            {loadError}
+          </div>
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-4 text-sm font-medium hover:bg-muted"
+            onClick={() => setReloadKey((current) => current + 1)}
+          >
+            Retry loading dashboard
+          </button>
+        </main>
+      );
+    }
     return (
       <main className="flex min-h-screen items-center justify-center p-8" role="status">
         <p className="text-sm text-muted-foreground">Loading student dashboard…</p>

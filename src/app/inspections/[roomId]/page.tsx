@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { Role } from "@/lib/types";
 import {
@@ -19,6 +19,7 @@ import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { InlineError } from "@/components/shell/InlineError";
@@ -50,8 +51,10 @@ export default function RoomChecklistPage() {
   const params = useParams<{ roomId: string }>();
   const roomId = params.roomId;
 
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const router = useRouter();
+  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [unread, setUnread] = React.useState(0);
+  const [isLoading, setIsLoading] = React.useState(true);
   const [room, setRoom] = React.useState<Room | null>(null);
   const [roomError, setRoomError] = React.useState<string | null>(null);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
@@ -59,7 +62,17 @@ export default function RoomChecklistPage() {
   const [submitted, setSubmitted] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
-  const [uploadingUnit, setUploadingUnit] = React.useState<string | null>(null);
+  const [uploadingUnits, setUploadingUnits] = React.useState<Set<string>>(() => new Set());
+  const uploadingUnitsRef = React.useRef<Set<string>>(new Set());
+  const submittingRef = React.useRef(false);
+
+  const setUnitUploading = (unitId: string, uploading: boolean) => {
+    const next = new Set(uploadingUnitsRef.current);
+    if (uploading) next.add(unitId);
+    else next.delete(unitId);
+    uploadingUnitsRef.current = next;
+    setUploadingUnits(next);
+  };
 
   const draft = useDraftForm<InspectionDraft>(`techtracker-inspection-${roomId}`, {
     summaryNote: "",
@@ -68,21 +81,31 @@ export default function RoomChecklistPage() {
 
   const load = React.useCallback(async () => {
     setRoomError(null);
+    setIsLoading(true);
     try {
-      const [meRes, roomsRes] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch("/api/inspections/rooms"),
-      ]);
-      if (!meRes.ok) {
-        setRoomError("Your session expired. Please sign in again.");
+      const meRes = await fetch("/api/auth/me");
+      if (meRes.status === 401) {
+        router.replace("/login?session=inactive");
         return;
       }
-      const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-      setUser(me.user);
-      if (roomsRes.ok) {
-        const body = (await roomsRes.json()) as { rooms: Room[] };
-        setRoom(body.rooms.find((r) => r.id === roomId) ?? null);
+      if (!meRes.ok) throw new Error("Your account could not be verified.");
+      const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role; status?: string } };
+      if (!isActiveAccountStatus(me.user.status)) {
+        router.replace("/login?session=inactive");
+        return;
       }
+      setUser(me.user);
+      const roomsRes = await fetch("/api/inspections/rooms");
+      if (roomsRes.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
+      if (!roomsRes.ok) {
+        setRoomError("Laboratory rooms could not be loaded. Please retry.");
+        return;
+      }
+      const body = (await roomsRes.json()) as { rooms: Room[] };
+      setRoom(body.rooms.find((r) => r.id === roomId) ?? null);
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
         if (notifRes.ok) {
@@ -94,8 +117,10 @@ export default function RoomChecklistPage() {
       }
     } catch {
       setRoomError("TechTracker could not reach the server. Check your connection and retry.");
+    } finally {
+      setIsLoading(false);
     }
-  }, [roomId]);
+  }, [roomId, router]);
 
   React.useEffect(() => {
     const loadData = async () => {
@@ -120,6 +145,7 @@ export default function RoomChecklistPage() {
   };
 
   const uploadPhoto = async (unitId: string, file: File) => {
+    if (submittingRef.current || uploadingUnitsRef.current.has(unitId)) return;
     if (file.size > MAX_UPLOAD_BYTES) {
       setPhotoErrors((old) => ({ ...old, [unitId]: "Photo evidence must be 5 MB or smaller." }));
       return;
@@ -132,12 +158,16 @@ export default function RoomChecklistPage() {
       return;
     }
     setPhotoErrors((old) => ({ ...old, [unitId]: "" }));
-    setUploadingUnit(unitId);
+    setUnitUploading(unitId, true);
     try {
       const body = new FormData();
       body.set("file", file);
       body.set("category", "inspections");
       const res = await fetch("/api/uploads", { method: "POST", body });
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       const payload = (await res.json()) as {
         file?: { key: string; name: string };
         error?: string;
@@ -151,12 +181,19 @@ export default function RoomChecklistPage() {
     } catch {
       toast.error("Photo upload failed. Try again.");
     } finally {
-      setUploadingUnit(null);
+      setUnitUploading(unitId, false);
     }
   };
 
   const submit = async () => {
     if (!room) return;
+    if (submittingRef.current) return;
+    if (uploadingUnitsRef.current.size > 0) {
+      const message = "Wait for all evidence uploads to finish before submitting.";
+      setSubmitError(message);
+      toast.error(message);
+      return;
+    }
     setSubmitError(null);
 
     const items = room.units.map((unit) => {
@@ -181,6 +218,7 @@ export default function RoomChecklistPage() {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await fetch("/api/inspections", {
@@ -192,6 +230,10 @@ export default function RoomChecklistPage() {
           items,
         }),
       });
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       const payload = (await res.json()) as { error?: string };
       if (!res.ok) {
         const message = payload.error ?? "The inspection could not be submitted.";
@@ -207,14 +249,32 @@ export default function RoomChecklistPage() {
       setSubmitError(message);
       toast.error(message);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
+  if (!user && roomError) {
+    return (
+      <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10">
+        <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
+          <CircleAlert />
+          <AlertTitle>Checklist unavailable</AlertTitle>
+          <AlertDescription>{roomError}</AlertDescription>
+        </Alert>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>
+          Retry loading checklist
+        </Button>
+      </main>
+    );
+  }
+
   if (!user) {
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
-        <p className="text-sm text-muted-foreground">Loading room checklist…</p>
+        <p className="text-sm text-muted-foreground" role="status">
+          {isLoading ? "Loading room checklist…" : "Room checklist unavailable."}
+        </p>
       </main>
     );
   }
@@ -414,10 +474,11 @@ export default function RoomChecklistPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted">
                     <ImageUp className="size-4" />
-                    {uploadingUnit === unit.id ? "Uploading…" : item.photoKey ? "Replace photo (≤ 5 MB)" : "Add photo proof (≤ 5 MB)"}
+                    {uploadingUnits.has(unit.id) ? "Uploading…" : item.photoKey ? "Replace photo (≤ 5 MB)" : "Add photo proof (≤ 5 MB)"}
                     <input
                       type="file"
                       className="sr-only"
+                      disabled={submitting || uploadingUnits.has(unit.id)}
                       accept="image/jpeg,image/png,image/webp,application/pdf"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
@@ -437,7 +498,7 @@ export default function RoomChecklistPage() {
                         href={`/api/files/${item.photoKey}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted"
                       >
                         <Paperclip className="size-4" />
                         <span className="max-w-40 truncate">{item.photoName ?? "View attachment"}</span>
@@ -446,6 +507,7 @@ export default function RoomChecklistPage() {
                         type="button"
                         variant="ghost"
                         size="sm"
+                        disabled={submitting || uploadingUnits.has(unit.id)}
                         onClick={() => updateItem(unit.id, { photoKey: undefined, photoName: undefined })}
                       >
                         <Trash2 className="size-4" />
@@ -482,14 +544,15 @@ export default function RoomChecklistPage() {
             <Button
               type="button"
               variant="outline"
+              disabled={submitting || uploadingUnits.size > 0}
               onClick={() => setResetConfirmOpen(true)}
             >
               <RotateCcw className="size-4" />
               Reset session
             </Button>
-            <Button type="button" onClick={() => void submit()} disabled={submitting}>
+            <Button type="button" onClick={() => void submit()} disabled={submitting || uploadingUnits.size > 0}>
               <Save className="size-4" />
-              {submitting ? "Submitting…" : "Submit room inspection"}
+              {submitting ? "Submitting…" : uploadingUnits.size > 0 ? "Waiting for uploads…" : "Submit room inspection"}
             </Button>
           </div>
         </section>

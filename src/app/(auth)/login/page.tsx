@@ -3,7 +3,7 @@
 import { PublicHeader } from "@/components/shell/PublicHeader";
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCircle2, CircleAlert, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,23 @@ const ROLE_PATH: Record<string, string> = {
 type Mode = "idle" | "success" | "error";
 
 export default function LoginPage() {
+  return (
+    <React.Suspense fallback={
+      <div className="min-h-screen bg-background">
+        <PublicHeader showSignIn={false} />
+        <main className="flex min-h-[60vh] items-center justify-center px-4 py-10">
+          <p className="text-sm text-muted-foreground" role="status">Loading sign-in…</p>
+        </main>
+      </div>
+    }>
+      <LoginContent />
+    </React.Suspense>
+  );
+}
+
+function LoginContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const hydrated = React.useSyncExternalStore(() => () => {}, () => true, () => false);
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -28,24 +44,29 @@ export default function LoginPage() {
   const [mode, setMode] = React.useState<Mode>("idle");
   const [alertMessage, setAlertMessage] = React.useState("");
   const [emailError, setEmailError] = React.useState<string | null>(null);
-
-  const verifiedParam = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    verifiedParam.current = new URLSearchParams(window.location.search).get("verified");
-    if (verifiedParam.current === "1") {
-      setMode("success");
-      setAlertMessage("Email verified successfully. Your account is active — you can sign in now.");
-    } else if (verifiedParam.current === "invalid") {
-      setMode("error");
-      setAlertMessage("That verification link is invalid or has expired. Register again or contact your coordinator.");
-    }
-  }, []);
+  const [noticeDismissed, setNoticeDismissed] = React.useState(false);
+  const queryNotice: { mode: Mode; message: string } | null =
+    searchParams.get("verified") === "1"
+      ? { mode: "success", message: "Email verified successfully. Your account is active — you can sign in now." }
+      : searchParams.get("verified") === "invalid"
+        ? { mode: "error", message: "That verification link is invalid or has expired. Register again or contact your coordinator." }
+        : searchParams.get("session") === "inactive"
+          ? { mode: "error", message: "Your session is not active. Sign in again. If you just registered, verify your email first." }
+          : searchParams.get("status") === "pending"
+            ? { mode: "error", message: "Your account is awaiting email verification. Open the verification link sent to your inbox." }
+            : null;
+  const displayedMode = mode === "idle" && !noticeDismissed ? (queryNotice?.mode ?? mode) : mode;
+  const displayedAlert = mode === "idle" && !noticeDismissed
+    ? (queryNotice?.message ?? alertMessage)
+    : alertMessage;
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitting(true);
+    setNoticeDismissed(true);
     setMode("idle");
     setAlertMessage("");
+    setEmailError(null);
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
@@ -54,6 +75,7 @@ export default function LoginPage() {
       });
       const body = (await res.json()) as { error?: string; user?: { role: string } };
       if (!res.ok || !body.user) {
+        if (body.error?.toLowerCase().includes("email")) setEmailError(body.error);
         setMode("error");
         setAlertMessage(body.error ?? "Sign-in failed. Please try again.");
         toast.error(body.error ?? "Sign-in failed. Please try again.");
@@ -87,22 +109,22 @@ export default function LoginPage() {
 
           <Card className="rounded-xl border-border bg-card shadow-xs">
             <CardContent className="p-6 sm:p-8">
-              {mode === "error" && (
+              {displayedMode === "error" && (
                 <div
                   role="alert"
                   className="mb-5 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
                 >
                   <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span>{alertMessage}</span>
+                  <span>{displayedAlert}</span>
                 </div>
               )}
-              {mode === "success" && (
+              {displayedMode === "success" && (
                 <div
                   role="status"
                   className="mb-5 flex items-start gap-2.5 rounded-lg border border-success-surface/40 bg-success-surface/10 px-3.5 py-3 text-sm text-success"
                 >
                   <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span>{alertMessage}</span>
+                  <span>{displayedAlert}</span>
                 </div>
               )}
 
@@ -115,7 +137,7 @@ export default function LoginPage() {
                       Forgot password?
                     </Link>
                   </div>
-                  <Button type="submit" className="h-11 w-full text-sm font-semibold" disabled={submitting}>
+                  <Button type="submit" className="min-h-11 w-full text-sm font-semibold" disabled={submitting}>
                     {submitting ? "Signing in..." : "Sign in"}
                   </Button>
                 </fieldset>

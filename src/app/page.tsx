@@ -31,24 +31,24 @@ export default async function Home() {
                 A single portal for verified duty hours, technical tasks, and
                 room-by-unit laboratory condition audits — bounded strictly by college policy.
               </p>
-              <div className="mt-8 flex flex-wrap items-center gap-4">
+              <div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
                 {session ? (
                   <Link
                     href={roleDashboardPath(session.role)}
-                    className={cn(buttonVariants({ size: "lg" }), "gap-2")}
+                    className={cn(buttonVariants({ size: "lg" }), "w-full gap-2 sm:w-auto")}
                   >
                     <LayoutDashboard className="size-4" aria-hidden="true" />
                     <span>Continue to your dashboard</span>
                   </Link>
                 ) : (
                   <>
-                    <Link href="/register" className={cn(buttonVariants({ size: "lg" }), "gap-2")}>
+                    <Link href="/register" className={cn(buttonVariants({ size: "lg" }), "w-full gap-2 sm:w-auto")}>
                       <UserPlus className="size-4" aria-hidden="true" />
                       <span>Create student account</span>
                     </Link>
                     <Link
                       href="/login"
-                      className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-primary underline-offset-4 hover:underline"
+                      className="inline-flex min-h-11 justify-center gap-1.5 text-sm font-medium text-primary underline-offset-4 hover:underline sm:w-auto"
                     >
                       <LogIn className="size-4" aria-hidden="true" />
                       <span>Already registered? Sign in</span>

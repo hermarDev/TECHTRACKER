@@ -157,6 +157,37 @@ function isWithinSchedule(serverTime: string, schedule: Schedule) {
   return start <= minute && minute <= end;
 }
 
+async function reencodePhoto(file: File) {
+  const image = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1920 / image.width);
+  canvas.width = Math.round(image.width * scale);
+  canvas.height = Math.round(image.height * scale);
+
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Photo could not be prepared.");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    for (const type of ["image/webp", "image/jpeg"] as const) {
+      for (const quality of [0.82, 0.68, 0.54]) {
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
+        if (!blob || blob.type !== type) break;
+        if (blob.size <= MAX_PHOTO_BYTES) {
+          const extension = type === "image/webp" ? "webp" : "jpg";
+          return new File([blob], "attendance-evidence." + extension, { type });
+        }
+      }
+    }
+
+    throw new Error("Photo must be no larger than 5 MB after processing.");
+  } finally {
+    image.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 function formatServerTime(timestamp: number) {
   return new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Manila",
@@ -236,6 +267,7 @@ export function SmartDutyClock({
   const streamRef = React.useRef<MediaStream | null>(null);
   const cameraRequestRef = React.useRef(0);
   const captureOpenRef = React.useRef(false);
+  const submitLockRef = React.useRef(false);
 
   const stopCamera = React.useCallback(() => {
     cameraRequestRef.current += 1;
@@ -391,7 +423,7 @@ export function SmartDutyClock({
 
   const closeCapture = React.useCallback((open: boolean) => {
     if (open) return;
-    if (isSubmitting) return;
+    if (isSubmitting || submitLockRef.current) return;
     captureOpenRef.current = false;
     setCaptureOpen(false);
     setPhotoFile(null);
@@ -400,7 +432,7 @@ export function SmartDutyClock({
     stopCamera();
   }, [isSubmitting, stopCamera]);
 
-  const handlePhotoSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0] ?? null;
     event.currentTarget.value = "";
     if (!file) return;
@@ -414,8 +446,14 @@ export function SmartDutyClock({
     }
     setPhotoError(null);
     setCameraError(null);
-    setPhotoFile(file);
-    if (captureOpenRef.current) stopCamera();
+    try {
+      const safePhoto = await reencodePhoto(file);
+      setPhotoFile(safePhoto);
+      if (captureOpenRef.current) stopCamera();
+    } catch {
+      setPhotoFile(null);
+      setPhotoError("This photo could not be prepared. Choose a different JPEG, PNG, or WebP photo.");
+    }
   };
 
   const confirmPunch = async (action: PunchAction, photo: File) => {
@@ -426,7 +464,6 @@ export function SmartDutyClock({
       return false;
     }
 
-    setIsSubmitting(true);
     setSubmitError(null);
     try {
       const body = new FormData();
@@ -510,52 +547,67 @@ export function SmartDutyClock({
         setSubmitError("The connection dropped and current duty could not be confirmed. Check status before sending again.");
       }
       return false;
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
   const captureAndSubmit = async () => {
-    const video = videoRef.current;
-    if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-      setCameraError("Camera preview is still starting. Wait a moment and try again.");
-      return;
-    }
-    const originalWidth = video.videoWidth;
-    const originalHeight = video.videoHeight;
-    if (!originalWidth || !originalHeight) {
-      setCameraError("Camera preview is unavailable. Retry or upload a photo instead.");
-      return;
-    }
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setCameraError(null);
+    try {
+      const video = videoRef.current;
+      if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        setCameraError("Camera preview is still starting. Wait a moment and try again.");
+        return;
+      }
+      const originalWidth = video.videoWidth;
+      const originalHeight = video.videoHeight;
+      if (!originalWidth || !originalHeight) {
+        setCameraError("Camera preview is unavailable. Retry or upload a photo instead.");
+        return;
+      }
 
-    const maxWidth = 1920;
-    const scale = Math.min(1, maxWidth / originalWidth);
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(originalWidth * scale);
-    canvas.height = Math.round(originalHeight * scale);
-    const context = canvas.getContext("2d");
-    if (!context) {
+      const maxWidth = 1920;
+      const scale = Math.min(1, maxWidth / originalWidth);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(originalWidth * scale);
+      canvas.height = Math.round(originalHeight * scale);
+      const context = canvas.getContext("2d");
+      if (!context) {
+        setCameraError("Camera capture failed. Retry or upload a photo instead.");
+        return;
+      }
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      let captured: Blob | null = null;
+      for (const quality of [0.82, 0.68, 0.54]) {
+        captured = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+        if (captured && captured.size <= MAX_PHOTO_BYTES) break;
+      }
+      if (!captured || captured.size > MAX_PHOTO_BYTES) {
+        setCameraError("The captured photo is larger than 5 MB. Upload a smaller image instead.");
+        return;
+      }
+      const photo = new File([captured], "attendance-evidence.jpg", { type: "image/jpeg" });
+      await confirmPunch(captureAction, photo);
+    } catch {
       setCameraError("Camera capture failed. Retry or upload a photo instead.");
-      return;
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     }
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    let captured: Blob | null = null;
-    for (const quality of [0.82, 0.68, 0.54]) {
-      captured = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-      if (captured && captured.size <= MAX_PHOTO_BYTES) break;
-    }
-    if (!captured || captured.size > MAX_PHOTO_BYTES) {
-      setCameraError("The captured photo is larger than 5 MB. Upload a smaller image instead.");
-      return;
-    }
-    const photo = new File([captured], "attendance-evidence.jpg", { type: "image/jpeg" });
-    await confirmPunch(captureAction, photo);
   };
 
-  const submitSelectedPhoto = async () => {
-    if (!photoFile || !duty) return;
-    const action = duty.openSession ? "TIME_OUT" : "TIME_IN";
-    await confirmPunch(action, photoFile);
+  const submitSelectedPhoto = async (action?: PunchAction) => {
+    if (submitLockRef.current || !photoFile || !duty) return;
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      await confirmPunch(action ?? (duty.openSession ? "TIME_OUT" : "TIME_IN"), photoFile);
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const stateLabel = isLoading
@@ -915,7 +967,7 @@ export function SmartDutyClock({
               className="min-h-11 sm:min-h-11"
               data-testid="smart-duty-capture-confirm"
               onClick={() => {
-                if (photoFile) void confirmPunch(captureAction, photoFile);
+                if (photoFile) void submitSelectedPhoto(captureAction);
                 else void captureAndSubmit();
               }}
               disabled={isSubmitting || (!photoFile && (!cameraStream || !cameraReady)) || !canPunch}
@@ -937,15 +989,14 @@ export function SmartDutyClock({
                 : "No shift currently matches the schedule window. Choose the shift you intend to record; it may be marked irregular."}
             </DialogDescription>
           </DialogHeader>
-          <div role="radiogroup" aria-label="Available scheduled shifts" className="grid gap-2">
+          <div role="group" aria-label="Available scheduled shifts" className="grid gap-2">
             {duty?.schedules.map((schedule) => {
               const selected = selectedSchedule?.id === schedule.id;
               return (
                 <button
                   key={schedule.id}
                   type="button"
-                  role="radio"
-                  aria-checked={selected}
+                  aria-pressed={selected}
                   className={
                     "flex min-h-14 items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 " +
                     (selected ? "border-primary bg-accent" : "border-border bg-card hover:bg-muted")

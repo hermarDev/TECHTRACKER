@@ -2,11 +2,12 @@
 
 import * as React from "react";
 import Image from "next/image";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { EvidencePreview } from "@/components/shell/EvidencePreview";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
+import { canSubmitTaskStatus, isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { toast } from "sonner";
 import { Loader2, File, Image as ImageIcon, X, Upload, CheckCircle2, CircleAlert } from "lucide-react";
@@ -16,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
-type User = { id: string; fullName: string; email: string; role: "STUDENT" };
+type User = { id: string; fullName: string; email: string; role: "STUDENT"; status?: string };
 type Submission = { 
   id: string; 
   version: number; 
@@ -37,8 +38,11 @@ type Task = { title: string; instructions: string; category: string; deadline: s
 
 export default function TaskDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const [user, setUser] = React.useState<User | null>(null);
   const [task, setTask] = React.useState<Task | null>(null);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [attachment, setAttachment] = React.useState<File | null>(null);
   const [attachmentPreview, setAttachmentPreview] = React.useState<string | null>(null);
@@ -49,41 +53,61 @@ export default function TaskDetailPage() {
 
   const draft = useDraftForm("techtracker-task-detail-" + params.id, { summary: "" });
 
-  const load = React.useCallback(async () => {
-    try {
-      const [me, result] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/tasks/${params.id}`)
-      ]);
-      if (me.ok) setUser((await me.json()).user);
-      if (result.ok) setTask((await result.json()).task);
-    } catch {
-      toast.error("Failed to load task");
-    }
-  }, [params.id]);
+  const load = React.useCallback((signal?: AbortSignal) => {
+    return fetch("/api/auth/me", { signal })
+      .then(async (meResponse) => {
+        if (meResponse.status === 401) {
+          router.replace("/login?session=inactive");
+          return null;
+        }
+        if (!meResponse.ok) throw new Error("Your account could not be verified.");
+        const meBody = (await meResponse.json()) as { user: User };
+        if (!isActiveAccountStatus(meBody.user.status)) {
+          router.replace("/login?session=inactive");
+          return null;
+        }
+
+        const result = await fetch(`/api/tasks/${params.id}`, { signal });
+        if (result.status === 401) {
+          router.replace("/login?session=inactive");
+          return null;
+        }
+        if (result.status === 404) throw new Error("This task was not found or is no longer assigned to your account.");
+        if (!result.ok) throw new Error("Task details could not be loaded. Please retry.");
+        const taskBody = (await result.json()) as { task?: Task };
+        if (!taskBody.task) throw new Error("Task details could not be loaded. Please retry.");
+        return { user: meBody.user, task: taskBody.task };
+      })
+      .then((result) => {
+        if (!result) return;
+        setLoadError(null);
+        setUser(result.user);
+        setTask(result.task);
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof Error && cause.name === "AbortError") return;
+        setLoadError(cause instanceof Error ? cause.message : "TechTracker could not reach the server. Check your connection and retry.");
+      })
+      .finally(() => {
+        if (!signal?.aborted) setIsLoading(false);
+      });
+  }, [params.id, router]);
 
   React.useEffect(() => {
-    let mounted = true;
-    const doLoad = async () => {
-      const [me, result] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/tasks/${params.id}`)
-      ]);
-      if (mounted) {
-        if (me.ok) setUser((await me.json()).user);
-        if (result.ok) setTask((await result.json()).task);
-      }
-    };
-    doLoad();
-    return () => { mounted = false; };
-  }, [params.id]);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   const start = async () => {
     setIsSubmitting(true);
     try {
       const response = await fetch(`/api/tasks/${params.id}/start`, { method: "POST" });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        assignment?: { status?: string };
+      };
+      if (!response.ok || data.assignment?.status !== "IN_PROGRESS") {
         toast.error(data.error ?? "Task could not be started.");
         return;
       }
@@ -115,6 +139,9 @@ export default function TaskDetailPage() {
   };
 
   const submit = async () => {
+    if (!canSubmitTaskStatus(task?.assignments?.[0]?.status ?? "")) {
+      return toast.error("Start the task before submitting your completion report.");
+    }
     if (!draft.values.summary.trim()) {
       return toast.error("Completion summary is required.");
     }
@@ -153,11 +180,39 @@ export default function TaskDetailPage() {
     setIsPreviewOpen(true);
   };
 
-  if (!user || !task) return <main className="p-8">Loading task...</main>;
+  if (!user || !task) {
+    if (loadError) {
+      return (
+        <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10">
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+            {loadError}
+          </div>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => { setLoadError(null); setIsLoading(true); void load(); }}>
+            Retry loading task
+          </Button>
+        </main>
+      );
+    }
+    return (
+      <main className="flex min-h-screen items-center justify-center p-8" role="status">
+        <p className="text-sm text-muted-foreground">{isLoading ? "Loading task…" : "Task unavailable."}</p>
+      </main>
+    );
+  }
   const assignment = task.assignments[0];
+  if (!assignment) {
+    return (
+      <AppShell user={user} title={task.title} subtitle="Technical task / Detail and submission history">
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+          This task has no assignment available for your account.
+        </div>
+      </AppShell>
+    );
+  }
   // A task can only be submitted while it is in progress or awaiting revision.
-  const canSubmit = ["IN_PROGRESS", "RETURNED"].includes(assignment.status);
-  const latestRemark = assignment.remarks[assignment.remarks.length - 1];
+  const canSubmit = canSubmitTaskStatus(assignment.status);
+  const visibleRemarks = assignment.remarks.filter((remark) => remark.visibility !== "INTERNAL_STAFF_ONLY");
+  const latestRemark = visibleRemarks[visibleRemarks.length - 1];
 
   return (
     <AppShell user={user} title={task.title} subtitle="Technical task / Detail and submission history">
@@ -185,7 +240,7 @@ export default function TaskDetailPage() {
                 </div>
               )}
               {["ASSIGNED", "RETURNED"].includes(assignment.status) && (
-                <Button onClick={start} disabled={isSubmitting}>
+                <Button className="min-h-11" onClick={start} disabled={isSubmitting}>
                   Start task
                 </Button>
               )}
@@ -259,7 +314,7 @@ export default function TaskDetailPage() {
 
               {message && (
                 <div
-                  role="alert"
+                  role={messageType === "success" ? "status" : "alert"}
                   className={`flex items-center gap-2 rounded-lg p-3 text-sm ${
                     messageType === "success"
                       ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
@@ -281,11 +336,11 @@ export default function TaskDetailPage() {
               <CardDescription>Coordinator feedback &amp; threaded remarks</CardDescription>
             </CardHeader>
             <CardContent className="px-0 pb-0">
-              {assignment.remarks.length === 0 ? (
+              {visibleRemarks.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No remarks yet. Feedback appears after coordinator review.</p>
               ) : (
                 <div className="space-y-4">
-                  {assignment.remarks.map((remark, index) => (
+                  {visibleRemarks.map((remark, index) => (
                     <div key={index} className="border-l-2 border-primary/50 pl-4">
                       <p className="text-xs text-muted-foreground">
                         {remark.author?.fullName ?? "Coordinator"} · {formatSafeDateTime(remark.createdAt)}

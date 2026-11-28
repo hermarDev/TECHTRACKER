@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCircle2, CircleAlert, KeyRound, Save, UserCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,14 +20,17 @@ interface ProfileUser {
   program: string | null;
   section: string | null;
   phone: string | null;
+  status?: string;
 }
 
 type ProfileMode = "idle" | "success" | "error";
 type PasswordMode = "idle" | "success" | "error";
 
 export default function ProfilePage() {
+  const router = useRouter();
   const [user, setUser] = React.useState<ProfileUser | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
 
   const [fullName, setFullName] = React.useState("");
   const [phone, setPhone] = React.useState("");
@@ -48,6 +52,10 @@ export default function ProfilePage() {
     (async () => {
       try {
         const res = await fetch("/api/profile");
+        if (res.status === 401) {
+          router.replace("/login?session=inactive");
+          return;
+        }
         if (!res.ok) {
           if (!cancelled) {
             setLoadError("Could not load your profile. Please refresh the page.");
@@ -68,7 +76,7 @@ export default function ProfilePage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey, router]);
 
   const isStudent = user?.role === "STUDENT";
 
@@ -87,6 +95,10 @@ export default function ProfilePage() {
           ...(isStudent ? { program, section } : {}),
         }),
       });
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       const body = (await res.json()) as { error?: string; message?: string };
 
       if (!res.ok) {
@@ -122,6 +134,16 @@ export default function ProfilePage() {
 
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (newPassword.length < 8) {
+      setPasswordMode("error");
+      setPasswordMessage("Use at least 8 characters for your new password.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMode("error");
+      setPasswordMessage("The new password and confirmation do not match.");
+      return;
+    }
     setPasswordSubmitting(true);
     setPasswordMode("idle");
     setPasswordMessage("");
@@ -131,6 +153,10 @@ export default function ProfilePage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
       });
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       const body = (await res.json()) as { error?: string; message?: string };
 
       if (!res.ok) {
@@ -166,28 +192,33 @@ export default function ProfilePage() {
         >
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{loadError}</span>
+          <Button type="button" variant="outline" className="mt-3 min-h-11" onClick={() => setReloadKey((current) => current + 1)}>
+            Retry loading profile
+          </Button>
         </div>
       </div>
     );
   }
 
-  const shellUser = user
-    ? {
+  if (!user) {
+    return <main className="flex min-h-screen items-center justify-center p-8" role="status">Loading profile…</main>;
+  }
+
+  const shellUser = {
         id: user.id,
         fullName: user.fullName,
         email: user.email,
         role: user.role as "STUDENT" | "ADMIN" | "SUPERADMIN",
         studentIdNo: user.studentIdNo,
         section: user.section,
-      }
-    : null;
+      };
 
   const hasMinLength = newPassword.length >= 8;
   const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
 
   return (
     <AppShell
-      user={shellUser ?? { id: "", fullName: "Loading...", email: "", role: "STUDENT" }}
+      user={shellUser}
       title="Account Settings"
       subtitle="View your details, update contact information and change your password"
     >

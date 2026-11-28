@@ -38,7 +38,7 @@ export function DataTableToolbar({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={searchPlaceholder}
-            className="min-h-11 pl-8 sm:h-9 sm:min-h-9"
+            className="min-h-11 pl-8 sm:h-11 sm:min-h-11 lg:h-9 lg:min-h-9"
             aria-label={searchLabel ?? searchPlaceholder}
             data-testid="filter-search"
           />

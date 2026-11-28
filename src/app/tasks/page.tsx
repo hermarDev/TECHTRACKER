@@ -2,12 +2,14 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { ResponsiveTable } from "@/components/shell/ResponsiveTable";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -18,17 +20,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatSafeDate } from "@/lib/task-format";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import type { Role } from "@/lib/types";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
-type User = { id: string; fullName: string; email: string; role: Role };
+type User = { id: string; fullName: string; email: string; role: Role; status?: string };
 type TaskTemplate = { title: string; category: string; instructions: string };
 type TaskOptions = {
   taskCategories: string[];
@@ -63,6 +58,7 @@ function OriginBadge({ origin }: { origin: Task["origin"] }) {
 }
 
 export default function TasksPage() {
+  const router = useRouter();
   const [user, setUser] = React.useState<User | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [page, setPage] = React.useState(1);
@@ -73,6 +69,9 @@ export default function TasksPage() {
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
   const [refreshKey, setRefreshKey] = React.useState(0);
+  const [authError, setAuthError] = React.useState<string | null>(null);
+  const [authReloadKey, setAuthReloadKey] = React.useState(0);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
   const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
@@ -97,13 +96,27 @@ export default function TasksPage() {
   React.useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/me", { signal: controller.signal })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => { if (data) setUser(data.user); })
+      .then(async (response) => {
+        if (response.status === 401) {
+          router.replace("/login?session=inactive");
+          return null;
+        }
+        if (!response.ok) throw new Error("Your account could not be verified.");
+        return response.json() as Promise<{ user: User }>;
+      })
+      .then((data) => {
+        if (!data || controller.signal.aborted) return;
+        if (!isActiveAccountStatus(data.user.status)) {
+          router.replace("/login?session=inactive");
+          return;
+        }
+        setUser(data.user);
+      })
       .catch((error: unknown) => {
-        if (error instanceof Error && error.name !== "AbortError") toast.error("Failed to load account");
+        if (error instanceof Error && error.name !== "AbortError") setAuthError(error.message || "Failed to load account.");
       });
     return () => controller.abort();
-  }, []);
+  }, [authReloadKey, router]);
 
   React.useEffect(() => {
     if (!user) return;
@@ -150,9 +163,11 @@ export default function TasksPage() {
   }, [user]);
 
   React.useEffect(() => {
+    if (!user) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsLoading(true);
+      setLoadError(null);
       try {
         const params = new URLSearchParams({
           page: String(page),
@@ -161,7 +176,11 @@ export default function TasksPage() {
           ...(statusFilter && { status: statusFilter }),
           ...(originFilter !== "ALL" && { origin: originFilter }),
         });
-        const response = await fetch(`/api/tasks?${params}`, { signal: controller.signal });
+        const response = await fetch("/api/tasks?" + params.toString(), { signal: controller.signal });
+        if (response.status === 401) {
+          router.replace("/login?session=inactive");
+          return;
+        }
         if (!response.ok) throw new Error("Request failed");
         const data = await response.json() as { items: Task[]; total?: number };
         if (!controller.signal.aborted) {
@@ -169,13 +188,13 @@ export default function TasksPage() {
           setTotal(data.total ?? data.items?.length ?? 0);
         }
       } catch {
-        if (!controller.signal.aborted) toast.error("Failed to load tasks");
+        if (!controller.signal.aborted) setLoadError("Tasks could not be loaded. Check your connection and retry.");
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [page, pageSize, search, statusFilter, originFilter, refreshKey]);
+  }, [user, page, pageSize, search, statusFilter, originFilter, refreshKey, router]);
 
   const handleSelfTaskSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -254,7 +273,22 @@ export default function TasksPage() {
   };
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
-  if (!user) return <main className="p-8">Loading tasks...</main>;
+  if (!user) {
+    return (
+      <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10" role={authError ? undefined : "status"}>
+        {authError ? (
+          <>
+            <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+              {authError}
+            </div>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => { setAuthError(null); setAuthReloadKey((current) => current + 1); }}>
+              Retry loading tasks
+            </Button>
+          </>
+        ) : <p className="text-sm text-muted-foreground">Loading tasks…</p>}
+      </main>
+    );
+  }
 
   return (
     <AppShell
@@ -539,72 +573,84 @@ export default function TasksPage() {
             <div className="flex items-center justify-center py-8" role="status" aria-label="Loading tasks">
               <Loader2 className="size-8 animate-spin text-muted-foreground" aria-hidden="true" />
             </div>
+          ) : loadError ? (
+            <div role="alert" className="grid justify-items-center gap-3 py-8 text-center">
+              <p className="text-sm text-destructive">{loadError}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setRefreshKey((current) => current + 1)}>
+                Retry loading tasks
+              </Button>
+            </div>
           ) : tasks.length === 0 ? (
             <div className="py-8 text-center text-muted-foreground">No tasks found.</div>
           ) : (
             <>
-              <div className="min-w-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Task</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Calendar className="size-4" aria-hidden="true" />
-                          Due date
-                        </span>
-                      </TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Origin</TableHead>
-                      <TableHead>Participation</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {tasks.map((task) => {
+              <ResponsiveTable
+                caption="My tasks"
+                rows={tasks}
+                getRowKey={(task) => task.id}
+                columns={[
+                  {
+                    key: "task",
+                    header: "Task",
+                    mobileLabel: "Task",
+                    rowHeader: true,
+                    render: (task) => (
+                      <Link href={`/tasks/${task.id}`} className="inline-flex min-h-11 max-w-full items-center break-words font-medium hover:underline">
+                        {task.title}
+                      </Link>
+                    ),
+                  },
+                  { key: "category", header: "Category", render: (task) => task.category },
+                  {
+                    key: "deadline",
+                    header: <span className="inline-flex items-center gap-1.5"><Calendar className="size-4" aria-hidden="true" />Due date</span>,
+                    mobileLabel: "Due date",
+                    render: (task) => <span className="tabular-ledger">{formatSafeDate(task.deadline)}</span>,
+                  },
+                  {
+                    key: "status",
+                    header: "Status",
+                    render: (task) => {
                       const assignment = task.assignments.find((item) => item.studentId === user.id) ?? task.assignments[0];
-                      const status = assignment?.status ?? "ASSIGNED";
+                      return <StatusBadge status={assignment?.status ?? "ASSIGNED"} />;
+                    },
+                  },
+                  { key: "origin", header: "Origin", render: (task) => <OriginBadge origin={task.origin} /> },
+                  {
+                    key: "participation",
+                    header: "Participation",
+                    render: (task) => {
+                      const assignment = task.assignments.find((item) => item.studentId === user.id) ?? task.assignments[0];
                       const canConfirm = task.origin === "UNASSIGNED" && assignment?.status === "ASSIGNED";
-                      return (
-                        <TableRow key={task.id}>
-                          <TableCell className="font-medium">
-                            <Link href={`/tasks/${task.id}`} className="hover:underline">{task.title}</Link>
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">{task.category}</TableCell>
-                          <TableCell className="tabular-ledger">{formatSafeDate(task.deadline)}</TableCell>
-                          <TableCell><StatusBadge status={status} /></TableCell>
-                          <TableCell><OriginBadge origin={task.origin} /></TableCell>
-                          <TableCell>
-                            {canConfirm ? (
-                              <div className="flex min-w-52 flex-wrap gap-2">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={confirmingTaskId === task.id}
-                                  onClick={() => void confirmParticipation(task, "CONFIRM")}
-                                >
-                                  {confirmingTaskId === task.id ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
-                                  Confirm Participation
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={confirmingTaskId === task.id}
-                                  onClick={() => setDeclineTarget(task)}
-                                >
-                                  <X className="size-4" aria-hidden="true" />
-                                  Not Me
-                                </Button>
-                              </div>
-                            ) : <span className="text-xs text-muted-foreground">—</span>}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
+                      return canConfirm ? (
+                        <div className="flex min-w-0 flex-wrap justify-end gap-2 md:min-w-52 md:justify-start">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="max-w-full whitespace-normal"
+                            disabled={confirmingTaskId === task.id}
+                            onClick={() => void confirmParticipation(task, "CONFIRM")}
+                          >
+                            {confirmingTaskId === task.id ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
+                            Confirm Participation
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="max-w-full whitespace-normal"
+                            disabled={confirmingTaskId === task.id}
+                            onClick={() => setDeclineTarget(task)}
+                          >
+                            <X className="size-4" aria-hidden="true" />
+                            Not Me
+                          </Button>
+                        </div>
+                      ) : <span className="text-xs text-muted-foreground">—</span>;
+                    },
+                  },
+                ]}
+              />
               <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
