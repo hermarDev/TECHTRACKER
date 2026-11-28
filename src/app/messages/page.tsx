@@ -407,9 +407,9 @@ export default function MessagesPage() {
         </Button>
       ) : null}
     >
-      <div className="grid gap-4 lg:grid-cols-[minmax(280px,2fr)_minmax(0,3fr)]">
+      <div className="grid gap-4 lg:h-[calc(100dvh-13rem)] lg:grid-cols-[minmax(280px,2fr)_minmax(0,3fr)]">
         {/* Conversation list */}
-        <section aria-label="Conversations" className="min-w-0 w-full rounded-xl border border-border bg-card shadow-xs">
+        <section aria-label="Conversations" className="flex min-h-0 w-full min-w-0 flex-col rounded-xl border border-border bg-card shadow-xs">
           <div className="border-b border-border px-4 py-3">
             <h2 className="text-sm font-semibold">Conversations</h2>
             <p className="text-xs text-muted-foreground tabular-ledger">
@@ -423,7 +423,7 @@ export default function MessagesPage() {
                 : "No conversations yet. Use “New Conversation” to start one."}
             </p>
           ) : (
-            <ul className="max-h-[28rem] divide-y divide-border overflow-y-auto lg:max-h-[40rem]">
+            <ul className="max-h-[20rem] flex-1 divide-y divide-border overflow-y-auto lg:max-h-none">
               {conversations.map((conversation) => (
                 <li key={conversation.id}>
                   <button
@@ -476,14 +476,14 @@ export default function MessagesPage() {
         </section>
 
         {/* Thread */}
-        <section ref={threadRef} aria-label="Message thread" className="flex min-h-[28rem] min-w-0 w-full flex-col rounded-xl border border-border bg-card shadow-xs">
+        <section ref={threadRef} aria-label="Message thread" className="flex h-[calc(100dvh-15rem)] min-h-0 w-full min-w-0 flex-col rounded-xl border border-border bg-card shadow-xs lg:h-full">
           {!selected ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <p className="text-sm text-muted-foreground">Select a conversation to read the thread.</p>
             </div>
           ) : (
             <>
-              <div className="border-b border-border px-4 py-3">
+              <div className="shrink-0 border-b border-border px-4 py-3">
                 <h2 className="text-sm font-semibold">{conversationLabel(selected, me.id)}</h2>
                 <p className="text-xs text-muted-foreground">
                   {selected.type === "BATCH" && selected.batch
@@ -492,7 +492,7 @@ export default function MessagesPage() {
                 </p>
               </div>
 
-              <ol className="flex-1 space-y-3 overflow-y-auto p-4">
+              <ol className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
                 {threadMessages.length === 0 && (
                   <li className="text-sm text-muted-foreground">No messages in this thread yet.</li>
                 )}
