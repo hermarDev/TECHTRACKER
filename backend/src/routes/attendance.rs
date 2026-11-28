@@ -680,7 +680,8 @@ async fn create(
                 let grace = sched.try_get::<i32, _>("graceMinutes").unwrap_or(0);
                 let now_local = now.with_timezone(&manila_tz());
                 let punch_minutes = now_local.hour() as i32 * 60 + now_local.minute() as i32;
-                if punch_minutes > end_min + grace {
+                let time_in_day = time_in.with_timezone(&manila_tz()).date_naive();
+                if now_local.date_naive() != time_in_day || punch_minutes > end_min + grace {
                     capped_ms =
                         (end_min - start_min).max(0) as i64 * 60_000 + grace as i64 * 120_000;
                     overlong_reason =
