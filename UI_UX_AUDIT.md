@@ -8,16 +8,19 @@ Note: `graphify` CLI was checked (`graphify --help`), and no pre-built `graphify
 
 ---
 
-## 1. Baseline Runtime Metrics (`before/metrics.json`)
+## 1. Baseline vs. Post-Modernization Runtime Metrics
 
-| Metric | Baseline Value | Notes |
+| Metric | Baseline (`before/metrics.json`) | Post-Modernization (`after/metrics.json`) |
 | --- | --- | --- |
-| Total baseline screenshots | 80 | 390px & 1440px light (all roles/routes) + 390px dark (4 key routes) |
-| Horizontal overflow (`scrollWidth > clientWidth`) | 0 at 390px/1440px | 320px/360px not yet tested at baseline |
-| Mobile pages with `< 44px` touch targets | **42 / 42** mobile captures | Every mobile route fails 44×44px target check |
-| Console errors | 4 | `pending/pending-home` fires 2× `401 Unauthorized` at 390px and 1440px |
-| Student Time-In estimated interactions | **9** | Target: **2–3** interactions |
-| `eslint` baseline | 2 errors | `AppShell.tsx` (`react-hooks/set-state-in-effect`) |
+| Total captures | 80 (390px, 1440px) | **190** (320px, 390px, 768px, 1440px, 1920px + dark routes) |
+| Horizontal overflow (`scrollWidth > clientWidth`) | 0 (320px untested) | **0** across all 190 captures (320px–1920px) |
+| Mobile pages with `< 44px` touch targets | **42 / 42** (100% failing) | **6 / 114** mobile captures (remaining: `admin-attendance` 320px inline textarea width & `admin-tasks` link height) |
+| Student Time-In estimated interactions | **9** | **2** (`SmartDutyClock` primary CTA + camera capture/upload) |
+| `eslint` errors | 2 (`AppShell.tsx`) | **0** |
+| `tsc --noEmit` errors | 0 | **0** |
+| Vitest (`npm test`) | 57 passed, 2 failed, 38 skipped | **111 / 111 passed** (7 files) |
+| Rust (`cargo test` / `clippy`) | — | **29 / 29 passed**, `clippy -D warnings` clean |
+| Playwright E2E (`--workers=1`) | — | **80 / 80 passed** (desktop + mobile) |
 
 ---
 

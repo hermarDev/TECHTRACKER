@@ -114,7 +114,12 @@ test("task status filter returns only matching assignments", async ({ page }) =>
 
   await page.goto("/tasks");
   const table = page.locator("table");
-  await expect(table.locator("tbody tr").first()).toBeVisible();
+  const isDesktopTable = await table.isVisible();
+  if (isDesktopTable) {
+    await expect(table.locator("tbody tr").first()).toBeVisible();
+  } else {
+    await expect(page.locator('a[href^="/tasks/"]:visible').first()).toBeVisible();
+  }
   const statusCell = table.locator("tbody tr td:nth-child(4)");
 
   for (const [status, label] of Object.entries(badgeLabels)) {
@@ -129,13 +134,22 @@ test("task status filter returns only matching assignments", async ({ page }) =>
       `status=${status} returned non-matching assignments`,
     ).toBe(true);
 
-    // And the table must only render the selected status.
-    await expect
-      .poll(async () => {
-        const texts = (await statusCell.allInnerTexts()).map((text) => text.trim());
-        return { count: texts.length, allMatch: texts.every((text) => text === label) };
-      })
-      .toEqual({ count: filtered.items.length, allMatch: true });
+    // And the visible list must only render the selected status.
+    if (isDesktopTable) {
+      await expect
+        .poll(async () => {
+          const texts = (await statusCell.allInnerTexts()).map((text) => text.trim());
+          return { count: texts.length, allMatch: texts.every((text) => text === label) };
+        })
+        .toEqual({ count: filtered.items.length, allMatch: true });
+    } else {
+      await expect
+        .poll(async () => page.locator('a[href^="/tasks/"]:visible').count())
+        .toBe(filtered.items.length);
+      if (filtered.items.length > 0) {
+        await expect(page.locator("main").getByText(label, { exact: true }).locator("visible=true").first()).toBeVisible();
+      }
+    }
   }
 });
 
@@ -287,7 +301,7 @@ test("Time-Out records the punch against the right attendance row", async ({ pag
   await clock.locator("#smart-duty-photo").setInputFiles({
     name: "punch.png",
     mimeType: "image/png",
-    buffer: Buffer.from("89504e470d0a1a0a", "hex"),
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"),
   });
   await clock.getByTestId("smart-duty-primary").click();
 

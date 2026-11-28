@@ -1,6 +1,6 @@
 # TechTracker System-Wide UI/UX Modernization — Implementation Plan
 
-Status: **In Progress** (Phase 1 Audit complete; Phase 2 Delegation starting)
+Status: **Complete (Pending Final Integration Verification & Approval)** — Phase 1 Audit, Phase 2 Parallel Implementation (`ux/codex1-student` + `ux/codex2-mgmt`), Cross-Reviews + P2/P3 Fixes, and Integration Merge (`ux/integration`) complete.
 
 ## 1. Worktrees, Branches & Isolation
 
@@ -33,12 +33,12 @@ Status: **In Progress** (Phase 1 Audit complete; Phase 2 Delegation starting)
 | Owner | Milestone | Deliverable | Status |
 | --- | --- | --- | --- |
 | AGY | Setup & Baseline | Worktrees, DBs, 80 before-screenshots, `UI_UX_AUDIT.md`, `IMPLEMENTATION_PLAN.md` | Done |
-| `codex1` | M0: Shared Contract | `PageHeader`, `EmptyState`, `FilterBar`/`DataTableToolbar`, `ResponsiveTable`, `StickyActionBar`, `SectionCard`, `KeyValue`, `StatusBadge`, `ConfirmDialog`, safe-area CSS, `SHARED_COMPONENTS.md` | Pending |
-| `codex2` | M0: Mgmt & API Audit | Audit admin/superadmin/backend, `playwright.config.ts` env `baseURL`, `API_CHANGES.md` | Pending |
-| `codex1` | M1: Navigation | Desktop sidebar/topbar cleanup, mobile bottom nav (≤5 + More), unread badges, 320px/44px fixes | Pending |
-| `codex2` | M1: Backend Duty Clock | Additive current-duty/open-session endpoint, idempotent/duplicate protection, Rust tests | Pending |
-| `codex1` | M2: Smart Duty Clock | `SmartDutyClock.tsx` on `/student` & `/attendance`, camera-first 2–3 taps, upload fallback, receipt reconciliation | Pending |
-| `codex2` | M2: Mgmt Modernization | Consume shared components; modernize Admin & SuperAdmin consoles, queues, filters, tables, exports | Pending |
-| `codex1` | M3–M4: Student Modules & QA | Tasks, Lab Audit, Messages, Notifications, Profile, Auth; `ux-*` unit tests; 320–1920px screenshots | Pending |
-| `codex2` | M3: Integration & E2E QA | Vitest integration (incl. `RUST_BACKEND_URL` fix), Playwright E2E (2–3 tap attendance, dupes, RBAC, 320/430px), `cargo test`, `clippy` | Pending |
-| AGY | Phase 3–4: Integration & Docs | Cross-review, merge to `ux/integration`, full QA + after-screenshots, `DESIGN.md`, `UX_GUIDELINES.md`, `AGENTS.md`, PDF report | Pending |
+| `codex1` | M0: Shared Contract | `PageHeader`, `EmptyState`, `FilterBar`/`DataTableToolbar`, `ResponsiveTable`, `StickyActionBar`, `SectionCard`, `KeyValue`, `StatusBadge`, `ConfirmDialog`, safe-area CSS, `SHARED_COMPONENTS.md` | Done (`8e39c03`) |
+| `codex2` | M0: Mgmt & API Audit | Audit admin/superadmin/backend, `playwright.config.ts` env `baseURL`, `API_CHANGES.md` | Done (`862f89b`) |
+| `codex1` | M1: Navigation | Desktop sidebar/topbar cleanup, mobile bottom nav (≤5 + More), unread badges, 320px/44px fixes | Done (`9d448fd`) |
+| `codex2` | M1: Backend Duty Clock | Additive current-duty/open-session endpoint, idempotent/duplicate protection, Rust tests | Done (`2380063`) |
+| `codex1` | M2: Smart Duty Clock | `SmartDutyClock.tsx` on `/student` & `/attendance`, camera-first 2–3 taps, upload fallback, receipt reconciliation | Done (`30e631e`) |
+| `codex2` | M2: Mgmt Modernization | Consume shared components; modernize Admin & SuperAdmin consoles, queues, filters, tables, exports | Done (`dfb126b`–`8058ce8`) |
+| `codex1` | M3–M4: Student Modules & QA | Tasks, Lab Audit, Messages, Notifications, Profile, Auth; `ux-*` unit tests; 320–1920px screenshots; P2 fixes | Done (`e655bd5`–`41547bd`) |
+| `codex2` / `codex3` | M3 & Review Fixes: Integration & E2E QA | Vitest integration, Playwright E2E (2–3 tap attendance, dupes, RBAC, 320/430px), `cargo test`, `clippy`, P2/P3 fixes | Done (`778bf01`–`e4ceee8`) |
+| AGY | Phase 3–4: Integration & Docs | Cross-review, merge to `ux/integration`, full QA + after-screenshots, `DESIGN.md`, `UX_GUIDELINES.md`, `AGENTS.md`, PDF report | In Progress |

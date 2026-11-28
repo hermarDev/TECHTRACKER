@@ -163,7 +163,7 @@ test("invalid login reports an error without touching seeded accounts", async ({
   await page.getByLabel("Email address").fill(`qa.invalid.${Date.now()}@example.invalid`);
   await page.locator("#password").fill("wrong-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("alert").filter({ hasText: /invalid|failed|password|sign-in/i })).toContainText(/invalid|failed|password|sign-in/i);
+  await expect(page.getByRole("alert").filter({ hasText: /invalid|failed|password|sign-in/i }).first()).toContainText(/invalid|failed|password|sign-in/i);
 });
 
 test("registration creates a student and verification link in the email outbox", async ({ page }) => {
@@ -241,15 +241,15 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await visit(page, "/tasks");
   await expect(page.getByText("My Tasks", { exact: true })).toBeVisible();
   await expect(page.locator("main")).not.toContainText("Invalid Date");
-  const taskLink = page.locator('a[href^="/tasks/"]').first();
-  await expect(taskLink).toHaveCount(1);
+  const taskLink = page.locator('a[href^="/tasks/"]:visible').first();
+  await expect(taskLink).toBeVisible();
   await taskLink.click();
   await expect(page).toHaveURL(/\/tasks\/[^/]+$/);
   await expect(page.getByText("Completion Report", { exact: true })).toBeVisible();
   await expect(page.locator("main")).not.toContainText("Invalid Date");
 
   await visit(page, "/inspections");
-  await expect(page.getByText("Laboratory rooms", { exact: false })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Laboratory rooms/i })).toBeVisible();
   const roomLink = page.getByRole("link", { name: "Open unit checklist" }).first();
   await expect(roomLink).toBeVisible();
   await roomLink.click();

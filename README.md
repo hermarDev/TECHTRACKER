@@ -5,6 +5,7 @@ TechTracker is a web application that monitors and documents a student's **100 h
 - **Repository:** `hermarDev/TECHTRACKER` (branch `main`)
 - **Live frontend:** Next.js 16 (port `3219`)
 - **Live API:** Rust (Axum) on port `8080`, fronted by Next.js rewrites
+- **UI Showcase & Screenshots:** [docs/UI_SHOWCASE.md](./docs/UI_SHOWCASE.md) · [DESIGN.md](./DESIGN.md) · [UX_GUIDELINES.md](./UX_GUIDELINES.md)
 
 ---
 

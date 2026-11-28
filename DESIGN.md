@@ -51,7 +51,7 @@ Plus Jakarta Sans is the interface face. Use JetBrains Mono and tabular numerals
 
 ## Layout
 
-Public and auth pages share `PublicHeader` (`BrandLogo`, `ThemeToggle`, single sign-in CTA) and centered V3 containers. Authenticated desktop views use a persistent grouped sidebar (`Workspace`, `Management`, `Governance`, `Communication`, `Account`), a compact topbar displaying the `{role} / {page}` breadcrumb with notification, theme, and account actions, and page `<h1>` titles + subtitles rendered inside `<main>`; mobile uses a bottom navigation bar with overflow in a drawer. Tables scroll horizontally when needed. Forms and review actions remain usable on narrow screens, with mobile controls at least 44 pixels high (`h-10` on desktop filter inputs/selects).
+Public and auth pages share `PublicHeader` (`BrandLogo`, `ThemeToggle`, single sign-in CTA) and centered V3 containers. Authenticated desktop views use a persistent grouped sidebar (`Workspace`, `Management`, `Governance`, `Communication`, `Account`), a compact topbar displaying the `{role} / {page}` breadcrumb with notification, theme, and account actions, and page `<h1>` titles + subtitles rendered inside `<main>`; mobile uses a primary 5-item bottom navigation bar (`Home`, `Duty`, `Tasks`, `Chat`, `More` for students) with overflow in a sheet and `env(safe-area-inset-bottom)` padding. Tables use `ResponsiveTable` (desktop `<table>`, mobile stacked cards). Forms and review actions remain usable from `320px` to `1920px` with zero horizontal overflow, and mobile interactive controls enforce a `44×44px` (`min-h-11` / `min-w-11`) minimum touch target.
 
 ## Elevation & Depth
 
@@ -63,7 +63,7 @@ Use `12px` (`rounded-xl`) for cards, panels, dialogs, and popups; `8px` (`rounde
 
 ## Components
 
-Use the shared buttons, fields, dialogs, pagination, `PublicHeader`, `EvidencePreview`, and `StatusBadge` components. `EvidencePreview` handles loading, missing-file, PDF fallback, retry, and open-original states consistently across attendance and task reviews. Report filters invalidate stale snapshots and disable exports until regenerated. Provide persistent labels, visible focus, descriptive errors, and loading and empty states. Destructive alerts use an assertive live region; static informational callouts use a polite status. Forms preserve drafts where appropriate and keep sensitive credentials out of local storage.
+Use the shared shell primitives (`PageHeader`, `SectionCard`, `StatusBadge`, `EmptyState`, `KeyValue`, `ResponsiveTable`, `DataTableToolbar`, `DataTablePagination`, `StickyActionBar`, `ConfirmDialog`), `SmartDutyClock`, `PublicHeader`, and `EvidencePreview`. `EvidencePreview` handles loading, missing-file, PDF fallback, retry, and open-original states consistently across attendance and task reviews. Report filters invalidate stale snapshots and disable exports until regenerated. Provide persistent labels, visible focus, descriptive inline errors, and loading and empty states. Destructive alerts use an assertive live region; static informational callouts use a polite status. Forms preserve drafts where appropriate (clearing React state alongside `localStorage` on submit) and keep sensitive credentials out of local storage.
 
 ## Do's and Don'ts
 
