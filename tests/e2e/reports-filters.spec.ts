@@ -58,7 +58,8 @@ test("report filters show labels and stay aligned without overflow", async ({ pa
 
   const measurements = await Promise.all(controls.map((control) => control.boundingBox()));
   expect(measurements.every(Boolean)).toBe(true);
-  expect(measurements.map((box) => Math.round(box!.height))).toEqual([40, 40, 40, 40, 40]);
+  const controlHeight = page.viewportSize()!.width < 768 ? 44 : 40;
+  expect(measurements.map((box) => Math.round(box!.height))).toEqual(Array(5).fill(controlHeight));
   if (page.viewportSize()!.width >= 1280) {
     expect(new Set(measurements.map((box) => Math.round(box!.y))).size).toBe(1);
   } else {

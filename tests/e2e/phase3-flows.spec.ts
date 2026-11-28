@@ -100,7 +100,7 @@ test("task status filter returns only matching assignments", async ({ page }) =>
     ASSIGNED: "Assigned",
     IN_PROGRESS: "In Progress",
     SUBMITTED: "Submitted",
-    RETURNED: "Returned",
+    RETURNED: "Returned for Revision",
     ACCEPTED: "Accepted",
   };
 
@@ -205,49 +205,93 @@ test("a task can be started, submitted, and resubmitted after review", async ({ 
 });
 
 test("Time-Out records the punch against the right attendance row", async ({ page }) => {
-  const items = [
+  const shift = {
+    id: "qa-shift",
+    label: "QA Morning Shift",
+    startTime: "08:00",
+    endTime: "16:00",
+    graceMinutes: 15,
+    batchId: "qa-batch",
+  };
+  const serverTime = "2026-11-29T02:00:00.000Z";
+  let openSession: { id: string; scheduleId: string; timeIn: string; shiftDate: string } | null = {
+    id: "open-row",
+    scheduleId: shift.id,
+    timeIn: "2026-11-29T01:00:00.000Z",
+    shiftDate: "2026-11-29",
+  };
+  let items: Array<{
+    id: string;
+    status: string;
+    shiftDate: string;
+    timeIn: string;
+    timeOut: string | null;
+    recordedHours: number;
+    creditedHours: number;
+    isIrregular: boolean;
+    studentId: string;
+    photoInKey: string;
+    schedule: { label: string };
+  }> = [
     {
       id: "open-row",
       status: "PENDING",
-      timeIn: "2026-01-01T08:00:00.000Z",
+      shiftDate: "2026-11-29T00:00:00.000Z",
+      timeIn: "2026-11-29T01:00:00.000Z",
       timeOut: null,
-      recordedHours: 4,
+      recordedHours: 0,
+      creditedHours: 0,
       isIrregular: false,
       studentId: "student",
       photoInKey: "open.png",
-      schedule: { label: "Morning Technical Duty" },
+      schedule: { label: shift.label },
     },
     {
       id: "closed-row",
       status: "APPROVED",
+      shiftDate: "2026-11-28T00:00:00.000Z",
       timeIn: "2026-01-01T08:00:00.000Z",
       timeOut: "2026-01-01T12:00:00.000Z",
       recordedHours: 4,
+      creditedHours: 4,
       isIrregular: false,
       studentId: "student",
       photoInKey: "closed.png",
       schedule: { label: "Afternoon Technical Duty" },
     },
   ];
-  await page.route("**/api/attendance?*", (route) => route.fulfill({ json: { items, total: 2, schedules: [] } }));
+  await page.route("**/api/attendance/current-duty", (route) => route.fulfill({ json: {
+    serverTime,
+    shiftDate: "2026-11-29",
+    openSession,
+    schedules: [shift],
+    canTimeIn: false,
+    canTimeOut: openSession !== null,
+    warning: null,
+  } }));
+  await page.route("**/api/attendance?*", (route) => route.fulfill({ json: { items, total: 2, pageSize: 50 } }));
+  await page.route("**/api/tasks?*", (route) => route.fulfill({ json: { items: [], total: 0, pageSize: 50 } }));
   let submitted: string | null = null;
   await page.route("**/api/attendance", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     submitted = route.request().postData() ?? "";
+    openSession = null;
+    items = items.map((item) => item.id === "open-row" ? { ...item, timeOut: serverTime, recordedHours: 1 } : item);
     await route.fulfill({ json: { receipt: { id: "receipt-1" } } });
   });
 
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/attendance");
-  await expect(page.getByRole("button", { name: "Time-Out" })).toHaveCount(1);
-
-  await page.locator("#photo-upload").setInputFiles({
+  const clock = page.getByTestId("smart-duty-clock");
+  await expect(clock.getByTestId("smart-duty-state")).toHaveText("On duty");
+  await clock.locator("#smart-duty-photo").setInputFiles({
     name: "punch.png",
     mimeType: "image/png",
     buffer: Buffer.from("89504e470d0a1a0a", "hex"),
   });
-  await page.getByRole("button", { name: "Time-Out" }).click();
+  await clock.getByTestId("smart-duty-primary").click();
 
+  await expect(clock.getByTestId("smart-duty-receipt")).toContainText("Time-Out recorded");
   await expect.poll(() => submitted).not.toBeNull();
   expect(submitted!).toContain("TIME_OUT");
   expect(submitted!).toContain("open-row");

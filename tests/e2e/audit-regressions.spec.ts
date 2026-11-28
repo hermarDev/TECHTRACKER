@@ -8,21 +8,33 @@ async function login(page: Page, email: string, destination: string) {
   await expect(page).toHaveURL(new RegExp(`${destination}$`));
 }
 
-test("stale attendance schedule drafts are cleared when schedules load", async ({ page }) => {
+test("server duty state ignores stale legacy attendance drafts", async ({ page }) => {
   await login(page, "edrich.bardilas@student.aclc.edu.ph", "/student");
-  await page.evaluate(() => {
+  const legacyDraft = JSON.stringify({ scheduleId: "stale-schedule-id", shiftDate: "2026-11-27" });
+  await page.evaluate((draft) => {
     localStorage.setItem(
       "techtracker-attendance-draft",
-      JSON.stringify({ scheduleId: "stale-schedule-id", shiftDate: "2026-11-27" })
+      draft
     );
-  });
+  }, legacyDraft);
+  await page.route("**/api/attendance/current-duty", (route) => route.fulfill({ json: {
+    serverTime: "2026-11-29T02:00:00.000Z",
+    shiftDate: "2026-11-29",
+    openSession: null,
+    schedules: [{ id: "server-shift", label: "Server Morning Shift", startTime: "08:00", endTime: "16:00", graceMinutes: 15, batchId: "qa-batch" }],
+    canTimeIn: true,
+    canTimeOut: false,
+    warning: null,
+  } }));
+  await page.route("**/api/attendance?*", (route) => route.fulfill({ json: { items: [], total: 0, pageSize: 50 } }));
+  await page.route("**/api/tasks?*", (route) => route.fulfill({ json: { items: [], total: 0, pageSize: 50 } }));
   await page.goto("/attendance");
-  await expect(page.getByText("Scheduled shift unavailable")).toHaveCount(0);
-  await expect(page.getByText("Select a scheduled shift", { exact: true })).toBeVisible();
-  const draft = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("techtracker-attendance-draft") ?? "{}")
-  );
-  expect(draft.scheduleId).toBe("");
+  const clock = page.getByTestId("smart-duty-clock");
+  await expect(clock).toBeVisible();
+  await expect(clock.getByTestId("smart-duty-state")).toHaveText("Ready");
+  await expect(clock.getByTestId("smart-duty-shift")).toHaveText("Server Morning Shift");
+  const storedDraft = await page.evaluate(() => localStorage.getItem("techtracker-attendance-draft"));
+  expect(storedDraft).toBe(legacyDraft);
 });
 
 test("task assignment dialog loads its roster and preserves a draft when closed", async ({ page }) => {
@@ -55,12 +67,22 @@ test("attendance pagination uses the server total and camera dismissal stops its
     });
   });
   await login(page, "edrich.bardilas@student.aclc.edu.ph", "/student");
+  await page.route("**/api/attendance/current-duty", (route) => route.fulfill({ json: {
+    serverTime: "2026-11-29T02:00:00.000Z",
+    shiftDate: "2026-11-29",
+    openSession: null,
+    schedules: [{ id: "camera-shift", label: "Camera Test Shift", startTime: "08:00", endTime: "16:00", graceMinutes: 15, batchId: "qa-batch" }],
+    canTimeIn: true,
+    canTimeOut: false,
+    warning: null,
+  } }));
   await page.route("**/api/attendance?*", async (route) => {
     const url = new URL(route.request().url());
     const pageNumber = Number(url.searchParams.get("page"));
     const items = Array.from({ length: pageNumber === 1 ? 15 : 1 }, (_, i) => ({
       id: `audit-${pageNumber}-${i}`, status: "PENDING", timeIn: "2026-01-01T00:00:00Z",
-      timeOut: "2026-01-01T01:00:00Z", recordedHours: 1, isIrregular: false,
+      shiftDate: "2026-01-01T00:00:00Z", timeOut: "2026-01-01T01:00:00Z",
+      recordedHours: 1, creditedHours: 0, isIrregular: false,
       studentId: "audit", photoInKey: "audit.png",
     }));
     await route.fulfill({ json: { items, total: 16, schedules: [] } });
@@ -70,8 +92,8 @@ test("attendance pagination uses the server total and camera dismissal stops its
   await expect(next).toBeEnabled();
   await next.click();
   await expect(page.getByText("Page 2 / 2")).toBeVisible();
-  await page.getByRole("button", { name: "Open Camera" }).click();
-  const camera = page.getByRole("dialog", { name: "Camera Capture" });
+  await page.getByTestId("smart-duty-primary").click();
+  const camera = page.getByRole("dialog", { name: "Time-In evidence" });
   await expect(camera).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as unknown as { auditTrack?: MediaStreamTrack }).auditTrack?.readyState)).toBe("live");
   await page.keyboard.press("Escape");
@@ -120,7 +142,10 @@ test("attendance correction sends the picked local time as an ISO timestamp", as
     await route.fulfill({ json: { ok: true } });
   });
   await page.goto("/admin/attendance");
-  await page.getByRole("row", { name: /Audit Student/ }).getByRole("button", { name: "More actions" }).click();
+  const entry = page.locator(
+    '[data-testid="responsive-table-desktop"]:visible tr, [data-testid="responsive-table-mobile"]:visible [data-testid="responsive-table-row"]',
+  ).filter({ hasText: "Audit Student" }).first();
+  await entry.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Correct time" }).click();
   const dialog = page.getByRole("dialog", { name: "Correct Attendance Time" });
   await dialog.locator("#correctTimeIn").fill("2026-01-01T13:30");
@@ -143,7 +168,10 @@ test("attendance rejection requires a visible remark before submitting", async (
     await route.fulfill({ json: { ok: true } });
   });
   await page.goto("/admin/attendance");
-  await page.getByRole("row", { name: /Audit Student/ }).getByRole("button", { name: "Reject" }).click();
+  const entry = page.locator(
+    '[data-testid="responsive-table-desktop"]:visible tr, [data-testid="responsive-table-mobile"]:visible [data-testid="responsive-table-row"]',
+  ).filter({ hasText: "Audit Student" }).first();
+  await entry.getByRole("button", { name: "Reject" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Review remarks are mandatory.")).toBeVisible();
   expect(submittedRemark).toBeNull();

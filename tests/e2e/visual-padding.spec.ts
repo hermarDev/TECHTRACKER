@@ -10,7 +10,7 @@ const PASSWORD = "TechTrack@2026";
  * to an undefined value, so every horizontal/vertical pad collapsed to 0.
  */
 const CARD_PAGES = [
-  { path: "/attendance", heading: "Record duty" },
+  { path: "/attendance", heading: "Today’s duty" },
   { path: "/tasks", heading: "My Tasks" },
 ];
 
@@ -55,7 +55,7 @@ test("/attendance has no horizontal overflow at 360px", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 760 });
   await login(page);
   await page.goto("/attendance");
-  await expect(page.getByText("Record duty", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("smart-duty-clock")).toBeVisible();
 
   const overflow = await page.evaluate(() => {
     const el = document.documentElement;
