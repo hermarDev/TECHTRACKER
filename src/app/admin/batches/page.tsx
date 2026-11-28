@@ -7,6 +7,9 @@ import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
@@ -24,14 +27,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 
 type Batch = {
@@ -211,7 +206,7 @@ export default function AdminBatchesPage() {
   const wizardNext = () => {
     if (!wizardValidateStep(wizardStep)) return;
     setWizardError(null);
-    setWizardStep((s) => Math.min(4, s + 1));
+    setWizardStep((s) => Math.min(3, s + 1));
   };
 
   const wizardCreate = async () => {
@@ -347,6 +342,29 @@ export default function AdminBatchesPage() {
   }
 
   const selectedCount = wizard.values.selectedStudentIds.length;
+  const batchColumns: ResponsiveTableColumn<Batch>[] = [
+    { key: "batch", header: "Batch", rowHeader: true, render: (batch) => batch.name },
+    { key: "section", header: "Section", render: (batch) => batch.section },
+    { key: "year", header: "Academic year", render: (batch) => <span className="tabular-ledger">{batch.academicYear}</span> },
+    { key: "coordinator", header: "Coordinator", render: (batch) => batch.coordinator?.fullName ?? "—" },
+    { key: "students", header: "Students", render: (batch) => <span className="tabular-ledger">{batch.students.length}</span> },
+    { key: "created", header: "Created", render: (batch) => <span className="tabular-ledger">{formatDate(batch.createdAt)}</span> },
+    { key: "status", header: "Status", render: (batch) => <StatusBadge status={batch.isActive ? "ACTIVE" : "DEACTIVATED"} /> },
+    {
+      key: "actions",
+      header: "Actions",
+      render: (batch) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => openEdit(batch)}>
+            <Pencil className="size-4" />Edit
+          </Button>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setPendingToggle(batch)}>
+            <PowerOff className="size-4" />{batch.isActive ? "Deactivate" : "Activate"}
+          </Button>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <AppShell
@@ -370,7 +388,7 @@ export default function AdminBatchesPage() {
           </Alert>
         )}
 
-        <section aria-label="Batch list" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
+        <SectionCard title="Batch directory" description="Review duty batches, coordinators, schedules, and enrollment." contentClassName="space-y-4">
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => {
@@ -378,57 +396,18 @@ export default function AdminBatchesPage() {
               setSearch(value);
             }}
             searchPlaceholder="Search batch or section..."
+            searchLabel="Search batches by name or section"
           />
 
           {rows.length === 0 ? (
-            <p className="mt-4 text-sm text-muted-foreground">
-              No batches yet. Use “New Batch” to create the first duty batch with its shift schedule.
-            </p>
+            <EmptyState
+              kind={search ? "filtered" : "empty"}
+              title={search ? "No batches match this search" : "No batches yet"}
+              description={search ? "Change the search to find another batch." : "Create a duty batch and shift schedule to begin."}
+            />
           ) : (
-            <div className="mt-4">
-              <div className="min-w-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Batch</TableHead>
-                      <TableHead>Section</TableHead>
-                      <TableHead>Academic year</TableHead>
-                      <TableHead>Coordinator</TableHead>
-                      <TableHead>Students</TableHead>
-                      <TableHead>Created</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rows.map((batch) => (
-                      <TableRow key={batch.id}>
-                        <TableCell className="font-medium">{batch.name}</TableCell>
-                        <TableCell>{batch.section}</TableCell>
-                        <TableCell className="tabular-ledger">{batch.academicYear}</TableCell>
-                        <TableCell>{batch.coordinator?.fullName ?? "—"}</TableCell>
-                        <TableCell className="tabular-ledger">{batch.students.length}</TableCell>
-                        <TableCell className="tabular-ledger">{formatDate(batch.createdAt)}</TableCell>
-                        <TableCell>
-                          <StatusBadge status={batch.isActive ? "ACTIVE" : "DEACTIVATED"} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            <Button type="button" variant="ghost" size="sm" onClick={() => openEdit(batch)}>
-                              <Pencil className="size-4" />
-                              Edit
-                            </Button>
-                            <Button type="button" variant="ghost" size="sm" onClick={() => setPendingToggle(batch)}>
-                              <PowerOff className="size-4" />
-                              {batch.isActive ? "Deactivate" : "Activate"}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+            <>
+              <ResponsiveTable caption="Duty batch directory" columns={batchColumns} rows={rows} getRowKey={(batch) => batch.id} />
               <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
@@ -441,21 +420,20 @@ export default function AdminBatchesPage() {
                   }}
                 />
               </div>
-            </div>
+            </>
           )}
-        </section>
+        </SectionCard>
       </div>
 
       {/* 13W — 3-Step Batch Creation Wizard */}
       <Dialog open={wizardOpen} onOpenChange={setWizardOpen}>
         <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>New Batch — Step {wizardStep} of 4</DialogTitle>
+            <DialogTitle>New Batch — Step {wizardStep} of 3</DialogTitle>
             <DialogDescription>
               {wizardStep === 1 && "Batch identity: name, section, and academic year."}
               {wizardStep === 2 && "Duty shift schedule: label, shift window, and grace period."}
-              {wizardStep === 3 && "Select verified students to enroll in this batch."}
-              {wizardStep === 4 && "Confirm the batch creation summary before submitting."}
+              {wizardStep === 3 && "Review the batch details and select verified students to enroll."}
             </DialogDescription>
           </DialogHeader>
 
@@ -513,7 +491,7 @@ export default function AdminBatchesPage() {
                 }}
                 error={wizardFieldErrors.academicYear}
               />
-              <label className="flex min-h-9 items-center gap-2 text-sm">
+              <label className="flex min-h-11 items-center gap-2 text-sm">
                 <Checkbox
                   checked={wizard.values.isActive}
                   onCheckedChange={(checked) => wizard.setValues({ isActive: checked === true })}
@@ -541,6 +519,7 @@ export default function AdminBatchesPage() {
                   <Input
                     id="wizard-start"
                     type="time"
+                    className="min-h-11"
                     value={wizard.values.startTime}
                     onChange={(e) => {
                       wizard.setValues({ startTime: e.target.value });
@@ -558,6 +537,7 @@ export default function AdminBatchesPage() {
                   <Input
                     id="wizard-end"
                     type="time"
+                    className="min-h-11"
                     value={wizard.values.endTime}
                     onChange={(e) => {
                       wizard.setValues({ endTime: e.target.value });
@@ -576,6 +556,7 @@ export default function AdminBatchesPage() {
                 <Input
                   id="wizard-grace"
                   type="number"
+                  className="min-h-11"
                   min={0}
                   value={wizard.values.graceMinutes}
                   onChange={(e) => {
@@ -594,17 +575,18 @@ export default function AdminBatchesPage() {
 
           {wizardStep === 3 && (
             <div className="grid gap-3">
-              <p className="text-sm text-muted-foreground">
-                <span className="tabular-ledger">{selectedCount}</span> student{selectedCount === 1 ? "" : "s"} selected
-                — selection is optional; you can enroll students later from the directory.
-              </p>
+                <div className="grid gap-2 rounded-lg border border-border bg-muted/30 p-3 text-sm">
+                  <p><span className="text-muted-foreground">Batch:</span> {wizard.values.name.trim()} · {wizard.values.section.trim()} · {wizard.values.academicYear.trim()} · {wizard.values.isActive ? "Active" : "Inactive"}</p>
+                  <p><span className="text-muted-foreground">Schedule:</span> {wizard.values.scheduleLabel.trim()} · {wizard.values.startTime}–{wizard.values.endTime} · {wizard.values.graceMinutes} min grace</p>
+                  <p><span className="text-muted-foreground">Roster:</span> <span className="tabular-ledger">{selectedCount}</span> selected; enrollment is optional.</p>
+                </div>
               <fieldset className="grid max-h-64 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
                 <legend className="px-1 text-xs text-muted-foreground">Verified students (A–Z)</legend>
                 {wizardStudents.length === 0 && (
                   <p className="p-2 text-sm text-muted-foreground">No verified students found in your scope.</p>
                 )}
                 {wizardStudents.map((student) => (
-                  <label key={student.id} className="flex min-h-9 items-center gap-2 text-sm">
+                  <label key={student.id} className="flex min-h-11 items-center gap-2 text-sm">
                     <Checkbox
                       checked={wizard.values.selectedStudentIds.includes(student.id)}
                       onCheckedChange={(checked) =>
@@ -626,24 +608,6 @@ export default function AdminBatchesPage() {
             </div>
           )}
 
-          {wizardStep === 4 && (
-            <div className="grid gap-2 rounded-lg border border-border bg-muted/30 p-4 text-sm">
-              <p>
-                <span className="text-muted-foreground">Batch:</span> {wizard.values.name.trim()} ·{" "}
-                {wizard.values.section.trim()} · {wizard.values.academicYear.trim()} ·{" "}
-                {wizard.values.isActive ? "Active" : "Inactive"}
-              </p>
-              <p>
-                <span className="text-muted-foreground">Schedule:</span> {wizard.values.scheduleLabel.trim()} ·{" "}
-                {wizard.values.startTime}–{wizard.values.endTime} · {wizard.values.graceMinutes} min grace
-              </p>
-              <p>
-                <span className="text-muted-foreground">Students:</span>{" "}
-                <span className="tabular-ledger">{selectedCount}</span> selected
-              </p>
-            </div>
-          )}
-
           {wizardError && (
             <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
               <CircleAlert />
@@ -656,18 +620,19 @@ export default function AdminBatchesPage() {
             <Button
               type="button"
               variant="outline"
+              className="min-h-11"
               onClick={() => setWizardStep((s) => Math.max(1, s - 1))}
               disabled={wizardStep === 1 || wizardBusy}
             >
               Back
             </Button>
             <div className="flex gap-2">
-              {wizardStep < 4 ? (
-                <Button type="button" onClick={wizardNext}>
+              {wizardStep < 3 ? (
+                <Button type="button" className="min-h-11" onClick={wizardNext}>
                   Continue
                 </Button>
               ) : (
-                <Button type="button" onClick={() => void wizardCreate()} disabled={wizardBusy}>
+                <Button type="button" className="min-h-11" onClick={() => void wizardCreate()} disabled={wizardBusy}>
                   <CheckCircle2 className="size-4" />
                   {wizardBusy ? "Creating…" : "Confirm & create batch"}
                 </Button>

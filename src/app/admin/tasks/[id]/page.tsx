@@ -3,13 +3,15 @@
 import * as React from "react";
 import { useParams } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { EvidencePreview } from "@/components/shell/EvidencePreview";
+import { KeyValue } from "@/components/shell/KeyValue";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
 import { toast } from "sonner";
 import { File, Image as ImageIcon, CheckCircle2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
@@ -119,21 +121,20 @@ export default function AdminTaskDetailPage() {
     setIsPreviewOpen(true);
   };
 
-  if (!user || !task) return <main className="p-8">Loading task review...</main>;
+  if (!user || !task) return <main className="p-8"><EmptyState kind="loading" title="Loading task review" /></main>;
 
   return (
     <AppShell user={user} title={task.title} subtitle="Student-visible return remarks and private staff notes.">
       <div className="space-y-4">
-        {task.assignments.map((assignment) => (
-          <article key={assignment.id} className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-            <CardContent className="space-y-4">
-              <div className="flex justify-between items-start">
-                <div>
-                  <h2 className="font-semibold">{assignment.student.fullName}</h2>
-                  <p className="font-mono text-xs tabular-ledger text-muted-foreground">Student ID: {assignment.student.studentIdNo ?? "—"}</p>
-                </div>
-                <StatusBadge status={assignment.status} />
-              </div>
+        {task.assignments.length === 0 ? (
+          <EmptyState kind="empty" title="No student assignments" description="This task has no submissions to review." />
+        ) : task.assignments.map((assignment) => (
+          <SectionCard key={assignment.id} title={assignment.student.fullName} action={<StatusBadge status={assignment.status} />} contentClassName="space-y-4">
+              <dl className="grid gap-3 sm:grid-cols-3">
+                <KeyValue label="Student ID" value={assignment.student.studentIdNo ?? "—"} valueClassName="font-mono tabular-ledger" />
+                <KeyValue label="Task category" value={task.category} />
+                <KeyValue label="Deadline" value={formatSafeDateTime(task.deadline)} valueClassName="font-mono tabular-ledger" />
+              </dl>
 
               <Separator />
 
@@ -153,7 +154,7 @@ export default function AdminTaskDetailPage() {
                                 key={att.key}
                                 type="button"
                                 variant="outline"
-                                size="sm"
+                                className="min-h-11"
                                 onClick={() => openPreview(att.key)}
                               >
                                 {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
@@ -172,7 +173,7 @@ export default function AdminTaskDetailPage() {
 
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor={`remarks-${assignment.id}`}>Student-Visible Remarks (required on return)</Label>
+                  <Label htmlFor={`remarks-${assignment.id}`}>Student-visible return remarks (required on return)</Label>
                   <Textarea
                     id={`remarks-${assignment.id}`}
                     value={remarks[assignment.id] ?? ""}
@@ -197,7 +198,7 @@ export default function AdminTaskDetailPage() {
                   )}
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor={`notes-${assignment.id}`}>Private Internal Notes</Label>
+                  <Label htmlFor={`notes-${assignment.id}`}>Private staff-only notes</Label>
                   <Textarea
                     id={`notes-${assignment.id}`}
                     value={notes[assignment.id] ?? ""}
@@ -210,6 +211,8 @@ export default function AdminTaskDetailPage() {
 
               <div className="flex gap-2">
                 <Button
+                  type="button"
+                  className="min-h-11"
                   onClick={() => void review(assignment.id, "ACCEPTED")}
                   disabled={assignment.status === "ACCEPTED"}
                 >
@@ -217,7 +220,9 @@ export default function AdminTaskDetailPage() {
                   Accept
                 </Button>
                 <Button
+                  type="button"
                   variant="outline"
+                  className="min-h-11"
                   onClick={() => void review(assignment.id, "RETURNED")}
                   disabled={assignment.status === "RETURNED"}
                 >
@@ -225,8 +230,6 @@ export default function AdminTaskDetailPage() {
                   Return
                 </Button>
               </div>
-
-              <Separator />
 
               <div className="space-y-2">
                 <p className="font-medium">Remarks History</p>
@@ -284,7 +287,7 @@ export default function AdminTaskDetailPage() {
                                   key={att.key}
                                   type="button"
                                   variant="outline"
-                                  size="sm"
+                                  className="min-h-11"
                                   onClick={() => openPreview(att.key)}
                                 >
                                   {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
@@ -299,8 +302,7 @@ export default function AdminTaskDetailPage() {
                   </div>
                 )}
               </div>
-            </CardContent>
-          </article>
+          </SectionCard>
         ))}
 
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
@@ -312,7 +314,7 @@ export default function AdminTaskDetailPage() {
               <EvidencePreview fileKey={previewImage} alt="Submission attachment preview" />
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setIsPreviewOpen(false)}>Close</Button>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsPreviewOpen(false)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

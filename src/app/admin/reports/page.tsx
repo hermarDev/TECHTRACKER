@@ -2,25 +2,20 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { CircleAlert, FileDown, FileText, Filter } from "lucide-react";
+import { CircleAlert, FileDown, FileText } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
 const REPORT_TYPES = [
   { value: "attendance", label: "Attendance logs" },
@@ -198,6 +193,46 @@ export default function AdminReportsPage() {
   }
 
   const showBatchFilters = filters.values.type !== "lab-equipment";
+  const reportColumns: ResponsiveTableColumn<ReportRow>[] = appliedFilters.type === "lab-equipment"
+    ? [
+        { key: "room", header: "Laboratory room", rowHeader: true, render: (row) => row.label.split(" - ")[0] || "—" },
+        { key: "unit", header: "Unit code", render: (row) => <span className="font-mono text-xs tabular-ledger">{row.label.split(" - ")[1] || "—"}</span> },
+        { key: "condition", header: "Condition", render: (row) => <StatusBadge status={row.value} /> },
+      ]
+    : appliedFilters.type === "task-progress"
+      ? [
+          { key: "batch", header: "Batch", render: (row) => row.batch || "—" },
+          { key: "section", header: "Section", render: (row) => row.section || "—" },
+          { key: "status", header: "Status", render: (row) => <StatusBadge status={row.value} /> },
+          {
+            key: "student-task",
+            header: "Student & task",
+            rowHeader: true,
+            render: (row) => {
+              const [studentName, ...taskParts] = row.label.split(" - ");
+              const taskTitle = taskParts.join(" - ");
+              return <div className="grid gap-0.5"><span className="font-medium">{studentName || "—"}</span>{taskTitle && <span className="text-xs text-muted-foreground">{taskTitle}</span>}</div>;
+            },
+          },
+        ]
+      : [
+          { key: "batch", header: "Batch", render: (row) => row.batch || "—" },
+          { key: "section", header: "Section", render: (row) => row.section || "—" },
+          { key: "hours", header: "Recorded hours", render: (row) => <span className="tabular-ledger">{row.value} hrs</span> },
+          {
+            key: "status-student",
+            header: "Status & student",
+            rowHeader: true,
+            render: (row) => {
+              const [maybeStatus, ...rest] = row.label.split(" - ");
+              const student = rest.join(" - ");
+              if (["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(maybeStatus)) {
+                return <div className="flex flex-wrap items-center gap-2"><StatusBadge status={maybeStatus} /><span>{student || "—"}</span></div>;
+              }
+              return row.label || "—";
+            },
+          },
+        ];
 
   return (
     <AppShell
@@ -216,12 +251,8 @@ export default function AdminReportsPage() {
         )}
 
         {/* Filters */}
-        <section aria-labelledby="filters-heading" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <h2 id="filters-heading" className="flex items-center gap-2 text-base font-semibold">
-            <Filter className="size-4 text-muted-foreground" />
-            Report filters
-          </h2>
-          <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div]:min-w-0 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
+        <SectionCard title="Report filters" description="Choose a dataset and scope before generating an export." contentClassName="space-y-4">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div]:min-w-0 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
             <div className="grid gap-1.5">
               <label htmlFor="report-type" className="text-xs text-muted-foreground">Report type</label>
               <Select
@@ -232,7 +263,7 @@ export default function AdminReportsPage() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger id="report-type" aria-label="Report type" className="h-10 min-h-10 sm:min-h-10 w-full min-w-0 overflow-hidden">
+                <SelectTrigger id="report-type" aria-label="Report type" className="min-h-11 w-full min-w-0 overflow-hidden">
                   <SelectValue placeholder="Report type" className="min-w-0 truncate">
                     {(value: string | null) => REPORT_TYPES.find((type) => type.value === value)?.label ?? "Report type"}
                   </SelectValue>
@@ -261,7 +292,7 @@ export default function AdminReportsPage() {
                       setPage(1);
                     }}
                   >
-                    <SelectTrigger id="report-batch" aria-label="Batch" className="h-10 min-h-10 sm:min-h-10 w-full min-w-0 overflow-hidden">
+                    <SelectTrigger id="report-batch" aria-label="Batch" className="min-h-11 w-full min-w-0 overflow-hidden">
                       <SelectValue placeholder="All batches" className="min-w-0 truncate">
                         {(value: string | null) => value === "ALL"
                           ? "All batches"
@@ -284,7 +315,7 @@ export default function AdminReportsPage() {
                     id="report-section"
                     value={filters.values.section}
                     onChange={(e) => filters.setValues({ section: e.target.value })}
-                    className="h-10 min-h-10 sm:min-h-10"
+                    className="min-h-11"
                   />
                 </div>
                 <div className="grid gap-1.5">
@@ -296,7 +327,7 @@ export default function AdminReportsPage() {
                     type="date"
                     value={filters.values.dateFrom}
                     onChange={(e) => filters.setValues({ dateFrom: e.target.value })}
-                    className="h-10 min-h-10 sm:min-h-10"
+                    className="min-h-11"
                   />
                 </div>
                 <div className="grid gap-1.5">
@@ -308,34 +339,34 @@ export default function AdminReportsPage() {
                     type="date"
                     value={filters.values.dateTo}
                     onChange={(e) => filters.setValues({ dateTo: e.target.value })}
-                    className="h-10 min-h-10 sm:min-h-10"
+                    className="min-h-11"
                   />
                 </div>
               </>
             )}
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal">
-            <Button type="button" onClick={runReport} disabled={isGenerating}>
+            <Button type="button" className="min-h-11" onClick={runReport} disabled={isGenerating}>
               {isGenerating ? "Generating…" : "Generate report"}
             </Button>
             {isStale ? (
               <>
-                <Button type="button" variant="outline" disabled>
+                <Button type="button" variant="outline" className="min-h-11" disabled>
                   <FileDown className="size-4" />
                   Export CSV
                 </Button>
-                <Button type="button" variant="outline" disabled>
+                <Button type="button" variant="outline" className="min-h-11" disabled>
                   <FileText className="size-4" />
                   Export PDF
                 </Button>
               </>
             ) : (
               <>
-                <a className={buttonVariants({ variant: "outline" })} href={exportUrl("csv")} download>
+                <a className={`${buttonVariants({ variant: "outline" })} min-h-11`} href={exportUrl("csv")} download>
                   <FileDown className="size-4" />
                   Export CSV
                 </a>
-                <a className={buttonVariants({ variant: "outline" })} href={exportUrl("pdf")} download>
+                <a className={`${buttonVariants({ variant: "outline" })} min-h-11`} href={exportUrl("pdf")} download>
                   <FileText className="size-4" />
                   Export PDF
                 </a>
@@ -349,123 +380,17 @@ export default function AdminReportsPage() {
           ) : filters.isDirty ? (
             <p className="mt-2 text-xs text-muted-foreground">Filter selections preserved locally on this device.</p>
           ) : null}
-        </section>
+        </SectionCard>
 
         {/* Report table */}
-        <section aria-labelledby="table-heading" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="table-heading" className="text-base font-semibold">
-              Report results
-            </h2>
-            <span className="text-xs text-muted-foreground">
-              Snapshot: {REPORT_TYPES.find((t) => t.value === appliedFilters.type)?.label ?? appliedFilters.type}
-            </span>
-          </div>
+        <SectionCard title="Report results" description={`Snapshot: ${REPORT_TYPES.find((t) => t.value === appliedFilters.type)?.label ?? appliedFilters.type}`} contentClassName="space-y-4">
           {isStale ? (
-            <div className="mt-4 rounded-lg border border-dashed border-border bg-muted/40 p-6 text-center">
-              <p className="text-sm font-medium">Report filters updated</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Previous results are hidden so stale rows are never mistaken for the selected report type. Click{" "}
-                <strong>Generate report</strong> to load the updated dataset.
-              </p>
-            </div>
+            <EmptyState kind="filtered" title="Report filters updated" description={<>Previous rows stay hidden to avoid mixing report types. Click <strong>Generate report</strong> to load the new snapshot.</>} />
           ) : rows.length === 0 ? (
-            <p className="mt-4 text-sm text-muted-foreground">
-              No rows matched the selected filters. Adjust the filters or generate the report again.
-            </p>
+            <EmptyState kind="filtered" title="No report rows match" description="Adjust the filters or generate the report again." />
           ) : (
-            <div className="mt-4 min-w-0 max-w-full overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  {appliedFilters.type === "task-progress" ? (
-                    <TableRow>
-                      <TableHead>Batch</TableHead>
-                      <TableHead>Section</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Student &amp; Task</TableHead>
-                    </TableRow>
-                  ) : appliedFilters.type === "lab-equipment" ? (
-                    <TableRow>
-                      <TableHead>Laboratory Room</TableHead>
-                      <TableHead>Unit Code</TableHead>
-                      <TableHead>Condition</TableHead>
-                    </TableRow>
-                  ) : (
-                    <TableRow>
-                      <TableHead>Batch</TableHead>
-                      <TableHead>Section</TableHead>
-                      <TableHead>Recorded Hours</TableHead>
-                      <TableHead>Status &amp; Student</TableHead>
-                    </TableRow>
-                  )}
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row, index) => {
-                    if (appliedFilters.type === "lab-equipment") {
-                      const [roomName, unitCode] = (row.label || "").split(" - ");
-                      return (
-                        <TableRow key={`${row.label}-${index}`}>
-                          <TableCell className="font-medium">{roomName || "—"}</TableCell>
-                          <TableCell className="font-mono text-xs tabular-ledger">{unitCode || "—"}</TableCell>
-                          <TableCell>
-                            <StatusBadge status={row.value} />
-                          </TableCell>
-                        </TableRow>
-                      );
-                    }
-                    if (appliedFilters.type === "task-progress") {
-                      const [studentName, ...taskParts] = (row.label || "").split(" - ");
-                      const taskTitle = taskParts.join(" - ");
-                      return (
-                        <TableRow key={`${row.label}-${index}`}>
-                          <TableCell>{row.batch || "—"}</TableCell>
-                          <TableCell>{row.section || "—"}</TableCell>
-                          <TableCell>
-                            <StatusBadge status={row.value} />
-                          </TableCell>
-                          <TableCell className="max-w-[min(22rem,50vw)]">
-                            <div className="grid gap-0.5">
-                              <span className="truncate font-medium" title={studentName}>{studentName || "—"}</span>
-                              {taskTitle && (
-                                <span className="truncate text-xs text-muted-foreground" title={taskTitle}>{taskTitle}</span>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    }
-                    return (
-                      <TableRow key={`${row.label}-${index}`}>
-                        <TableCell>{row.batch || "—"}</TableCell>
-                        <TableCell>{row.section || "—"}</TableCell>
-                        <TableCell className="tabular-ledger">{row.value} hrs</TableCell>
-                        <TableCell className="max-w-[min(22rem,45vw)]">
-                          {row.label ? (
-                            <div className="flex flex-wrap items-center gap-2">
-                              {(() => {
-                                const parts = row.label.split(" - ");
-                                const maybeStatus = parts[0];
-                                const rest = parts.slice(1).join(" - ");
-                                if (["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(maybeStatus)) {
-                                  return (
-                                    <>
-                                      <StatusBadge status={maybeStatus} />
-                                      <span className="truncate text-sm" title={rest}>{rest || "—"}</span>
-                                    </>
-                                  );
-                                }
-                                return <span className="truncate font-medium" title={row.label}>{row.label}</span>;
-                              })()}
-                            </div>
-                          ) : (
-                            "—"
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+            <div className="min-w-0 space-y-3">
+              <ResponsiveTable caption="Operational report results" columns={reportColumns} rows={rows} getRowKey={(row, index) => `${row.label}-${index}`} />
               <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
@@ -484,7 +409,7 @@ export default function AdminReportsPage() {
               </p>
             </div>
           )}
-        </section>
+        </SectionCard>
       </div>
     </AppShell>
   );

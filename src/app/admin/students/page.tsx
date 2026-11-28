@@ -18,7 +18,10 @@ import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { InlineError } from "@/components/shell/InlineError";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { Button } from "@/components/ui/button";
 import {
@@ -290,6 +293,15 @@ export default function AdminStudentsPage() {
 
   const invalidRowCount = parsedRows.filter((r) => !r.email || !r.studentIdNo || !r.fullName).length;
 
+  const continueImport = () => {
+    if (wizardStep === 3 && user?.role === "ADMIN" && !importDraft.values.batchId) {
+      setWizardError("Choose a batch for this import. Coordinator imports must be assigned to a batch.");
+      return;
+    }
+    setWizardError(null);
+    setWizardStep((step) => Math.min(4, step + 1));
+  };
+
   const openWizard = () => {
     setWizardStep(1);
     setWizardFile(null);
@@ -303,6 +315,11 @@ export default function AdminStudentsPage() {
   const runImport = async () => {
     if (!wizardFile) {
       setFileError("Choose a CSV or XLSX roster file first.");
+      return;
+    }
+    if (user?.role === "ADMIN" && !importDraft.values.batchId) {
+      setWizardError("Choose a batch for this import. Coordinator imports must be assigned to a batch.");
+      setWizardStep(3);
       return;
     }
     setFileError(null);
@@ -352,6 +369,43 @@ export default function AdminStudentsPage() {
     );
   }
 
+  const studentColumns: ResponsiveTableColumn<Student>[] = [
+    { key: "student", header: "Student", rowHeader: true, render: (student) => <div><p className="font-medium">{student.fullName}</p><p className="text-xs text-muted-foreground">{student.email}</p></div> },
+    { key: "id", header: "Student ID", render: (student) => <span className="font-mono tabular-ledger">{student.studentIdNo ?? "—"}</span> },
+    { key: "program", header: "Program / Section", render: (student) => `${student.program ?? "—"} / ${student.section ?? "—"}` },
+    { key: "batch", header: "Batch", render: (student) => student.batch?.name ?? "—" },
+    { key: "status", header: "Status", render: (student) => <StatusBadge status={student.status} /> },
+    { key: "registered", header: "Registered", render: (student) => <span className="tabular-ledger">{formatDate(student.createdAt)}</span> },
+    {
+      key: "actions",
+      header: "Actions",
+      render: (student) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {student.status === "PENDING_VERIFICATION" && (
+            <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
+              <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon" className="size-11" aria-label={`More actions for ${student.fullName}`} />}>
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem className="min-h-11" onClick={() => { void navigator.clipboard.writeText(student.email); toast.success("Email address copied."); }}>
+                <Copy className="size-4" />Copy email
+              </DropdownMenuItem>
+              {student.studentIdNo && (
+                <DropdownMenuItem className="min-h-11" onClick={() => { void navigator.clipboard.writeText(student.studentIdNo!); toast.success("Student ID copied."); }}>
+                  <Copy className="size-4" />Copy student ID
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <AppShell
       user={user}
@@ -359,7 +413,7 @@ export default function AdminStudentsPage() {
       title="Student Directory & Import"
       subtitle="Verify accounts and import student rosters (CSV/XLSX)"
       actions={
-        <Button type="button" size="sm" onClick={openWizard}>
+        <Button type="button" size="sm" className="min-h-11" onClick={openWizard}>
           <UploadCloud className="size-4" />
           Import Roster
         </Button>
@@ -374,167 +428,67 @@ export default function AdminStudentsPage() {
           </Alert>
         )}
 
-        {/* 15W — Directory filters */}
-        <section aria-labelledby="directory-heading" className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <div className="grid gap-3">
-            <h2 id="directory-heading" className="text-base font-semibold">
-              Student directory
-            </h2>
-            <DataTableToolbar
-              search={searchDraft}
-              onSearchChange={(value) => {
-                setPage(1);
-                setSearchDraft(value);
-              }}
-              searchPlaceholder="Search name, ID, or email..."
-              filters={
-                <>
-                  <Select
-                    items={[
-                      { value: "ALL", label: "All statuses" },
-                      { value: "PENDING_VERIFICATION", label: "Pending Verification" },
-                      { value: "ACTIVE", label: "Active" },
-                      { value: "SUSPENDED", label: "Suspended" },
-                      { value: "DEACTIVATED", label: "Deactivated" },
-                    ]}
-                    value={statusFilter || "ALL"}
-                    onValueChange={(value) => {
-                      setPage(1);
-                      setStatusFilter(value === "ALL" ? "" : (value ?? ""));
-                    }}
-                  >
-                    <SelectTrigger className="h-9 w-44" aria-label="Filter by status">
-                      <SelectValue placeholder="All statuses" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ALL">All statuses</SelectItem>
-                      <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
-                      <SelectItem value="ACTIVE">Active</SelectItem>
-                      <SelectItem value="SUSPENDED">Suspended</SelectItem>
-                      <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <input
-                    aria-label="Filter by section"
-                    value={sectionFilter}
-                    onChange={(e) => {
-                      setPage(1);
-                      setSectionFilter(e.target.value);
-                    }}
-                    placeholder="Filter section..."
-                    className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
-                  />
-                </>
-              }
-            />
-          </div>
-
+        <SectionCard title="Student directory" description="Verify accounts and search students by identity, batch, or section." contentClassName="space-y-4">
+          <DataTableToolbar
+            search={searchDraft}
+            onSearchChange={(value) => { setPage(1); setSearchDraft(value); }}
+            searchPlaceholder="Search name, ID, or email..."
+            searchLabel="Search students by name, ID, or email"
+            filters={
+              <>
+                <Select
+                  items={[
+                    { value: "ALL", label: "All statuses" },
+                    { value: "PENDING_VERIFICATION", label: "Pending Verification" },
+                    { value: "ACTIVE", label: "Active" },
+                    { value: "SUSPENDED", label: "Suspended" },
+                    { value: "DEACTIVATED", label: "Deactivated" },
+                  ]}
+                  value={statusFilter || "ALL"}
+                  onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+                >
+                  <SelectTrigger className="min-h-11 w-44" aria-label="Filter students by status">
+                    <SelectValue placeholder="All statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All statuses</SelectItem>
+                    <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
+                    <SelectItem value="ACTIVE">Active</SelectItem>
+                    <SelectItem value="SUSPENDED">Suspended</SelectItem>
+                    <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
+                  </SelectContent>
+                </Select>
+                <input
+                  aria-label="Filter students by section"
+                  value={sectionFilter}
+                  onChange={(event) => { setPage(1); setSectionFilter(event.target.value); }}
+                  placeholder="Filter section..."
+                  className="min-h-11 w-44 rounded-lg border border-input bg-background px-2.5 text-sm"
+                />
+              </>
+            }
+          />
           {rows.length === 0 ? (
-            <p className="mt-4 text-sm text-muted-foreground">
-              No students matched. Pending students appear here once they register and are placed in one of
-              your batches.
-            </p>
+            <EmptyState
+              kind={searchDraft || statusFilter || sectionFilter ? "filtered" : "empty"}
+              title={searchDraft || statusFilter || sectionFilter ? "No students match these filters" : "No students in your directory yet"}
+              description={searchDraft || statusFilter || sectionFilter ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
+            />
           ) : (
-            <div className="mt-4 min-w-0 max-w-full overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Student</TableHead>
-                    <TableHead>Student ID</TableHead>
-                    <TableHead>Program / Section</TableHead>
-                    <TableHead>Batch</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Registered</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((student) => (
-                    <TableRow key={student.id}>
-                      <TableCell>
-                        <p className="font-medium">{student.fullName}</p>
-                        <p className="text-xs text-muted-foreground">{student.email}</p>
-                      </TableCell>
-                      <TableCell className="font-mono tabular-ledger">{student.studentIdNo ?? "—"}</TableCell>
-                      <TableCell>
-                        {student.program ?? "—"} / {student.section ?? "—"}
-                      </TableCell>
-                      <TableCell>{student.batch ? student.batch.name : "—"}</TableCell>
-                      <TableCell>
-                        <StatusBadge status={student.status} />
-                      </TableCell>
-                      <TableCell className="tabular-ledger">{formatDate(student.createdAt)}</TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-end gap-1.5">
-                          {student.status === "PENDING_VERIFICATION" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={verifyingId === student.id}
-                              onClick={() => setVerifyTarget(student)}
-                            >
-                              <BadgeCheck className="size-4" />
-                              {verifyingId === student.id ? "Verifying…" : "Verify Pending"}
-                            </Button>
-                          )}
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-9"
-                                  aria-label={`More actions for ${student.fullName}`}
-                                />
-                              }
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(student.email);
-                                  toast.success("Email address copied.");
-                                }}
-                              >
-                                <Copy className="size-4" />
-                                Copy email
-                              </DropdownMenuItem>
-                              {student.studentIdNo && (
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    void navigator.clipboard.writeText(student.studentIdNo!);
-                                    toast.success("Student ID copied.");
-                                  }}
-                                >
-                                  <Copy className="size-4" />
-                                  Copy student ID
-                                </DropdownMenuItem>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-              <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
+            <>
+              <ResponsiveTable caption="Student directory" rows={rows} columns={studentColumns} getRowKey={(student) => student.id} />
+              <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
                   pageSize={pageSize}
                   total={total}
                   onPageChange={setPage}
-                  onPageSizeChange={(size) => {
-                    setPage(1);
-                    setPageSize(size);
-                  }}
+                  onPageSizeChange={(size) => { setPage(1); setPageSize(size); }}
                 />
               </div>
-            </div>
+            </>
           )}
-        </section>
+        </SectionCard>
       </div>
 
       {/* 15W — 4-Step Import Wizard */}
@@ -545,7 +499,7 @@ export default function AdminStudentsPage() {
             <DialogDescription>
               {wizardStep === 1 && "Upload a CSV or XLSX roster file (up to 5 MB)."}
               {wizardStep === 2 && "Review the parsed preview before choosing how duplicates are handled."}
-              {wizardStep === 3 && "Choose the duplicate resolution policy and optional batch assignment."}
+              {wizardStep === 3 && `Choose duplicate handling and ${user.role === "ADMIN" ? "a required batch assignment" : "an optional batch assignment"}.`}
               {wizardStep === 4 && "Confirm to run the import; a per-row summary is shown afterwards."}
             </DialogDescription>
           </DialogHeader>
@@ -652,23 +606,23 @@ export default function AdminStudentsPage() {
               </fieldset>
               <div className="grid gap-1.5">
                 <label htmlFor="import-batch" className="text-sm font-medium">
-                  Assign imported students to batch (optional)
+                  Assign imported students to batch {user.role === "ADMIN" ? "(required)" : "(optional)"}
                 </label>
                 <Select
                   items={[
-                    { value: "NONE", label: "No batch assignment" },
+                    ...(user.role === "ADMIN" ? [] : [{ value: "NONE", label: "No batch assignment" }]),
                     ...batches.map((batch) => ({
                       value: batch.id,
                       label: `${batch.name} (${batch.section})`,
                     })),
                   ]}
-                  value={importDraft.values.batchId || "NONE"}
+                  value={importDraft.values.batchId || (user.role === "ADMIN" ? null : "NONE")}
                   onValueChange={(value) =>
                     importDraft.setValues({ batchId: value === "NONE" ? "" : (value ?? "") })
                   }
                 >
-                  <SelectTrigger id="import-batch" className="w-full">
-                    <SelectValue placeholder="No batch assignment">
+                  <SelectTrigger id="import-batch" className="min-h-11 w-full" aria-required={user.role === "ADMIN"}>
+                    <SelectValue placeholder={user.role === "ADMIN" ? "Choose a batch" : "No batch assignment"}>
                       {(value: string | null) => {
                         if (value === "NONE") return "No batch assignment";
                         const batch = batches.find((item) => item.id === value);
@@ -677,7 +631,7 @@ export default function AdminStudentsPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="NONE">No batch assignment</SelectItem>
+                  {user.role !== "ADMIN" && <SelectItem value="NONE">No batch assignment</SelectItem>}
                     {batches.map((batch) => (
                       <SelectItem key={batch.id} value={batch.id}>
                         {batch.name} ({batch.section})
@@ -763,6 +717,7 @@ export default function AdminStudentsPage() {
             <Button
               type="button"
               variant="outline"
+              className="min-h-11"
               onClick={() => setWizardStep((s) => Math.max(1, s - 1))}
               disabled={wizardStep === 1 || importBusy}
             >
@@ -772,8 +727,9 @@ export default function AdminStudentsPage() {
               {wizardStep < 4 ? (
                 <Button
                   type="button"
+                  className="min-h-11"
                   disabled={wizardStep === 1 && (!wizardFile || parsedRows.length === 0)}
-                  onClick={() => setWizardStep((s) => Math.min(4, s + 1))}
+                  onClick={continueImport}
                 >
                   <UserCheck className="size-4" />
                   Continue
@@ -782,6 +738,7 @@ export default function AdminStudentsPage() {
                 <Button
                   type="button"
                   variant="outline"
+                  className="min-h-11"
                   onClick={() => {
                     setWizardOpen(false);
                     setImportResult(null);
@@ -792,7 +749,7 @@ export default function AdminStudentsPage() {
                 </Button>
               ) : (
                 <div>
-                  <Button type="button" onClick={() => void runImport()} disabled={importBusy}>
+                  <Button type="button" className="min-h-11" onClick={() => void runImport()} disabled={importBusy}>
                     <UploadCloud className="size-4" />
                     {importBusy ? "Importing…" : "Confirm & import"}
                   </Button>

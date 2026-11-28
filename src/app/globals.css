@@ -168,6 +168,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.safe-area-x {
+  padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
+}
+
+.safe-area-pb {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-block-end: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :where(*, *::before, *::after):not(
       :where(

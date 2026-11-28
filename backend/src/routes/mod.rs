@@ -10,6 +10,9 @@ pub mod superadmin;
 pub mod tasks;
 pub mod uploads;
 
+#[cfg(test)]
+mod attendance_duty_tests;
+
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;

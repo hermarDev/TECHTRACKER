@@ -109,13 +109,11 @@ async fn list(
         }
         "ADMIN" => {
             count_query
-                .push(" AND (r.\"assignedAdminId\"=")
-                .push_bind(&auth.0.sub)
-                .push(" OR r.\"assignedAdminId\" IS NULL)");
+                .push(" AND r.\"assignedAdminId\"=")
+                .push_bind(&auth.0.sub);
             data_query
-                .push(" AND (r.\"assignedAdminId\"=")
-                .push_bind(&auth.0.sub)
-                .push(" OR r.\"assignedAdminId\" IS NULL)");
+                .push(" AND r.\"assignedAdminId\"=")
+                .push_bind(&auth.0.sub);
         }
         _ => {}
     }
@@ -271,7 +269,7 @@ async fn create(
     // canInspectRoom logic
     let can = match auth.0.role.as_str() {
         "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub),
+        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
         "STUDENT" => (allow_open && is_active) || assigned_student.as_deref() == Some(&auth.0.sub),
         _ => false,
     };
@@ -380,9 +378,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
             let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
             match auth.0.role.as_str() {
                 "SUPERADMIN" => true,
-                "ADMIN" => {
-                    assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub)
-                }
+                "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
                 "STUDENT" => allow_open || assigned_student.as_deref() == Some(&auth.0.sub),
                 _ => false,
             }
@@ -417,9 +413,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
             let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
             let is_assigned = match auth.0.role.as_str() {
                 "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
-                "ADMIN" => {
-                    assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub)
-                }
+                "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
                 "SUPERADMIN" => true,
                 _ => false,
             };
@@ -466,7 +460,7 @@ async fn export(
     let assigned_student: Option<String> = meta.try_get("assignedStudentId").ok();
     let allowed = match auth.0.role.as_str() {
         "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub),
+        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
         "STUDENT" => inspector_id == auth.0.sub || assigned_student.as_deref() == Some(&auth.0.sub),
         _ => false,
     };
@@ -602,10 +596,7 @@ async fn review(
     .ok_or(AppError::NotFound)?;
     let status: String = insp.try_get("status")?;
     let assigned_admin: Option<String> = insp.try_get("assignedAdminId").ok();
-    if auth.0.role == "ADMIN"
-        && assigned_admin.is_some()
-        && assigned_admin.as_deref() != Some(&auth.0.sub)
-    {
+    if auth.0.role == "ADMIN" && assigned_admin.as_deref() != Some(&auth.0.sub) {
         return Err(AppError::Forbidden);
     }
     if status != "SUBMITTED" {

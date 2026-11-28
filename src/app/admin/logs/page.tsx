@@ -2,23 +2,18 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Activity, CircleAlert, FileDown, Loader2 } from "lucide-react";
+import { CircleAlert, FileDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import type { Role } from "@/lib/types";
 
 type User = { id: string; fullName: string; email: string; role: Role };
@@ -193,19 +188,27 @@ export default function AdminLogsPage() {
     );
   }
 
+  const logColumns: ResponsiveTableColumn<AuditRow>[] = [
+    { key: "when", header: "When", render: (row) => <span className="whitespace-nowrap tabular-ledger">{formatDateTime(row.createdAt)}</span> },
+    {
+      key: "actor",
+      header: "Actor",
+      rowHeader: true,
+      render: (row) => <div><p className="font-medium">{row.actor?.fullName ?? "System"}</p><p className="text-xs text-muted-foreground">{row.actor?.role ?? "—"} · {row.actor?.email ?? ""}</p></div>,
+    },
+    { key: "action", header: "Action", render: (row) => <span className="font-mono text-xs">{row.action}</span> },
+    { key: "entity", header: "Entity", render: (row) => row.entityType },
+    { key: "entity-id", header: "Entity ID", render: (row) => <span className="break-all font-mono text-xs">{row.entityId}</span> },
+    { key: "details", header: "Details", render: (row) => <span className="break-words text-xs text-muted-foreground">{JSON.stringify(row.details ?? {})}</span> },
+  ];
+
   return (
     <AppShell
       user={user}
       title="Activity Logs"
       subtitle="Search role-scoped changes across tasks, inspections, and administration."
     >
-      <section aria-labelledby="activity-log-heading" className="grid min-w-0 gap-4 rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="activity-log-heading" className="flex items-center gap-2 text-base font-semibold">
-            <Activity className="size-4 text-muted-foreground" aria-hidden="true" />
-            Audit trail
-          </h2>
-        </div>
+      <SectionCard title="Audit trail" description="Search role-scoped changes across tasks, inspections, and administration." contentClassName="space-y-4">
         {error && (
           <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
             <CircleAlert />
@@ -218,6 +221,7 @@ export default function AdminLogsPage() {
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
             searchPlaceholder="Search action, entity, or actor..."
+            searchLabel="Search activity logs by action, entity, or actor"
             filters={(
               <>
                 <label className="grid min-w-40 gap-1 text-xs text-muted-foreground">
@@ -227,7 +231,8 @@ export default function AdminLogsPage() {
                     value={action}
                     onChange={(event) => { setPage(1); setAction(event.target.value); }}
                     placeholder="Exact action, e.g. TASK_ASSIGNED"
-                    className="h-10 min-h-10 rounded-lg border border-input/70 bg-background px-3 text-sm text-foreground"
+                    aria-label="Filter activity logs by action"
+                    className="min-h-11 w-full rounded-lg border border-input/70 bg-background px-3 text-sm text-foreground"
                   />
                 </label>
                 <Select
@@ -238,7 +243,7 @@ export default function AdminLogsPage() {
                   value={entityType || "ALL"}
                   onValueChange={(value) => { setPage(1); setEntityType(value === "ALL" ? "" : (value ?? "")); }}
                 >
-                  <SelectTrigger size="sm" className="w-44" aria-label="Filter by entity type">
+                  <SelectTrigger size="sm" className="min-h-11 w-44" aria-label="Filter activity logs by entity type">
                     <SelectValue placeholder="All entity types" />
                   </SelectTrigger>
                   <SelectContent>
@@ -251,7 +256,7 @@ export default function AdminLogsPage() {
               </>
             )}
             actions={(
-              <Button type="button" variant="outline" onClick={() => void exportCsv()} disabled={isExporting}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportCsv()} disabled={isExporting}>
                 {isExporting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <FileDown className="size-4" aria-hidden="true" />}
                 {isExporting ? "Exporting…" : "Export filtered CSV"}
               </Button>
@@ -260,50 +265,16 @@ export default function AdminLogsPage() {
         </search>
 
         {isLoading ? (
-          <div className="flex items-center justify-center py-10" role="status" aria-label="Loading activity logs">
-            <Loader2 className="size-7 animate-spin text-muted-foreground" aria-hidden="true" />
-          </div>
+          <EmptyState kind="loading" title="Loading activity logs" />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            kind={search || entityType || action ? "filtered" : "empty"}
+            title={search || entityType || action ? "No activity logs match these filters" : "No activity logs yet"}
+            description="Change or clear filters to see other activity."
+          />
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto">
-              <Table>
-                <caption className="sr-only">Activity log entries matching the current filters</caption>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead scope="col">When</TableHead>
-                    <TableHead scope="col">Actor</TableHead>
-                    <TableHead scope="col">Action</TableHead>
-                    <TableHead scope="col">Entity</TableHead>
-                    <TableHead scope="col">Entity ID</TableHead>
-                    <TableHead scope="col">Details</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row) => (
-                    <TableRow key={row.id}>
-                      <TableCell className="whitespace-nowrap tabular-ledger">{formatDateTime(row.createdAt)}</TableCell>
-                      <TableCell>
-                        <p className="font-medium">{row.actor?.fullName ?? "System"}</p>
-                        <p className="text-xs text-muted-foreground">{row.actor?.role ?? "—"}</p>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{row.action}</TableCell>
-                      <TableCell>{row.entityType}</TableCell>
-                      <TableCell className="max-w-48 break-all font-mono text-xs">{row.entityId}</TableCell>
-                      <TableCell className="max-w-md break-words text-xs text-muted-foreground">
-                        {JSON.stringify(row.details ?? {})}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {rows.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
-                        No activity logs matched the current filters.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
+            <ResponsiveTable caption="Activity log entries matching the current filters" columns={logColumns} rows={rows} getRowKey={(row) => row.id} />
             <DataTablePagination
               page={page}
               pageSize={pageSize}
@@ -313,7 +284,7 @@ export default function AdminLogsPage() {
             />
           </>
         )}
-      </section>
+      </SectionCard>
     </AppShell>
   );
 }

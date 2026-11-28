@@ -41,7 +41,7 @@ export function ConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent role="alertdialog" showCloseButton={!busy} className="sm:max-w-md">
+      <DialogContent role="alertdialog" data-testid="confirm-dialog" showCloseButton={!busy} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -50,7 +50,8 @@ export function ConfirmDialog({
           <Button
             type="button"
             variant="outline"
-            className="min-h-10"
+            data-testid="confirm-dialog-cancel"
+            className="min-h-11"
             disabled={busy}
             onClick={() => onOpenChange(false)}
           >
@@ -59,7 +60,8 @@ export function ConfirmDialog({
           <Button
             type="button"
             variant={variant === "destructive" ? "destructive" : "default"}
-            className="min-h-10"
+            data-testid="confirm-dialog-confirm"
+            className="min-h-11"
             disabled={busy}
             onClick={() => void onConfirm()}
           >

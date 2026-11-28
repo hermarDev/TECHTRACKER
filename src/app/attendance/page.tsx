@@ -1,419 +1,202 @@
 "use client";
 
 import * as React from "react";
-import Image from "next/image";
+import { useRouter } from "next/navigation";
+import { Loader2 } from "lucide-react";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
-import { useDraftForm } from "@/hooks/useDraftForm";
+import { StatusBadge } from "@/components/shell/StatusBadge";
+import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
 import { toast } from "sonner";
-import { Camera, Download, Image as ImageIcon, CheckCircle2, Loader2, X } from "lucide-react";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 
-type User = { id: string; fullName: string; email: string; role: "STUDENT"; studentIdNo?: string | null; section?: string | null; preOjtCompleted?: boolean };
-type Attendance = { 
-  id: string; 
-  status: string; 
-  timeIn: string; 
-  timeOut?: string | null; 
-  recordedHours: number; 
+type User = {
+  id: string;
+  fullName: string;
+  email: string;
+  role: "STUDENT";
+  studentIdNo?: string | null;
+  section?: string | null;
+  requiredHours?: number;
+  preOjtCompleted?: boolean;
+};
+type Attendance = {
+  id: string;
+  status: string;
+  shiftDate: string;
+  timeIn: string;
+  timeOut?: string | null;
+  recordedHours: number;
+  creditedHours: number;
   isIrregular: boolean;
-  studentId: string;
-  photoInKey: string;
-  photoOutKey?: string | null;
   schedule?: { label: string } | null;
 };
-type Schedule = { id: string; label: string; startTime: string; endTime: string; graceMinutes: number; batchId: string };
+type AttendancePageData = { user: User; items: Attendance[]; total: number };
+
+function formatManilaDateTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
 
 export default function AttendancePage() {
+  const router = useRouter();
   const [user, setUser] = React.useState<User | null>(null);
   const [items, setItems] = React.useState<Attendance[]>([]);
   const [total, setTotal] = React.useState(0);
-  const [schedules, setSchedules] = React.useState<Schedule[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [isLoading, setIsLoading] = React.useState(true);
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [cameraStream, setCameraStream] = React.useState<MediaStream | null>(null);
-  const [isCameraOpen, setIsCameraOpen] = React.useState(false);
-  const [photoFile, setPhotoFile] = React.useState<File | null>(null);
-  const [previewPhoto, setPreviewPhoto] = React.useState<string | null>(null);
-  
-  const form = useDraftForm("techtracker-attendance-draft", { scheduleId: "", shiftDate: "" });
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
-  // A restored draft can point at a schedule removed by a later seed or deploy.
-  const draftScheduleId = form.values.scheduleId;
-  const setDraftValues = form.setValues;
-  React.useEffect(() => {
-    if (schedules.length === 0 || !draftScheduleId) return;
-    if (!schedules.some((schedule) => schedule.id === draftScheduleId)) {
-      setDraftValues((prev) => ({ ...prev, scheduleId: "" }));
-    }
-  }, [schedules, draftScheduleId, setDraftValues]);
-
-  const load = React.useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const [me, attendance] = await Promise.all([
+  const requestPage = React.useCallback(async (): Promise<AttendancePageData | null> => {
+      const [meResponse, attendanceResponse, profileResponse] = await Promise.all([
         fetch("/api/auth/me"),
-        fetch(`/api/attendance?page=${page}&pageSize=${pageSize}`)
+        fetch("/api/attendance?page=" + page + "&pageSize=" + pageSize),
+        fetch("/api/profile"),
       ]);
-      if (me.ok) setUser((await me.json()).user);
-      if (attendance.ok) {
-        const data = await attendance.json();
+      if (meResponse.status === 401) {
+        router.replace("/login");
+        return null;
+      }
+      if (!meResponse.ok || !attendanceResponse.ok) throw new Error("Attendance could not be loaded.");
+
+      const me = (await meResponse.json()) as { user: User };
+      const attendance = (await attendanceResponse.json()) as { items?: Attendance[]; total?: number };
+      const profile = profileResponse.ok
+        ? (await profileResponse.json()) as { user?: { requiredHours?: number } }
+        : null;
+      return {
+        user: {
+        ...me.user,
+        requiredHours: profile?.user?.requiredHours ?? 100,
+        },
+        items: attendance.items ?? [],
+        total: attendance.total ?? attendance.items?.length ?? 0,
+      };
+  }, [page, pageSize, router]);
+
+  React.useEffect(() => {
+    let current = true;
+    void requestPage()
+      .then((data) => {
+        if (!current || !data) return;
+        setLoadError(null);
+        setUser(data.user);
         setItems(data.items);
-        setTotal(data.total ?? data.items.length);
-        setSchedules(data.schedules || []);
-      }
-    } catch {
-      toast.error("Failed to load attendance data");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [page, pageSize]);
-
-  React.useEffect(() => {
-    let mounted = true;
-    const doLoad = async () => {
-      const [me, attendance] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/attendance?page=${page}&pageSize=${pageSize}`)
-      ]);
-      if (mounted) {
-        if (me.ok) setUser((await me.json()).user);
-        if (attendance.ok) {
-          const data = await attendance.json();
-          setItems(data.items);
-          setTotal(data.total ?? data.items.length);
-          setSchedules(data.schedules || []);
-        }
-        setIsLoading(false);
-      }
-    };
-    doLoad();
-    return () => { mounted = false; };
-  }, [page, pageSize]);
-
-  const openCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { facingMode: "environment" },
-        audio: false 
+        setTotal(data.total);
+      })
+      .catch((error: unknown) => {
+        if (!current) return;
+        const message = error instanceof Error ? error.message : "Attendance could not be loaded.";
+        setLoadError(message);
+        toast.error(message);
+      })
+      .finally(() => {
+        if (current) setIsLoading(false);
       });
-      setCameraStream(stream);
-      setIsCameraOpen(true);
-    } catch {
-      toast.error("Camera access denied. Please use file upload instead.");
-    }
+    return () => { current = false; };
+  }, [requestPage]);
+
+  const retry = () => {
+    setIsLoading(true);
+    setLoadError(null);
+    void requestPage()
+      .then((data) => {
+        if (!data) return;
+        setUser(data.user);
+        setItems(data.items);
+        setTotal(data.total);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : "Attendance could not be loaded.";
+        setLoadError(message);
+        toast.error(message);
+      })
+      .finally(() => setIsLoading(false));
   };
 
-  const closeCamera = () => {
-    if (cameraStream) {
-      cameraStream.getTracks().forEach(track => track.stop());
-      setCameraStream(null);
-    }
-    setIsCameraOpen(false);
-  };
-
-  // Every close path (Escape, overlay, close button) must release the camera.
-  const handleCameraOpenChange = (open: boolean) => {
-    if (open) {
-      void openCamera();
-    } else {
-      closeCamera();
-    }
-  };
-
-  const takePhoto = async () => {
-    if (!cameraStream) return;
-    const video = document.createElement("video");
-    video.srcObject = cameraStream;
-    await video.play();
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.drawImage(video, 0, 0);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
-      // Convert to File
-      fetch(dataUrl)
-        .then(res => res.blob())
-        .then(blob => {
-          const file = new File([blob], "attendance-photo.jpg", { type: "image/jpeg" });
-          setPhotoFile(file);
-          setPreviewPhoto(dataUrl);
-        });
-    }
-    closeCamera();
-  };
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    if (file) {
-      setPhotoFile(file);
-      const url = URL.createObjectURL(file);
-      setPreviewPhoto(url);
-    }
-  };
-
-  const submit = async (action: "TIME_IN" | "TIME_OUT", attendanceId?: string) => {
-    if (!photoFile) return toast.error("A photo is required.");
-    setIsSubmitting(true);
-    try {
-      const data = new FormData();
-      data.set("action", action);
-      data.set("photo", photoFile);
-      if (action === "TIME_IN") { 
-        data.set("scheduleId", form.values.scheduleId); 
-        data.set("shiftDate", form.values.shiftDate); 
-      }
-      if (attendanceId) data.set("attendanceId", attendanceId);
-      const response = await fetch("/api/attendance", { method: "POST", body: data });
-      const body = await response.json();
-      if (response.ok) {
-        toast.success(`Confirmed receipt: ${body.receipt.id}`);
-        form.clearDraft();
-        setPhotoFile(null);
-        setPreviewPhoto(null);
-        await load();
-      } else {
-        toast.error(body.error || "Failed to record attendance");
-      }
-    } catch {
-      toast.error("Network error. Please try again.");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  if (!user) return <main className="p-8">Loading attendance...</main>;
+  if (!user) {
+    return (
+      <main className="flex min-h-screen items-center justify-center p-6" role="status">
+        {loadError ? (
+          <div className="grid justify-items-center gap-3 text-center" role="alert">
+            <p className="text-sm text-destructive">{loadError}</p>
+            <button type="button" className="min-h-11 rounded-lg px-3 text-sm font-medium text-primary hover:underline" onClick={retry}>Retry</button>
+          </div>
+        ) : <p className="text-sm text-muted-foreground">Loading attendance…</p>}
+      </main>
+    );
+  }
 
   return (
-    <AppShell user={user} title="Attendance" subtitle="Record duty and review the status of previous punches.">
-      <div className="grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)] lg:items-start">
-        <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <CardHeader className="px-0 pb-4">
-            <div className="flex items-center justify-between gap-2">
-              <CardTitle>Record duty</CardTitle>
-              <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                {items.some((item) => !item.timeOut) ? "Active shift" : "No active shift"}
-              </span>
-            </div>
-            <CardDescription>Select a shift and evidence. No GPS is requested.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 px-0 pb-0">
-            <div className="space-y-2">
-              <Label htmlFor="scheduleId">Scheduled shift</Label>
-              <Select
-                items={schedules.map((schedule) => ({
-                  value: schedule.id,
-                  label: `${schedule.label} (${schedule.startTime}–${schedule.endTime})`,
-                }))}
-                value={form.values.scheduleId || ""}
-                onValueChange={(value) => form.setValues({ scheduleId: value || "" })}
-              >
-                <SelectTrigger className="h-11">
-                  <SelectValue placeholder="Select a scheduled shift">
-                    {(value: string | null) => {
-                      if (!value) return "Select a scheduled shift";
-                      const schedule = schedules.find((item) => item.id === value);
-                      return schedule
-                        ? `${schedule.label} (${schedule.startTime}–${schedule.endTime})`
-                        : "Scheduled shift unavailable";
-                    }}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {schedules.map((schedule) => (
-                    <SelectItem key={schedule.id} value={schedule.id}>
-                      {schedule.label} ({schedule.startTime}–{schedule.endTime})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            
-            <div className="space-y-2">
-              <Label htmlFor="shiftDate">Shift date</Label>
-              <Input
-                id="shiftDate"
-                type="date"
-                className="h-11"
-                value={form.values.shiftDate}
-                onChange={(e) => form.setValues({ shiftDate: e.target.value })}
-              />
-            </div>
+    <AppShell
+      user={{ id: user.id, fullName: user.fullName, email: user.email, role: user.role, studentIdNo: user.studentIdNo, section: user.section }}
+      title="Attendance"
+      subtitle="Record duty and review previous sessions."
+    >
+      <div className="grid min-w-0 gap-6">
+        <SmartDutyClock
+          studentId={user.id}
+          requiredHours={user.requiredHours ?? 100}
+          preOjtCompleted={user.preOjtCompleted}
+          showViewAll={false}
+        />
 
-            <div className="space-y-2">
-              <Label>Evidence photo</Label>
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-wrap gap-2">
-                  <Dialog open={isCameraOpen} onOpenChange={handleCameraOpenChange}>
-                    <DialogTrigger
-                      render={
-                        <button
-                          type="button"
-                          className={buttonVariants({ variant: "outline" })}
-                          disabled={isCameraOpen}
-                        />
-                      }
-                    >
-                      <Camera className="size-4 mr-2" />
-                      Open Camera
-                    </DialogTrigger>
-                    <DialogContent className="max-w-sm max-h-[90dvh]">
-                      <DialogHeader>
-                        <DialogTitle>Camera Capture</DialogTitle>
-                        <DialogDescription>Position yourself in the frame and click Take Photo</DialogDescription>
-                      </DialogHeader>
-                      <div className="relative aspect-video bg-black rounded-lg overflow-hidden">
-                        {cameraStream && (
-                          <video 
-                            ref={(el) => { if (el) el.srcObject = cameraStream; }} 
-                            autoPlay 
-                            playsInline 
-                            className="w-full h-full object-cover" 
-                          />
-                        )}
-                      </div>
-                      <DialogFooter>
-                        <Button variant="outline" onClick={closeCamera}>Cancel</Button>
-                        <Button onClick={takePhoto} disabled={!cameraStream}>
-                          <Camera className="size-4 mr-2" />
-                          Take Photo
-                        </Button>
-                      </DialogFooter>
-                    </DialogContent>
-                  </Dialog>
-                  <Button variant="outline" onClick={() => document.getElementById("photo-upload")?.click()}>
-                    <ImageIcon className="size-4 mr-2" />
-                    Choose File
-                  </Button>
-                </div>
-                <input
-                  id="photo-upload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
-                  onChange={handleFileSelect}
-                  className="hidden"
-                />
-                {previewPhoto && (
-                  <div className="relative w-fit">
-                    <Image src={previewPhoto} alt="Preview" width={96} height={96} unoptimized className="h-24 w-24 rounded-lg border object-cover" />
-                    <button
-                      type="button"
-                      onClick={() => { setPhotoFile(null); setPreviewPhoto(null); }}
-                      className="absolute -top-2 -right-2 rounded-full bg-destructive text-destructive-foreground size-6 hover:bg-destructive/90"
-                      aria-label="Remove photo"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+        <section aria-labelledby="attendance-history-heading" className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5">
+          <header className="mb-4">
+            <h2 id="attendance-history-heading" className="text-base font-semibold">Attendance history</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Server-recorded shift times and coordinator review status.</p>
+          </header>
 
-            <Button 
-              className="w-full min-h-11" 
-              onClick={() => void submit("TIME_IN")} 
-              disabled={isSubmitting || !form.values.scheduleId || !form.values.shiftDate || !photoFile}
-            >
-              {isSubmitting && <Loader2 className="size-4 mr-2 animate-spin" />}
-              Confirm Time-In
-            </Button>
-          </CardContent>
-        </section>
-
-        <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <CardHeader className="flex flex-wrap items-center justify-between gap-3 px-0 pb-4">
-            <div>
-              <CardTitle>My attendance</CardTitle>
-              <CardDescription>
-                {user.preOjtCompleted
-                  ? "Pre-OJT completed. Download your 100-Hour Internal Duty Accreditation Summary Log (PDF)."
-                  : "Accreditation PDF unlocks after 100 credited hours and all assigned tasks are accepted."}
-              </CardDescription>
+          {isLoading ? (
+            <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
+              <Loader2 className="size-5 animate-spin" aria-hidden="true" /> Loading records…
             </div>
-            {user.preOjtCompleted ? (
-              <a
-                href={`/api/attendance/accreditation-pdf?studentId=${user.id}`}
-                className={buttonVariants({ variant: "outline", size: "sm" })}
-              >
-                <Download className="size-3" />
-                Download Accreditation Log (PDF)
-              </a>
-            ) : (
-              <Button variant="outline" size="sm" disabled title="Requires 100 credited hours and all assigned tasks accepted">
-                <Download className="size-3" />
-                Accreditation PDF Locked
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 className="size-8 animate-spin text-muted-foreground" />
-              </div>
-            ) : items.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">
-                No attendance records yet.
-              </div>
-            ) : (
-              <>
-                <div className="divide-y">
-                  {items.map((item) => (
-                    <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
-                      <div>
-                        <p className="font-medium tabular-ledger">{new Date(item.timeIn).toLocaleString()}</p>
-                        <p className="text-sm text-muted-foreground">
-                          {item.schedule?.label && <span className="mr-2">{item.schedule.label} · </span>}
-                          {item.recordedHours.toFixed(2)} hours
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Badge 
-                          variant={item.isIrregular ? "destructive" : item.status === "APPROVED" ? "default" : "secondary"}
-                          className={item.isIrregular ? "bg-destructive/10 text-destructive" : ""}
-                        >
-                          {item.isIrregular ? "IRREGULAR" : item.status}
-                        </Badge>
-                        {!item.timeOut && (
-                          <Button 
-                            variant="outline" 
-                            size="sm" 
-                            onClick={() => void submit("TIME_OUT", item.id)}
-                            disabled={isSubmitting}
-                          >
-                            Time-Out
-                          </Button>
-                        )}
-                        {item.timeOut && (
-                          <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 className="size-3 mr-1" />
-                            Completed
-                          </Badge>
-                        )}
-                      </div>
+          ) : loadError ? (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4" role="alert">
+              <p className="text-sm text-destructive">{loadError}</p>
+              <button type="button" onClick={retry} className="mt-3 min-h-11 rounded-lg px-3 text-sm font-medium text-primary hover:underline">
+                Retry
+              </button>
+            </div>
+          ) : items.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">No attendance records yet.</p>
+          ) : (
+            <>
+              <div className="divide-y divide-border">
+                {items.map((item) => (
+                  <article key={item.id} className="grid min-w-0 gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{formatManilaDateTime(item.shiftDate)}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item.schedule?.label ? item.schedule.label + " · " : ""}
+                        {formatManilaDateTime(item.timeIn)}
+                        {item.timeOut ? " – " + formatManilaDateTime(item.timeOut) : " · Awaiting Time-Out"}
+                      </p>
                     </div>
-                  ))}
-                </div>
-                <DataTablePagination
-                  page={page}
-                  pageSize={pageSize}
-                  total={total}
-                  onPageChange={setPage}
-                  onPageSizeChange={setPageSize}
-                />
-              </>
-            )}
-          </CardContent>
+                    <p className="text-sm tabular-ledger text-muted-foreground">
+                      {item.timeOut ? item.recordedHours.toFixed(2) + " hrs recorded" : "In progress"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={item.status} />
+                      {item.isIrregular && <StatusBadge status="IRREGULAR" />}
+                    </div>
+                  </article>
+                ))}
+              </div>
+              <DataTablePagination
+                page={page}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={(nextPage) => { setIsLoading(true); setPage(nextPage); }}
+                onPageSizeChange={(size) => { setIsLoading(true); setPageSize(size); setPage(1); }}
+              />
+            </>
+          )}
         </section>
       </div>
     </AppShell>

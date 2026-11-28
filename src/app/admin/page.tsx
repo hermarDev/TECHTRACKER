@@ -6,16 +6,16 @@ import {
   CalendarClock,
   CircleAlert,
   ClipboardCheck,
-  Clock,
   Info,
   FileBarChart2,
-  GraduationCap,
   Laptop,
-  Layers,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { KeyValue } from "@/components/shell/KeyValue";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type Metrics = {
@@ -24,6 +24,7 @@ type Metrics = {
   batchesTotal: number | null;
   attendancePending: number | null;
   attendanceEscalated: number | null;
+  tasksPendingReview: number | null;
   tasksTotal: number | null;
   assignmentsTotal: number | null;
   inspectionsTotal: number | null;
@@ -40,6 +41,7 @@ const INITIAL_METRICS: Metrics = {
   batchesTotal: null,
   attendancePending: null,
   attendanceEscalated: null,
+  tasksPendingReview: null,
   tasksTotal: null,
   assignmentsTotal: null,
   inspectionsTotal: null,
@@ -116,7 +118,7 @@ export default function AdminDashboardPage() {
         if (cancelled) return;
         setUser(meBody.user);
         if (meBody.user.role === "STUDENT") return;
-        const [studentsTotal, studentsPending, batchesTotal, attendancePending, attendanceEscalated, tasksTotal, assignmentsTotal, inspectionsTotal, inspectionsPendingReview, roomsRes, hours, notifications] =
+        const [studentsTotal, studentsPending, batchesTotal, attendancePending, attendanceEscalated, tasksTotal, tasksPendingReview, assignmentsTotal, inspectionsTotal, inspectionsPendingReview, roomsRes, hours, notifications] =
           await Promise.all([
             countOf("/api/admin/students?page=1&pageSize=1"),
             countOf("/api/admin/students?page=1&pageSize=1&status=PENDING_VERIFICATION"),
@@ -124,6 +126,7 @@ export default function AdminDashboardPage() {
             countOf("/api/attendance?page=1&pageSize=1&status=PENDING"),
             countOf("/api/attendance?page=1&pageSize=1&status=ESCALATED"),
             countOf("/api/tasks?page=1&pageSize=1"),
+            countOf("/api/tasks?page=1&pageSize=1&status=SUBMITTED"),
             countOf("/api/admin/reports?type=task-progress&page=1&pageSize=1"),
             countOf("/api/inspections?page=1&pageSize=1"),
             countOf("/api/inspections?page=1&pageSize=1&status=SUBMITTED"),
@@ -160,6 +163,7 @@ export default function AdminDashboardPage() {
           attendancePending,
           attendanceEscalated,
           tasksTotal,
+          tasksPendingReview,
           assignmentsTotal,
           inspectionsTotal,
           inspectionsPendingReview,
@@ -181,7 +185,11 @@ export default function AdminDashboardPage() {
   if (!user) {
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
-        <p className="text-sm text-muted-foreground">Loading coordinator dashboard…</p>
+        {error ? (
+          <EmptyState kind="error" title="Coordinator dashboard unavailable" description={error} />
+        ) : (
+          <EmptyState kind="loading" title="Loading coordinator dashboard" />
+        )}
       </main>
     );
   }
@@ -200,56 +208,7 @@ export default function AdminDashboardPage() {
     );
   }
 
-  const cards = [
-    {
-      label: "Duty hours recorded",
-      value: metrics.dutyHours === null ? "—" : `${metrics.dutyHoursTruncated ? "≥ " : ""}${metrics.dutyHours.toFixed(2)} h`,
-      sub: metrics.assignmentsTotal === null ? "All attendance logs" : "Across logged attendance",
-      icon: Clock,
-    },
-    {
-      label: "Attendance to review",
-      value: metrics.attendancePending === null ? "—" : String(metrics.attendancePending),
-      sub:
-        metrics.attendanceEscalated === null
-          ? "Pending photo logs"
-          : `${metrics.attendanceEscalated} escalated to SuperAdmin`,
-      icon: CalendarClock,
-    },
-    {
-      label: "Active tasks",
-      value: metrics.tasksTotal === null ? "—" : String(metrics.tasksTotal),
-      sub:
-        metrics.assignmentsTotal === null
-          ? "Assigned by you"
-          : `${metrics.assignmentsTotal} student assignment${metrics.assignmentsTotal === 1 ? "" : "s"}`,
-      icon: ClipboardCheck,
-    },
-    {
-      label: "Lab inspections",
-      value: metrics.inspectionsTotal === null ? "—" : String(metrics.inspectionsTotal),
-      sub:
-        metrics.defectRooms !== null && metrics.flaggedUnits !== null
-          ? `${metrics.defectRooms} defect room${metrics.defectRooms === 1 ? "" : "s"} · ${metrics.flaggedUnits} unit${metrics.flaggedUnits === 1 ? "" : "s"} flagged`
-          : "All submissions",
-      icon: Laptop,
-    },
-    {
-      label: "Students",
-      value: metrics.studentsTotal === null ? "—" : String(metrics.studentsTotal),
-      sub:
-        metrics.studentsPending === null
-          ? "In your batches"
-          : `${metrics.studentsPending} pending verification`,
-      icon: GraduationCap,
-    },
-    {
-      label: "Duty batches",
-      value: metrics.batchesTotal === null ? "—" : String(metrics.batchesTotal),
-      sub: "Coordinated by you",
-      icon: Layers,
-    },
-  ];
+  const metricValue = (value: number | null) => value === null ? "—" : value.toLocaleString();
 
   return (
     <AppShell
@@ -258,7 +217,7 @@ export default function AdminDashboardPage() {
       title="Pre-OJT Coordinator Dashboard"
       subtitle="100-hour duty accounting and laboratory condition oversight"
     >
-      <div className="grid gap-6">
+      <div className="grid gap-5">
         {error && (
           <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
             <CircleAlert />
@@ -267,25 +226,8 @@ export default function AdminDashboardPage() {
           </Alert>
         )}
 
-        <section aria-label="Summary metrics" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <article key={card.label} className="grid gap-1.5 rounded-xl border border-border bg-card p-5 shadow-xs">
-                <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                  <Icon className="size-4 text-primary" aria-hidden="true" />
-                  {card.label}
-                </div>
-                <p className="font-mono text-3xl font-bold tracking-tight tabular-ledger">{card.value}</p>
-                <p className="text-xs text-muted-foreground">{card.sub}</p>
-              </article>
-            );
-          })}
-        </section>
-
-        <section aria-label="Overview actions" className="grid gap-5 lg:grid-cols-2">
-          <div className="grid gap-3 rounded-xl border border-border bg-card p-5 shadow-xs">
-            <h2 className="text-base font-semibold">Needs attention</h2>
+        <div className="grid gap-5 lg:grid-cols-2">
+          <SectionCard title="Needs attention" description="Open each queue to review work awaiting action." className="order-first">
             <ul className="grid gap-2.5">
               <li>
                 <Link
@@ -308,7 +250,7 @@ export default function AdminDashboardPage() {
                   className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
-                    <GraduationCap className="size-4 text-primary" aria-hidden="true" />
+                    <ClipboardCheck className="size-4 text-primary" aria-hidden="true" />
                     Student verifications pending
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -317,10 +259,39 @@ export default function AdminDashboardPage() {
                   </span>
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/admin/tasks?status=SUBMITTED"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                >
+                  <span className="flex items-center gap-2">
+                    <ClipboardCheck className="size-4 text-primary" aria-hidden="true" />
+                    Task submissions awaiting review
+                  </span>
+                  <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
+                    {metricValue(metrics.tasksPendingReview)}
+                    <span aria-hidden="true">→</span>
+                  </span>
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/inspections?status=SUBMITTED"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                >
+                  <span className="flex items-center gap-2">
+                    <Laptop className="size-4 text-primary" aria-hidden="true" />
+                    Lab inspections awaiting review
+                  </span>
+                  <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
+                    {metricValue(metrics.inspectionsPendingReview)}
+                    <span aria-hidden="true">→</span>
+                  </span>
+                </Link>
+              </li>
             </ul>
-          </div>
-          <div className="grid gap-3 rounded-xl border border-border bg-card p-5 shadow-xs">
-            <h2 className="text-base font-semibold">Quick actions</h2>
+          </SectionCard>
+          <SectionCard title="Quick actions" description="Common coordinator workflows.">
             <ul className="grid gap-2.5 sm:grid-cols-2">
               {QUICK_ACTIONS.map((item) => {
                 const Icon = item.icon;
@@ -337,8 +308,26 @@ export default function AdminDashboardPage() {
                 );
               })}
             </ul>
-          </div>
-        </section>
+          </SectionCard>
+        </div>
+
+        <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate.">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
+            <KeyValue label="Duty hours recorded" value={metrics.dutyHours === null ? "—" : `${metrics.dutyHoursTruncated ? "≥ " : ""}${metrics.dutyHours.toFixed(2)} h`} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Lab inspections" value={metricValue(metrics.inspectionsTotal)} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Students" value={metricValue(metrics.studentsTotal)} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Duty batches" value={metricValue(metrics.batchesTotal)} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Assignments" value={metricValue(metrics.assignmentsTotal)} valueClassName="font-mono tabular-ledger" />
+          </dl>
+          {(metrics.attendanceEscalated !== null || metrics.defectRooms !== null || metrics.flaggedUnits !== null) && (
+            <p className="mt-4 border-t border-border pt-3 text-sm text-muted-foreground">
+              {metrics.attendanceEscalated !== null && `${metrics.attendanceEscalated} attendance escalated to SuperAdmin`}
+              {metrics.defectRooms !== null && ` · ${metrics.defectRooms} rooms with defects`}
+              {metrics.flaggedUnits !== null && ` · ${metrics.flaggedUnits} units flagged`}
+            </p>
+          )}
+        </SectionCard>
 
         <Alert className="border-border bg-muted/50 text-muted-foreground">
           <Info aria-hidden="true" />

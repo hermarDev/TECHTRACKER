@@ -18,7 +18,7 @@ async fn serve(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> Result<Response, AppError> {
-    if auth.0.role != "SUPERADMIN" && !can_read(&state, &auth.0, &key).await? {
+    if !can_read(&state, &auth.0, &key).await? {
         return Err(AppError::NotFound);
     }
 
@@ -51,21 +51,32 @@ async fn serve(
 /// A key is readable only when the caller owns or coordinates the record that references it.
 async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<bool, AppError> {
     if let Some(rest) = key.strip_prefix("uploads/") {
+        let is_message_attachment =
+            sqlx::query("SELECT 1 FROM \"Message\" WHERE \"attachmentKey\"=$1 LIMIT 1")
+                .bind(key)
+                .fetch_optional(&state.db)
+                .await?
+                .is_some();
+        if is_message_attachment && user.role == "SUPERADMIN" {
+            return Ok(false);
+        }
         if rest.split('/').next() == Some(user.sub.as_str()) {
             return Ok(true);
         }
-        let in_message = sqlx::query(
-            "SELECT 1 FROM \"Message\" m JOIN \"ConversationMember\" cm ON cm.\"conversationId\"=m.\"conversationId\" WHERE m.\"attachmentKey\"=$1 AND cm.\"userId\"=$2 LIMIT 1",
-        )
-        .bind(key)
-        .bind(&user.sub)
-        .fetch_optional(&state.db)
-        .await?;
-        if in_message.is_some() {
-            return Ok(true);
+        if user.role != "SUPERADMIN" {
+            let in_message = sqlx::query(
+                "SELECT 1 FROM \"Message\" m JOIN \"ConversationMember\" cm ON cm.\"conversationId\"=m.\"conversationId\" WHERE m.\"attachmentKey\"=$1 AND cm.\"userId\"=$2 LIMIT 1",
+            )
+            .bind(key)
+            .bind(&user.sub)
+            .fetch_optional(&state.db)
+            .await?;
+            if in_message.is_some() {
+                return Ok(true);
+            }
         }
         let in_inspection = sqlx::query(
-            "SELECT 1 FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE ii.\"photoKey\"=$1 AND (r.\"assignedStudentId\"=$2 OR r.\"assignedAdminId\"=$2 OR i.\"inspectorId\"=$2 OR ($3 = 'ADMIN' AND r.\"assignedAdminId\" IS NULL)) LIMIT 1",
+            "SELECT 1 FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE ii.\"photoKey\"=$1 AND (($3='SUPERADMIN') OR ($3='ADMIN' AND r.\"assignedAdminId\"=$2) OR ($3='STUDENT' AND (r.\"assignedStudentId\"=$2 OR i.\"inspectorId\"=$2))) LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)
@@ -77,10 +88,11 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
 
     if key.starts_with("attendance/") {
         let row = sqlx::query(
-            "SELECT 1 FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE (a.\"photoInKey\"=$1 OR a.\"photoOutKey\"=$1) AND (a.\"studentId\"=$2 OR b.\"coordinatorId\"=$2) LIMIT 1",
+            "SELECT 1 FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE (a.\"photoInKey\"=$1 OR a.\"photoOutKey\"=$1) AND (($3='SUPERADMIN') OR ($3='ADMIN' AND b.\"coordinatorId\"=$2) OR ($3='STUDENT' AND a.\"studentId\"=$2)) LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)
+        .bind(&user.role)
         .fetch_optional(&state.db)
         .await?;
         return Ok(row.is_some());
@@ -88,10 +100,11 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
 
     if key.starts_with("tasks/") {
         let row = sqlx::query(
-            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2)) LIMIT 1",
+            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)
+        .bind(&user.role)
         .fetch_optional(&state.db)
         .await?;
         return Ok(row.is_some());

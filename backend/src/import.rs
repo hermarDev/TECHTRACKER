@@ -192,16 +192,15 @@ pub async fn students_import(
     }
     let mime = mime.unwrap_or_default();
 
-    if let Some(bid) = &batch_id {
-        if auth.0.role == "ADMIN" {
-            let row = sqlx::query("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-                .bind(bid)
-                .fetch_optional(&state.db)
-                .await?;
-            let coord: Option<String> = row.and_then(|r| r.try_get("coordinatorId").ok());
-            if coord.as_deref() != Some(auth.0.sub.as_str()) {
-                return Err(AppError::Forbidden);
-            }
+    if auth.0.role == "ADMIN" {
+        let bid = batch_id.as_deref().ok_or(AppError::Forbidden)?;
+        let row = sqlx::query("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
+            .bind(bid)
+            .fetch_optional(&state.db)
+            .await?;
+        let coord: Option<String> = row.and_then(|r| r.try_get("coordinatorId").ok());
+        if coord.as_deref() != Some(auth.0.sub.as_str()) {
+            return Err(AppError::Forbidden);
         }
     }
 
@@ -334,8 +333,7 @@ pub async fn students_import(
                     let role: String = target.try_get("role")?;
                     let coord: Option<String> = target.try_get("coord").unwrap_or(None);
                     if auth.0.role == "ADMIN"
-                        && (role != "STUDENT"
-                            || (coord.is_some() && coord.as_deref() != Some(auth.0.sub.as_str())))
+                        && (role != "STUDENT" || coord.as_deref() != Some(auth.0.sub.as_str()))
                     {
                         errors.push(RowError {
                             row: row.clone(),

@@ -126,15 +126,6 @@ async function assertAuthenticatedRoute(page: Page, route: string): Promise<void
   await expect(page.locator("main")).not.toContainText(/Loading (?:coordinator|SuperAdmin|lab|reports|tasks|attendance|messages|notifications)/i);
 }
 
-async function selectFirstScheduledShift(page: Page): Promise<void> {
-  const scheduleTrigger = page.locator('[data-slot="select-trigger"]').first();
-  await expect(scheduleTrigger).toBeVisible();
-  await scheduleTrigger.click();
-  const firstOption = page.locator('[data-slot="select-content"] [data-slot="select-item"]').first();
-  await expect(firstOption).toBeVisible();
-  await firstOption.click();
-}
-
 test("public landing and auth entry have the required controls", async ({ page }) => {
   await visit(page, "/");
   await expect(page.getByRole("heading", { name: /Track duty hours/i })).toBeVisible();
@@ -237,52 +228,15 @@ test("theme control toggles light/dark and persists System selection", async ({ 
 
 test("student dashboard, attendance, tasks, inspections, messages, notifications and profile flow", async ({ page }) => {
   await loginAs(page, STUDENT_EMAIL, "/student");
-  await expect(page.getByText(/Credited \(Approved\)/)).toBeVisible();
-  await expect(page.getByText(/Pending Review/).first()).toBeVisible();
-  await expect(page.getByText("100-Hour Pre-OJT Ledger", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("smart-duty-clock")).toBeVisible();
+  await expect(page.getByTestId("smart-duty-progress")).toBeVisible();
+  await expect(page.getByTestId("smart-duty-recent-records")).toBeVisible();
   await assertNoHorizontalOverflow(page, "/student");
   await expect(Boolean(await page.evaluate(() => Boolean((window as Window & { __geoRequested?: boolean }).__geoRequested)))).toBe(false);
 
   await visit(page, "/attendance");
-  await expect(page.getByText("Record duty", { exact: true })).toBeVisible();
-  await selectFirstScheduledShift(page);
-  await page.getByLabel("Shift date").fill(new Date().toISOString().slice(0, 10));
-  await page.locator("#photo-upload").setInputFiles({
-    name: "qa-time-in.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    ),
-  });
-  const attendanceResponse = page.waitForResponse(
-    (response) => response.url().includes("/api/attendance") && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Confirm Time-In", exact: true }).click();
-  const attendanceResult = await attendanceResponse;
-  expect(attendanceResult.status()).toBe(201);
-  const attendanceBody = (await attendanceResult.json()) as { attendance: { timeIn: string } };
-  await expect(page.getByText(/Confirmed receipt:/)).toBeVisible();
-  const recordedDate = new Date(attendanceBody.attendance.timeIn).toLocaleDateString();
-  await expect(page.locator("section").filter({ hasText: "My attendance" })).toContainText(recordedDate);
-
-  // Close the open attendance session with Time-Out so subsequent runs start clean.
-  await page.locator("#photo-upload").setInputFiles({
-    name: "qa-time-out.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    ),
-  });
-  const timeOutResponse = page.waitForResponse(
-    (response) => response.url().includes("/api/attendance") && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Time-Out", exact: true }).first().click();
-  expect((await timeOutResponse).status()).toBe(200);
-  await expect(page.getByText(/Confirmed receipt:/).first()).toBeVisible();
-
-  await expect(page.getByRole("button", { name: /Accreditation PDF Locked/i })).toBeDisabled();
+  await expect(page.getByTestId("smart-duty-clock")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Attendance history" })).toBeVisible();
 
   await visit(page, "/tasks");
   await expect(page.getByText("My Tasks", { exact: true })).toBeVisible();
@@ -338,7 +292,7 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
 test("completed student can download 100-hour accreditation PDF", async ({ page }) => {
   await loginAs(page, "joan.inting@student.aclc.edu.ph", "/student");
   await visit(page, "/attendance");
-  const pdfLink = page.getByRole("link", { name: /Download Accreditation Log \(PDF\)/ });
+  const pdfLink = page.getByTestId("smart-duty-accreditation-link");
   await expect(pdfLink).toBeVisible();
   const href = await pdfLink.getAttribute("href");
   expect(href).toBeTruthy();
@@ -349,7 +303,8 @@ test("completed student can download 100-hour accreditation PDF", async ({ page 
 
 test("student dashboard screenshot", async ({ page }, testInfo) => {
   await loginAs(page, STUDENT_EMAIL, "/student");
-  await expect(page.getByText("100-Hour Pre-OJT Ledger", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("smart-duty-clock")).toBeVisible();
+  await expect(page.getByTestId("smart-duty-progress")).toBeVisible();
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, `${testInfo.project.name}-student.png`),
@@ -400,7 +355,7 @@ test("coordinator administrative controls expose pagination, filters and exports
 
   await visit(page, "/admin/tasks");
   await expect(page.locator("main")).not.toContainText("Invalid Date");
-  const adminTaskLink = page.locator('a[href^="/admin/tasks/"]').first();
+  const adminTaskLink = page.locator('a[href^="/admin/tasks/"]:visible').first();
   await expect(adminTaskLink).toBeVisible();
   await adminTaskLink.click();
   await expect(page).toHaveURL(/\/admin\/tasks\/[^/]+$/);

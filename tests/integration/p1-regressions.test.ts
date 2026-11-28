@@ -533,6 +533,111 @@ describe("P1 F16 conversation pagination", () => {
   });
 });
 
+describe("C2 message-history cursor pagination", () => {
+  it("pages a member's thread newest-first with stable cursors and a 50-message cap", async () => {
+    const student = await createVerifiedStudent("msg-cursor");
+    const conversation = await prisma.conversation.create({
+      data: { type: "DIRECT", title: `Cursor thread ${RUN}` },
+    });
+    await prisma.conversationMember.create({
+      data: { conversationId: conversation.id, userId: student.id },
+    });
+    const start = Date.UTC(2026, 10, 1);
+    await prisma.message.createMany({
+      data: Array.from({ length: 53 }, (_, index) => ({
+        conversationId: conversation.id,
+        senderId: student.id,
+        body: `cursor-message-${index}`,
+        createdAt: new Date(start + index * 1_000),
+      })),
+    });
+
+    const cookie = await login(student.email);
+    const defaultPage = await api(`/api/messages?conversationId=${conversation.id}`, {}, cookie);
+    expect(defaultPage.status).toBe(200);
+    const first = await jsonOf(defaultPage);
+    expect(first).toMatchObject({ conversationId: conversation.id, hasMore: true });
+    expect((first.items as Array<{ body: string }>)).toHaveLength(25);
+    expect((first.items as Array<{ body: string }>)[0].body).toBe("cursor-message-52");
+    expect((first.items as Array<{ body: string }>)[24].body).toBe("cursor-message-28");
+    expect(typeof first.nextCursor).toBe("string");
+
+    const before = encodeURIComponent(first.nextCursor as string);
+    const nextResponse = await api(
+      `/api/messages?conversationId=${conversation.id}&before=${before}&pageSize=25`,
+      {},
+      cookie
+    );
+    expect(nextResponse.status).toBe(200);
+    const second = await jsonOf(nextResponse);
+    expect((second.items as Array<{ body: string }>)).toHaveLength(25);
+    expect((second.items as Array<{ body: string }>)[0].body).toBe("cursor-message-27");
+    expect((second.items as Array<{ body: string }>)[24].body).toBe("cursor-message-3");
+    expect(second.hasMore).toBe(true);
+
+    const finalResponse = await api(
+      `/api/messages?conversationId=${conversation.id}&before=${encodeURIComponent(second.nextCursor as string)}`,
+      {},
+      cookie
+    );
+    const finalPage = await jsonOf(finalResponse);
+    expect((finalPage.items as Array<{ body: string }>).map((item) => item.body)).toEqual([
+      "cursor-message-2",
+      "cursor-message-1",
+      "cursor-message-0",
+    ]);
+    expect(finalPage).toMatchObject({ hasMore: false, nextCursor: null });
+
+    const capped = await api(
+      `/api/messages?conversationId=${conversation.id}&pageSize=100`,
+      {},
+      cookie
+    );
+    expect(((await jsonOf(capped)).items as unknown[])).toHaveLength(50);
+  });
+
+  it("keeps role and conversation membership checks on history requests", async () => {
+    const member = await createVerifiedStudent("msg-member");
+    const outsider = await createVerifiedStudent("msg-outsider");
+    const conversation = await prisma.conversation.create({
+      data: { type: "DIRECT", title: `Membership cursor ${RUN}` },
+    });
+    await prisma.conversationMember.create({
+      data: { conversationId: conversation.id, userId: member.id },
+    });
+
+    const outsiderCookie = await login(outsider.email);
+    const forbiddenMember = await api(
+      `/api/messages?conversationId=${conversation.id}`,
+      {},
+      outsiderCookie
+    );
+    expect(forbiddenMember.status).toBe(403);
+
+    const superadminCookie = await login("superadmin@aclc-mandaue.edu.ph", DEMO_PASSWORD);
+    const forbiddenRole = await api(
+      `/api/messages?conversationId=${conversation.id}`,
+      {},
+      superadminCookie
+    );
+    expect(forbiddenRole.status).toBe(403);
+
+    const memberCookie = await login(member.email);
+    const invalidCursor = await api(
+      `/api/messages?conversationId=${conversation.id}&before=bad-cursor`,
+      {},
+      memberCookie
+    );
+    expect(invalidCursor.status).toBe(400);
+    const invalidPageSize = await api(
+      `/api/messages?conversationId=${conversation.id}&pageSize=0`,
+      {},
+      memberCookie
+    );
+    expect(invalidPageSize.status).toBe(400);
+  });
+});
+
 describe("E2E S1 task resubmission version increment", () => {
   it("increments TaskSubmission.version from 1 to 2 on resubmission", async () => {
     const student = await createVerifiedStudent("resubmit-ver");
