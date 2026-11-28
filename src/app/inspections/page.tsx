@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Wrench } from "lucide-react";
+import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Search, Wrench } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -64,6 +65,35 @@ export default function InspectionsPage() {
   const [statusFilter, setStatusFilter] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [roomSearch, setRoomSearch] = React.useState("");
+  const [roomScope, setRoomScope] = React.useState<"ALL" | "ASSIGNED" | "OPEN">("ALL");
+  const [showAllRooms, setShowAllRooms] = React.useState(false);
+
+  const filteredRooms = React.useMemo(() => {
+    const query = roomSearch.trim().toLowerCase();
+    return rooms
+      .filter((room) => {
+        if (roomScope === "ASSIGNED" && room.isAssigned === false) return false;
+        if (roomScope === "OPEN" && room.isAssigned !== false) return false;
+        if (!query) return true;
+        return (
+          room.name.toLowerCase().includes(query) ||
+          room.building.toLowerCase().includes(query)
+        );
+      })
+      .sort((a, b) => {
+        const assignedDiff = Number(b.isAssigned !== false) - Number(a.isAssigned !== false);
+        if (assignedDiff !== 0) return assignedDiff;
+        const unitDiff = Number(b.units.length > 0) - Number(a.units.length > 0);
+        if (unitDiff !== 0) return unitDiff;
+        return a.name.localeCompare(b.name);
+      });
+  }, [rooms, roomSearch, roomScope]);
+
+  const visibleRooms = React.useMemo(
+    () => (showAllRooms ? filteredRooms : filteredRooms.slice(0, 6)),
+    [filteredRooms, showAllRooms],
+  );
 
   const canReview = user !== null && user.role !== "STUDENT";
 
@@ -193,15 +223,52 @@ export default function InspectionsPage() {
               ? "Open lab inspections are enabled for all active rooms."
               : "Only rooms assigned to your account are available."}
           </p>
-          {rooms.length === 0 ? (
+          {rooms.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input
+                  value={roomSearch}
+                  onChange={(e) => {
+                    setRoomSearch(e.target.value);
+                    setShowAllRooms(false);
+                  }}
+                  placeholder="Search rooms or building..."
+                  aria-label="Search laboratory rooms"
+                  className="h-9 pl-9"
+                />
+              </div>
+              {allowOpenLabInspections && (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1" role="group" aria-label="Filter rooms by assignment">
+                  {(["ALL", "ASSIGNED", "OPEN"] as const).map((scope) => (
+                    <Button
+                      key={scope}
+                      type="button"
+                      size="sm"
+                      variant={roomScope === scope ? "secondary" : "ghost"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => {
+                        setRoomScope(scope);
+                        setShowAllRooms(false);
+                      }}
+                    >
+                      {scope === "ALL" ? "All" : scope === "ASSIGNED" ? "Assigned" : "Open Lab"}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {filteredRooms.length === 0 ? (
             <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              No active laboratory rooms are available.
+              {rooms.length === 0
+                ? "No active laboratory rooms are available."
+                : "No laboratory rooms match your current search or filter."}
             </p>
           ) : (
-            <ul className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {[...rooms]
-                .sort((a, b) => Number(b.isAssigned !== false) - Number(a.isAssigned !== false))
-                .map((room) => {
+            <>
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                {visibleRooms.map((room) => {
                 const functioning = room.units.filter((u) => u.condition === "FUNCTIONING").length;
                 const maintenance = room.units.filter((u) => u.condition === "NEEDS_MAINTENANCE").length;
                 const repair = room.units.filter((u) => u.condition === "NEEDS_REPAIR").length;
@@ -254,7 +321,20 @@ export default function InspectionsPage() {
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+              {filteredRooms.length > 6 && (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowAllRooms((prev) => !prev)}
+                  >
+                    {showAllRooms ? "Show fewer rooms" : `Show all ${filteredRooms.length} rooms`}
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </section>
 
