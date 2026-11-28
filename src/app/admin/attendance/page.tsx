@@ -4,26 +4,21 @@ import * as React from "react";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { EvidencePreview } from "@/components/shell/EvidencePreview";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { toast } from "sonner";
-import { Image as ImageIcon, Edit, AlertTriangle, Loader2, Download, MoreHorizontal } from "lucide-react";
+import { Image as ImageIcon, Edit, AlertTriangle, Download, MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { InlineError } from "@/components/shell/InlineError";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,6 +55,9 @@ export default function AdminAttendancePage() {
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
   const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
   const [approveBusy, setApproveBusy] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [bulkApproveIds, setBulkApproveIds] = React.useState<string[]>([]);
+  const [bulkApproveBusy, setBulkApproveBusy] = React.useState(false);
   const [correctDialogOpen, setCorrectDialogOpen] = React.useState<string | null>(null);
   const [correctTimeIn, setCorrectTimeIn] = React.useState("");
   const [correctTimeOut, setCorrectTimeOut] = React.useState("");
@@ -122,8 +120,8 @@ export default function AdminAttendancePage() {
 
   const review = async (id: string, status: "APPROVED" | "REJECTED") => {
     const remark = remarks[id] ?? "";
-    if (status === "REJECTED" && !remark.trim()) {
-      setRemarkErrors((old) => ({ ...old, [id]: "Rejection remarks are mandatory." }));
+    if (!remark.trim()) {
+      setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
       setReviewItemId(id);
       return;
     }
@@ -146,6 +144,165 @@ export default function AdminAttendancePage() {
       toast.error("Network error");
     }
   };
+
+  const requestApproval = (id: string) => {
+    if (!(remarks[id] ?? "").trim()) {
+      setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
+      return;
+    }
+    setApproveTargetId(id);
+  };
+
+  const requestBulkApproval = () => {
+    const selected = items.filter((item) => selectedIds.includes(item.id) && item.status === "PENDING");
+    if (selected.length === 0) {
+      toast.error("Select pending attendance records first.");
+      return;
+    }
+    const missingRemark = selected.find((item) => !(remarks[item.id] ?? "").trim());
+    if (missingRemark) {
+      setRemarkErrors((old) => ({ ...old, [missingRemark.id]: "Review remarks are mandatory." }));
+      toast.error("Add review remarks to each selected record before approving.");
+      return;
+    }
+    setBulkApproveIds(selected.map((item) => item.id));
+  };
+
+  const approveSelected = async () => {
+    if (bulkApproveIds.length === 0) return;
+    setBulkApproveBusy(true);
+    let approved = 0;
+    let failure: string | null = null;
+    for (const id of bulkApproveIds) {
+      try {
+        const response = await fetch(`/api/attendance/${id}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "APPROVED", remarks: remarks[id] }),
+        });
+        if (!response.ok) {
+          const body = await response.json();
+          failure = body.error || "A selected record could not be approved.";
+          break;
+        }
+        approved += 1;
+      } catch {
+        failure = "Network error while approving selected records.";
+        break;
+      }
+    }
+    if (approved > 0) {
+      toast.success(`${approved} attendance record${approved === 1 ? "" : "s"} approved.`);
+      setSelectedIds((current) => current.filter((id) => !bulkApproveIds.includes(id)));
+      await load();
+    }
+    if (failure) toast.error(failure);
+    setBulkApproveBusy(false);
+    setBulkApproveIds([]);
+  };
+
+  const pendingOnPage = items.filter((item) => item.status === "PENDING");
+  const selectedPendingCount = pendingOnPage.filter((item) => selectedIds.includes(item.id)).length;
+  const attendanceColumns: ResponsiveTableColumn<Item>[] = [
+    {
+      key: "student",
+      header: "Student",
+      mobileLabel: "Student",
+      rowHeader: true,
+      render: (item) => (
+        <div className="grid justify-items-start gap-0.5">
+          <span>{item.student.fullName}</span>
+          <span className="font-mono text-xs font-normal text-muted-foreground">{item.student.studentIdNo ?? "—"}</span>
+        </div>
+      ),
+    },
+    {
+      key: "shift-date",
+      header: "Shift date",
+      render: (item) => new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "Asia/Manila" }).format(new Date(item.shiftDate)),
+    },
+    { key: "hours", header: "Recorded hours", render: (item) => <span className="tabular-ledger">{item.recordedHours.toFixed(2)} h</span> },
+    { key: "status", header: "Status", render: (item) => <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} /> },
+    {
+      key: "remarks",
+      header: "Review remarks (required)",
+      mobileLabel: "Review remarks (required)",
+      render: (item) => item.status === "PENDING" ? (
+        <div className="min-w-48 space-y-1.5">
+          <Textarea
+            rows={2}
+            value={remarks[item.id] ?? ""}
+            onChange={(event) => {
+              setRemarks((current) => ({ ...current, [item.id]: event.target.value }));
+              setRemarkErrors((current) => ({ ...current, [item.id]: "" }));
+            }}
+            aria-label={`Review remarks for ${item.student.fullName}`}
+            aria-invalid={Boolean(remarkErrors[item.id])}
+            aria-describedby={remarkErrors[item.id] ? `queue-remark-error-${item.id}` : undefined}
+            className="min-h-11 resize-y"
+          />
+          {remarkErrors[item.id] && <InlineError message={remarkErrors[item.id]} id={`queue-remark-error-${item.id}`} />}
+        </div>
+      ) : <span className="text-sm text-muted-foreground">No review needed</span>,
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      mobileLabel: "Actions",
+      render: (item) => (
+        <div className="flex min-w-40 flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setReviewItemId(item.id)}>
+            <ImageIcon aria-hidden="true" className="size-4" />
+            Evidence
+          </Button>
+          {item.status === "PENDING" && (
+            <>
+              <Button type="button" className="min-h-11 sm:min-h-9" onClick={() => requestApproval(item.id)}>Approve</Button>
+              <Button type="button" variant="destructive" className="min-h-11 sm:min-h-9" onClick={() => void review(item.id, "REJECTED")}>Reject</Button>
+            </>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`More actions for ${item.student.fullName}`} />}>
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => {
+                const toLocalInput = (iso: string) => {
+                  const date = new Date(iso);
+                  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                };
+                setCorrectDialogOpen(item.id);
+                setCorrectReasonError("");
+                setCorrectTimeIn(toLocalInput(item.timeIn));
+                setCorrectTimeOut(item.timeOut ? toLocalInput(item.timeOut) : "");
+              }}>
+                <Edit className="size-4" />Correct time
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => {
+                setEscalateDialogOpen(item.id);
+                setEscalateErrors({ summary: "", policy: "" });
+              }}>
+                <AlertTriangle className="size-4" />Escalate
+              </DropdownMenuItem>
+              <DropdownMenuItem render={<a href={`/api/attendance/accreditation-pdf?studentId=${item.student.id}`} className="inline-flex w-full items-center gap-1.5" />}>
+                <Download className="size-4" />Accreditation PDF
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {item.status === "PENDING" && (
+            <label className="inline-flex min-h-11 items-center gap-2 px-1 text-xs font-medium sm:min-h-9">
+              <Checkbox
+                checked={selectedIds.includes(item.id)}
+                onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...new Set([...current, item.id])] : current.filter((id) => id !== item.id))}
+                aria-label={`Select ${item.student.fullName} for bulk approval`}
+              />
+              Select
+            </label>
+          )}
+        </div>
+      ),
+    },
+  ];
 
   const handleCorrect = async (id: string) => {
     if (!correctReason.trim()) {
@@ -205,17 +362,21 @@ export default function AdminAttendancePage() {
     }
   };
 
-  if (!user) return <main className="p-8">Loading review queue...</main>;
+  if (!user) return <main className="p-8"><EmptyState kind="loading" title="Loading attendance queue" /></main>;
   const reviewItem = items.find((item) => item.id === reviewItemId) ?? null;
 
   return (
     <AppShell user={user} title="Attendance Review Queue" subtitle="Review, correct, and escalate duty evidence.">
-      <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-        <CardContent className="space-y-4">
+      <SectionCard
+        title="Attendance queue"
+        description="Review every pending punch with a required coordinator note. Approved hours are credited to the student's Pre-OJT total."
+      >
+        <div className="space-y-4">
           <DataTableToolbar
             search={search}
-            onSearchChange={(value) => { setPage(1); setSearch(value); }}
+            onSearchChange={(value) => { setPage(1); setSelectedIds([]); setSearch(value); }}
             searchPlaceholder="Search by student name or ID"
+            searchLabel="Search attendance by student name or ID"
             filters={
               <Select
                 items={[
@@ -226,9 +387,9 @@ export default function AdminAttendancePage() {
                   { value: "ESCALATED", label: "Escalated" },
                 ]}
                 value={statusFilter || "ALL"}
-                onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+                onValueChange={(value) => { setPage(1); setSelectedIds([]); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
               >
-                <SelectTrigger size="sm" className="w-36" aria-label="Filter by status">
+                <SelectTrigger size="sm" className="min-h-11 w-36 sm:min-h-9" aria-label="Filter by attendance status">
                   <SelectValue placeholder="All statuses" />
                 </SelectTrigger>
                 <SelectContent>
@@ -240,131 +401,57 @@ export default function AdminAttendancePage() {
                 </SelectContent>
               </Select>
             }
+            actions={
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={() => setSelectedIds((current) =>
+                    selectedPendingCount === pendingOnPage.length
+                      ? current.filter((id) => !pendingOnPage.some((item) => item.id === id))
+                      : [...new Set([...current.filter((id) => !items.some((item) => item.id === id)), ...pendingOnPage.map((item) => item.id)])]
+                  )}
+                  disabled={pendingOnPage.length === 0}
+                >
+                  {selectedPendingCount === pendingOnPage.length && pendingOnPage.length > 0 ? "Clear page selection" : "Select pending on page"}
+                </Button>
+                <Button
+                  type="button"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={requestBulkApproval}
+                  disabled={selectedPendingCount === 0}
+                >
+                  Approve selected ({selectedPendingCount})
+                </Button>
+              </div>
+            }
           />
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="size-8 animate-spin text-muted-foreground" />
-            </div>
+            <EmptyState kind="loading" title="Loading attendance records" />
           ) : items.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              No attendance records found.
-            </div>
+            <EmptyState
+              kind={search || statusFilter ? "filtered" : "empty"}
+              title={search || statusFilter ? "No attendance records match" : "No attendance records yet"}
+              description={search || statusFilter ? "Change or clear your filters to see more records." : "Student duty records will appear here after the first Time-In."}
+            />
           ) : (
             <>
-              <div className="min-w-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Student</TableHead>
-                      <TableHead>Shift date</TableHead>
-                      <TableHead>Hours</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Review</TableHead>
-                      <TableHead className="w-12 text-right">
-                        <span className="sr-only">Actions</span>
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map((item) => (
-                      <TableRow key={item.id}>
-                        <TableCell>
-                          <p className="font-medium">{item.student.fullName}</p>
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {item.student.studentIdNo}
-                          </p>
-                        </TableCell>
-                        <TableCell className="tabular-ledger">
-                          {new Date(item.shiftDate).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell className="tabular-ledger">
-                          {item.recordedHours.toFixed(2)}
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <Button variant="outline" size="sm" onClick={() => setReviewItemId(item.id)}>
-                              <ImageIcon aria-hidden="true" className="size-4" />
-                              Review
-                            </Button>
-                            <Button
-                              size="sm"
-                              onClick={() => setApproveTargetId(item.id)}
-                              disabled={item.status !== "PENDING"}
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              onClick={() => void review(item.id, "REJECTED")}
-                              disabled={item.status !== "PENDING"}
-                            >
-                              Reject
-                            </Button>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={<Button variant="ghost" size="icon" className="size-9" aria-label="More actions" />}
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  const toLocalInput = (iso: string) => {
-                                    const d = new Date(iso);
-                                    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-                                  };
-                                  setCorrectDialogOpen(item.id);
-                                  setCorrectReasonError("");
-                                  setCorrectTimeIn(toLocalInput(item.timeIn));
-                                  setCorrectTimeOut(item.timeOut ? toLocalInput(item.timeOut) : "");
-                                }}
-                              >
-                                <Edit className="size-4" />
-                                Correct time
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  setEscalateDialogOpen(item.id);
-                                  setEscalateErrors({ summary: "", policy: "" });
-                                }}
-                              >
-                                <AlertTriangle className="size-4" />
-                                Escalate
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                render={
-                                  <a
-                                    href={`/api/attendance/accreditation-pdf?studentId=${item.student.id}`}
-                                    className="inline-flex w-full items-center gap-1.5"
-                                  />
-                                }
-                              >
-                                <Download className="size-4" />
-                                Accreditation PDF
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+              <ResponsiveTable
+                caption="Attendance review queue"
+                columns={attendanceColumns}
+                rows={items}
+                getRowKey={(item) => item.id}
+                emptyState={<EmptyState kind="filtered" title="No attendance records match" />}
+              />
               <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
                   pageSize={pageSize}
                   total={total}
-                  onPageChange={setPage}
-                  onPageSizeChange={(size) => { setPage(1); setPageSize(size); }}
+                  onPageChange={(nextPage) => { setSelectedIds([]); setPage(nextPage); }}
+                  onPageSizeChange={(size) => { setSelectedIds([]); setPage(1); setPageSize(size); }}
                 />
               </div>
             </>
@@ -406,10 +493,11 @@ export default function AdminAttendancePage() {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor={`remarks-${reviewItem.id}`}>Review remarks</Label>
+                    <Label htmlFor={`remarks-${reviewItem.id}`}>Review remarks <span aria-hidden="true">*</span></Label>
                     <Textarea
                       id={`remarks-${reviewItem.id}`}
                       rows={3}
+                      required
                       placeholder="Add a note for this review"
                       value={remarks[reviewItem.id] ?? ""}
                       onChange={(e) => {
@@ -448,10 +536,10 @@ export default function AdminAttendancePage() {
                   </div>
                   <DialogFooter>
                     {reviewItem.status === "PENDING" && <>
-                      <Button onClick={() => setApproveTargetId(reviewItem.id)}>Approve</Button>
-                      <Button variant="destructive" onClick={() => void review(reviewItem.id, "REJECTED")}>Reject</Button>
+                      <Button type="button" className="min-h-11" onClick={() => requestApproval(reviewItem.id)}>Approve</Button>
+                      <Button type="button" variant="destructive" className="min-h-11" onClick={() => void review(reviewItem.id, "REJECTED")}>Reject</Button>
                     </>}
-                    <Button variant="outline" onClick={() => setReviewItemId(null)}>
+                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setReviewItemId(null)}>
                       Close
                     </Button>
                   </DialogFooter>
@@ -520,8 +608,8 @@ export default function AdminAttendancePage() {
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => setCorrectDialogOpen(null)}>Cancel</Button>
-                <Button onClick={() => correctDialogOpen && handleCorrect(correctDialogOpen)}>Save Correction</Button>
+                <Button type="button" variant="outline" className="min-h-11" onClick={() => setCorrectDialogOpen(null)}>Cancel</Button>
+                <Button type="button" className="min-h-11" onClick={() => correctDialogOpen && handleCorrect(correctDialogOpen)}>Save Correction</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
@@ -571,13 +659,13 @@ export default function AdminAttendancePage() {
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => setEscalateDialogOpen(null)}>Cancel</Button>
-                <Button variant="destructive" onClick={() => escalateDialogOpen && handleEscalate(escalateDialogOpen)}>Escalate</Button>
+                <Button type="button" variant="outline" className="min-h-11" onClick={() => setEscalateDialogOpen(null)}>Cancel</Button>
+                <Button type="button" variant="destructive" className="min-h-11" onClick={() => escalateDialogOpen && handleEscalate(escalateDialogOpen)}>Escalate</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
-        </CardContent>
-      </section>
+        </div>
+      </SectionCard>
 
       <ConfirmDialog
         open={approveTargetId !== null}
@@ -599,6 +687,16 @@ export default function AdminAttendancePage() {
             setApproveTargetId(null);
           }
         }}
+      />
+      <ConfirmDialog
+        open={bulkApproveIds.length > 0}
+        onOpenChange={(open) => { if (!open && !bulkApproveBusy) setBulkApproveIds([]); }}
+        title={`Approve ${bulkApproveIds.length} attendance record${bulkApproveIds.length === 1 ? "" : "s"}?`}
+        description="Each selected record will be credited using its recorded hours and the remarks shown in the queue."
+        confirmLabel="Approve selected records"
+        cancelLabel="Review records"
+        busy={bulkApproveBusy}
+        onConfirm={approveSelected}
       />
     </AppShell>
   );
