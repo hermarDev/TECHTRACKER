@@ -39,6 +39,10 @@ Canon uses the existing cobalt, slate, neutral, success, warning, and destructiv
 
 For a request with no data, use `kind="empty"`; for a failed request, use `kind="error"` with a retry action; while a request is pending, use `kind="loading"`. Never report success until the server confirms it. Keep server-owned statuses, timestamps, attendance shifts, and privacy boundaries authoritative.
 
+## Shell navigation
+
+`AppShell` keeps four primary links and a `More` sheet on mobile. Student Chat stays in the primary bar; remaining role-specific routes stay in the sheet. Links use `aria-current="page"`, and unread notification counts appear in the desktop rail and mobile sheet. The primary selectors are `mobile-navigation` and `mobile-more-trigger`. The notification bell and both `ThemeToggle` controls have 44px targets below `lg` and 36px targets at `lg` and wider.
+
 ## Safe-area utilities
 
 `safe-area-x` pads fixed elements away from left/right device insets. `safe-area-pb` pads fixed bottom controls above the bottom inset. Mobile documents reserve scroll padding for the fixed bottom navigation. Use these utilities on edge-anchored UI; do not clip page overflow to hide a width problem.
