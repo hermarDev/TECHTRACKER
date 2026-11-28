@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -51,6 +51,9 @@ struct MsgQuery {
     page: Option<String>,
     #[serde(rename = "pageSize")]
     page_size: Option<String>,
+    #[serde(rename = "conversationId")]
+    conversation_id: Option<String>,
+    before: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -66,6 +69,9 @@ async fn list(
 ) -> Result<Json<serde_json::Value>> {
     if !can_msg(&auth.0.role) {
         return Err(AppError::Forbidden);
+    }
+    if let Some(conversation_id) = q.conversation_id.as_deref() {
+        return list_history(&state, &auth.0.sub, conversation_id, &q).await;
     }
     let page = q
         .page
@@ -182,6 +188,130 @@ async fn list(
     Ok(Json(
         json!({"conversations": out, "page": page, "pageSize": page_size, "total": total}),
     ))
+}
+
+fn parse_message_cursor(value: &str) -> Result<(DateTime<Utc>, String)> {
+    let (timestamp, message_id) = value
+        .split_once('~')
+        .ok_or_else(|| AppError::BadRequest("Invalid before cursor".into()))?;
+    if message_id.is_empty() || message_id.contains('~') {
+        return Err(AppError::BadRequest("Invalid before cursor".into()));
+    }
+    let timestamp = DateTime::parse_from_rfc3339(timestamp)
+        .map_err(|_| AppError::BadRequest("Invalid before cursor".into()))?
+        .with_timezone(&Utc);
+    Ok((timestamp, message_id.to_string()))
+}
+
+async fn list_history(
+    state: &AppState,
+    user_id: &str,
+    conversation_id: &str,
+    query: &MsgQuery,
+) -> Result<Json<serde_json::Value>> {
+    if conversation_id.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let exists = sqlx::query("SELECT id FROM \"Conversation\" WHERE id=$1")
+        .bind(conversation_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let is_member: i64 = sqlx::query("SELECT COUNT(*) AS c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
+        .bind(conversation_id)
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await?
+        .try_get("c")
+        .unwrap_or(0);
+    if is_member == 0 {
+        return Err(AppError::Forbidden);
+    }
+
+    let page_size = query
+        .page_size
+        .as_deref()
+        .unwrap_or("25")
+        .parse::<i64>()
+        .map_err(|_| AppError::BadRequest("Invalid pagination params".into()))?;
+    if page_size < 1 {
+        return Err(AppError::BadRequest("Invalid pagination params".into()));
+    }
+    let page_size = page_size.min(50);
+    let before = query
+        .before
+        .as_deref()
+        .map(parse_message_cursor)
+        .transpose()?;
+    let fetch_limit = page_size + 1;
+
+    let rows = if let Some((before_time, before_id)) = before {
+        sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.\"conversationId\"=$1 AND (m.\"createdAt\"::timestamptz,m.id) < ($2,$3) ORDER BY m.\"createdAt\"::timestamptz DESC,m.id DESC LIMIT $4")
+            .bind(conversation_id)
+            .bind(before_time)
+            .bind(before_id)
+            .bind(fetch_limit)
+            .fetch_all(&state.db)
+            .await?
+    } else {
+        sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.\"conversationId\"=$1 ORDER BY m.\"createdAt\"::timestamptz DESC,m.id DESC LIMIT $2")
+            .bind(conversation_id)
+            .bind(fetch_limit)
+            .fetch_all(&state.db)
+            .await?
+    };
+
+    let has_more = rows.len() > page_size as usize;
+    let rows = rows
+        .into_iter()
+        .take(page_size as usize)
+        .collect::<Vec<_>>();
+    let items = rows
+        .iter()
+        .map(|message| {
+            let sender_id = message
+                .try_get::<String, _>("senderId")
+                .unwrap_or_default();
+            json!({
+                "id": message.try_get::<String,_>("id").unwrap_or_default(),
+                "conversationId": message.try_get::<String,_>("conversationId").unwrap_or_default(),
+                "senderId": sender_id,
+                "body": message.try_get::<String,_>("body").unwrap_or_default(),
+                "attachmentKey": message.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
+                "attachmentName": message.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
+                "attachmentMime": message.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
+                "attachmentSize": message.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
+                "createdAt": message.try_get::<DateTime<Utc>,_>("createdAt").map(|date| date.to_rfc3339()).unwrap_or_default(),
+                "sender": {
+                    "id": sender_id,
+                    "fullName": message.try_get::<String,_>("senderFullName").unwrap_or_default(),
+                    "email": message.try_get::<String,_>("senderEmail").unwrap_or_default(),
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let next_cursor = if has_more {
+        rows.last().map(|message| {
+            let created_at = message
+                .try_get::<DateTime<Utc>, _>("createdAt")
+                .map(|date| date.to_rfc3339_opts(SecondsFormat::Micros, true))
+                .unwrap_or_default();
+            let id = message.try_get::<String, _>("id").unwrap_or_default();
+            format!("{created_at}~{id}")
+        })
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "conversationId": conversation_id,
+        "items": items,
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
+    })))
 }
 
 async fn create_or_send(
@@ -492,4 +622,28 @@ async fn conversation_with_members(
         conversation["batch"] = batch.unwrap_or(serde_json::Value::Null);
     }
     Ok(conversation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_message_cursor;
+    use chrono::SecondsFormat;
+
+    #[test]
+    fn message_cursor_round_trips_timestamp_and_id() {
+        let cursor = "2026-11-29T03:04:05.123456Z~message-123";
+        let (timestamp, id) = parse_message_cursor(cursor).expect("valid cursor");
+        assert_eq!(
+            timestamp.to_rfc3339_opts(SecondsFormat::Micros, true),
+            "2026-11-29T03:04:05.123456Z"
+        );
+        assert_eq!(id, "message-123");
+    }
+
+    #[test]
+    fn message_cursor_rejects_missing_or_invalid_parts() {
+        assert!(parse_message_cursor("message-123").is_err());
+        assert!(parse_message_cursor("not-a-time~message-123").is_err());
+        assert!(parse_message_cursor("2026-11-29T03:04:05Z~").is_err());
+    }
 }

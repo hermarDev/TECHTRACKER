@@ -62,3 +62,39 @@ and checks for any unclosed session before inserting a new attendance record.
   does not depend on the current page or `unreadOnly` filter.
 
 Both fields already exist in the Rust API and remain backward compatible.
+
+## Implemented: `GET /api/messages?conversationId=...`
+
+Optional thread history pagination. Requests without `conversationId` keep the
+existing paginated conversation-list response unchanged. With a conversation
+ID, `pageSize` defaults to `25` and is capped at `50`; `before` accepts the
+opaque cursor returned by the previous history page.
+
+```json
+{
+  "conversationId": "conversation-id",
+  "items": [
+    {
+      "id": "message-id",
+      "conversationId": "conversation-id",
+      "senderId": "user-id",
+      "body": "Message text",
+      "attachmentKey": null,
+      "attachmentName": null,
+      "attachmentMime": null,
+      "attachmentSize": null,
+      "createdAt": "2026-11-29T03:00:00Z",
+      "sender": { "id": "user-id", "fullName": "Student Name", "email": "student@example.test" }
+    }
+  ],
+  "hasMore": true,
+  "nextCursor": "2026-11-29T03:00:00.123456Z~message-id"
+}
+```
+
+History pages are ordered newest first and use a timestamp plus message ID
+cursor so messages with identical timestamps do not get skipped. `nextCursor`
+is `null` when no older page remains. The caller must be an `ADMIN` or
+`STUDENT` and a member of the requested conversation; non-members receive
+`403`, missing conversations return `404`, and invalid page sizes/cursors
+return `400`.
