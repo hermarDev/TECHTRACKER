@@ -157,8 +157,8 @@ Open `http://127.0.0.1:3219` and sign in with a demo account (password `TechTrac
 
 ## Testing
 
-- **Vitest** (`tests/**/*.test.ts`) — 92 tests. Integration suites call the Rust API at `RUST_BACKEND_URL` (default `http://127.0.0.1:8080`) and read `EmailOutbox` directly from Postgres. Both must be running.
-- **Playwright** (`tests/e2e/*.spec.ts`) — 60 tests (desktop + 430 px mobile). Requires the Next server on `:3219`, the Rust backend on `:8080`, and `DATABASE_URL` in `.env`.
+- **Vitest** (`tests/**/*.test.ts`) — 97 tests. Integration suites call the Rust API at `RUST_BACKEND_URL` (default `http://127.0.0.1:8080`) and read `EmailOutbox` directly from Postgres. Both must be running.
+- **Playwright** (`tests/e2e/*.spec.ts`) — 66 tests (desktop + 430 px mobile). Requires the Next server on `:3219`, the Rust backend on `:8080`, and `DATABASE_URL` in `.env`.
 - **Rust** (`backend/`) — 24 unit tests (config, storage keys, MIME, PDF pagination, rate limiter helpers).
 
 Run everything:
@@ -169,13 +169,15 @@ npm test && npm run test:e2e
 
 ---
 
-## Key features (student-facing)
+## Key features
 
 - **Duty attendance** — photo-assisted time-in/time-out with shift scheduling, irregularity flagging, and a safe (receipt-id) success toast. No GPS is ever requested.
-- **Technical tasks** — assigned tasks with status tracking (`ASSIGNED → IN_PROGRESS → SUBMITTED → RETURNED → ACCEPTED`), resubmission, threaded remarks, and attachments (≤ 5 MB).
-- **Lab inspections** — per-unit condition checklist (`FUNCTIONING / NEEDS_MAINTENANCE / NEEDS_REPAIR`) with mandatory defect remarks, photo evidence, and a draft that survives reloads.
-- **Messages** — direct & batch conversations with coordinators, pagination, auto-scroll, and draft preservation.
-- **Notifications** — unread badge backed by a server-side total; unread-only filter and mark-all-read.
+- **Technical tasks** — assigned tasks (`ASSIGNED → IN_PROGRESS → SUBMITTED → RETURNED → ACCEPTED`), resubmission, threaded remarks, and attachments (≤ 5 MB), plus student-logged unassigned solo/group tasks with 1-tap teammate confirmation, on-duty shift anti-cheat, 60-minute duplicate cooldown, and dynamic categories/presets.
+- **Lab inspections** — per-unit condition checklist (`FUNCTIONING / NEEDS_MAINTENANCE / NEEDS_REPAIR`) with mandatory defect remarks, photo evidence, reload-safe drafts, configurable open lab inspections (`Assigned` vs `Open Lab` badges), room search/scope filters, and collapsible room grid.
+- **Messages** — direct & batch conversations with coordinators, pagination, bounded-height thread scroll, and draft preservation.
+- **Notifications & Account** — topbar notification dropdown (mark-read / mark-all-read + `/notifications` archive) and account menu (`/profile`).
+- **Activity logs & Governance** — scoped coordinator Activity Logs (`/admin/logs`, CSV export), SuperAdmin global audit log, and configurable system policy toggles.
+- **Confirmation safety** — reusable `ConfirmDialog` (`role="alertdialog"`) with action-specific CTAs for destructive and record-locking actions (logout, deactivate admin/batch, decline group task, reset checklist, approve attendance, review inspection, verify student).
 - **Accreditation PDF** — downloadable once 100 credited hours and all assigned tasks are accepted.
 
 ---
