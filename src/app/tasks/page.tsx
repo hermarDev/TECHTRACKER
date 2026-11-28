@@ -2,15 +2,22 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { StatusBadge } from "@/components/shell/StatusBadge";
-import { AppShell } from "@/components/shell/AppShell";
-import { DataTablePagination } from "@/components/shell/DataTablePagination";
-import { formatSafeDate } from "@/lib/task-format";
 import { toast } from "sonner";
+import { Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
+
+import { AppShell } from "@/components/shell/AppShell";
+import { StatusBadge } from "@/components/shell/StatusBadge";
+import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
-import { Calendar, Loader2 } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { formatSafeDate } from "@/lib/task-format";
+import type { Role } from "@/lib/types";
 import {
   Table,
   TableBody,
@@ -20,14 +27,39 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-type User = { id: string; fullName: string; email: string; role: "STUDENT" };
-type Task = { 
-  id: string; 
-  title: string; 
-  deadline: string; 
-  category: string;
-  assignments: Array<{ id: string; status: string }> 
+type User = { id: string; fullName: string; email: string; role: Role };
+type TaskTemplate = { title: string; category: string; instructions: string };
+type TaskOptions = {
+  taskCategories: string[];
+  taskTemplates: TaskTemplate[];
+  allowStudentSelfTasks: boolean;
+  requireSelfTaskEvidence: boolean;
 };
+type Batchmate = { id: string; fullName: string; studentIdNo: string | null; onDuty: boolean };
+type Room = { id: string; name: string; building: string };
+type Task = {
+  id: string;
+  title: string;
+  deadline: string;
+  category: string;
+  origin: "ASSIGNED" | "UNASSIGNED";
+  assignments: Array<{ id: string; studentId?: string; status: string }>;
+};
+
+type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
+const OTHER_ROOM = "__other_room__";
+
+function OriginBadge({ origin }: { origin: Task["origin"] }) {
+  const isUnassigned = origin === "UNASSIGNED";
+  return (
+    <span className={isUnassigned
+      ? "inline-flex rounded-full border border-warning-surface/40 bg-warning-surface/12 px-2 py-0.5 text-xs font-medium text-warning"
+      : "inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"}
+    >
+      {isUnassigned ? "Unassigned" : "Assigned"}
+    </span>
+  );
+}
 
 export default function TasksPage() {
   const [user, setUser] = React.useState<User | null>(null);
@@ -35,29 +67,105 @@ export default function TasksPage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<string>("");
+  const [statusFilter, setStatusFilter] = React.useState("");
+  const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
+  const [refreshKey, setRefreshKey] = React.useState(0);
+
+  const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
+  const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
+  const [allowStudentSelfTasks, setAllowStudentSelfTasks] = React.useState(false);
+  const [requireSelfTaskEvidence, setRequireSelfTaskEvidence] = React.useState(false);
+  const [batchmates, setBatchmates] = React.useState<Batchmate[]>([]);
+  const [rooms, setRooms] = React.useState<Room[]>([]);
+
+  const [isSelfTaskDialogOpen, setIsSelfTaskDialogOpen] = React.useState(false);
+  const [selfTaskPreset, setSelfTaskPreset] = React.useState("");
+  const [selfTask, setSelfTask] = React.useState({ title: "", category: "", summary: "" });
+  const [roomSelection, setRoomSelection] = React.useState("");
+  const [otherTargetLab, setOtherTargetLab] = React.useState("");
+  const [targetUnits, setTargetUnits] = React.useState("");
+  const [teammateIds, setTeammateIds] = React.useState<string[]>([]);
+  const [attachments, setAttachments] = React.useState<File[]>([]);
+  const [isSelfTaskSubmitting, setIsSelfTaskSubmitting] = React.useState(false);
+  const [confirmingTaskId, setConfirmingTaskId] = React.useState<string | null>(null);
+  const selfTaskFormRef = React.useRef<HTMLFormElement>(null);
 
   React.useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/me", { signal: controller.signal })
       .then((response) => response.ok ? response.json() : null)
       .then((data) => { if (data) setUser(data.user); })
-      .catch((error) => { if (error.name !== "AbortError") toast.error("Failed to load account"); });
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name !== "AbortError") toast.error("Failed to load account");
+      });
     return () => controller.abort();
   }, []);
+
+  React.useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    const handleFailure = (message: string) => (error: unknown) => {
+      if (!(error instanceof Error && error.name === "AbortError")) toast.error(message);
+    };
+
+    void fetch("/api/config/options", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Task options could not be loaded.");
+        return response.json() as Promise<TaskOptions>;
+      })
+      .then((options) => {
+        if (controller.signal.aborted) return;
+        const categories = options.taskCategories ?? [];
+        setTaskCategories(categories);
+        setTaskTemplates(options.taskTemplates ?? []);
+        setAllowStudentSelfTasks(options.allowStudentSelfTasks === true);
+        setRequireSelfTaskEvidence(options.requireSelfTaskEvidence === true);
+        setSelfTask((current) => ({ ...current, category: current.category || categories[0] || "" }));
+      })
+      .catch(handleFailure("Task options could not be loaded."));
+
+    if (user.role === "STUDENT") {
+      void fetch("/api/tasks/batchmates", { signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Batchmates could not be loaded.");
+          return response.json() as Promise<{ batchmates: Batchmate[] }>;
+        })
+        .then((body) => { if (!controller.signal.aborted) setBatchmates(body.batchmates ?? []); })
+        .catch(handleFailure("Batchmates could not be loaded."));
+    }
+
+    void fetch("/api/inspections/rooms", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Lab rooms could not be loaded.");
+        return response.json() as Promise<{ rooms: Room[] }>;
+      })
+      .then((body) => { if (!controller.signal.aborted) setRooms(body.rooms ?? []); })
+      .catch(handleFailure("Lab rooms could not be loaded. You can enter a location manually."));
+
+    return () => controller.abort();
+  }, [user]);
 
   React.useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsLoading(true);
       try {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), ...(search && { search }), ...(statusFilter && { status: statusFilter }) });
+        const params = new URLSearchParams({
+          page: String(page),
+          pageSize: String(pageSize),
+          ...(search && { search }),
+          ...(statusFilter && { status: statusFilter }),
+          ...(originFilter !== "ALL" && { origin: originFilter }),
+        });
         const response = await fetch(`/api/tasks?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error("Request failed");
-        const data = await response.json();
-        if (!controller.signal.aborted) { setTasks(data.items); setTotal(data.total ?? data.items.length); }
+        const data = await response.json() as { items: Task[]; total?: number };
+        if (!controller.signal.aborted) {
+          setTasks(data.items ?? []);
+          setTotal(data.total ?? data.items?.length ?? 0);
+        }
       } catch {
         if (!controller.signal.aborted) toast.error("Failed to load tasks");
       } finally {
@@ -65,14 +173,311 @@ export default function TasksPage() {
       }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [page, pageSize, search, statusFilter]);
+  }, [page, pageSize, search, statusFilter, originFilter, refreshKey]);
+
+  const handleSelfTaskSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!taskCategories.includes(selfTask.category)) {
+      toast.error("Choose a task category.");
+      return;
+    }
+    if (requireSelfTaskEvidence && attachments.length === 0) {
+      toast.error("Attach photo or file evidence before submitting.");
+      return;
+    }
+
+    const selectedRoom = rooms.find((room) => room.id === roomSelection);
+    const targetLab = roomSelection === OTHER_ROOM
+      ? otherTargetLab.trim()
+      : selectedRoom?.name ?? (rooms.length === 0 ? otherTargetLab.trim() : "");
+    const body = new FormData();
+    body.set("title", selfTask.title.trim());
+    body.set("category", selfTask.category);
+    body.set("summary", selfTask.summary.trim());
+    if (targetLab) body.set("targetLab", targetLab);
+    if (targetUnits.trim()) body.set("targetUnits", targetUnits.trim());
+    body.set("teammateIds", JSON.stringify(teammateIds));
+    for (const file of attachments) body.append("attachments", file, file.name);
+
+    setIsSelfTaskSubmitting(true);
+    try {
+      const response = await fetch("/api/tasks/self", { method: "POST", body });
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Task could not be logged.");
+      toast.success("Unassigned task logged.");
+      setIsSelfTaskDialogOpen(false);
+      selfTaskFormRef.current?.reset();
+      setSelfTask({ title: "", category: taskCategories[0] ?? "", summary: "" });
+      setRoomSelection("");
+      setOtherTargetLab("");
+      setTargetUnits("");
+      setTeammateIds([]);
+      setAttachments([]);
+      setPage(1);
+      setRefreshKey((current) => current + 1);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Task could not be logged.");
+    } finally {
+      setIsSelfTaskSubmitting(false);
+    }
+  };
+
+  const confirmParticipation = async (task: Task, action: "CONFIRM" | "DECLINE") => {
+    setConfirmingTaskId(task.id);
+    try {
+      const response = await fetch(`/api/tasks/${task.id}/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Participation could not be updated.");
+      toast.success(action === "CONFIRM" ? "Participation confirmed." : "Task declined.");
+      setRefreshKey((current) => current + 1);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Participation could not be updated.");
+    } finally {
+      setConfirmingTaskId(null);
+    }
+  };
+
+  const resetSelfTaskDraft = () => {
+    setSelfTask({ title: "", category: taskCategories[0] ?? "", summary: "" });
+    setRoomSelection("");
+    setOtherTargetLab("");
+    setTargetUnits("");
+    setTeammateIds([]);
+    setAttachments([]);
+    setSelfTaskPreset("");
+  };
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
-
   if (!user) return <main className="p-8">Loading tasks...</main>;
 
   return (
-    <AppShell user={user} title="Technical Tasks" subtitle="Start, document, and resubmit assigned work.">
+    <AppShell
+      user={user}
+      title="Technical Tasks"
+      subtitle="Start, document, and resubmit assigned work."
+      actions={(
+        <>
+          {user.role === "STUDENT" && allowStudentSelfTasks && (
+            <Dialog
+              open={isSelfTaskDialogOpen}
+              onOpenChange={(open) => {
+                setIsSelfTaskDialogOpen(open);
+                if (!open) resetSelfTaskDraft();
+              }}
+            >
+              <DialogTrigger render={<button type="button" className={buttonVariants()} />}>
+                <Plus className="mr-2 size-4" aria-hidden="true" />
+                Log Unassigned Task
+              </DialogTrigger>
+              <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>Log Unassigned Task</DialogTitle>
+                  <DialogDescription>
+                    Record technical work you completed outside a coordinator assignment.
+                  </DialogDescription>
+                </DialogHeader>
+                <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="grid gap-4">
+                  {taskTemplates.length > 0 && (
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="self-task-preset">Start from a preset</Label>
+                      <Select
+                        items={taskTemplates.map((template, index) => ({ value: String(index), label: template.title }))}
+                        value={selfTaskPreset || null}
+                        onValueChange={(value) => {
+                          setSelfTaskPreset(value ?? "");
+                          const preset = value === null ? undefined : taskTemplates[Number(value)];
+                          if (preset) {
+                            setSelfTask({ title: preset.title, category: preset.category, summary: preset.instructions });
+                          }
+                          setSelfTaskPreset("");
+                        }}
+                      >
+                        <SelectTrigger id="self-task-preset" aria-label="Start from a task preset">
+                          <SelectValue placeholder="Choose a preset to fill the form" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {taskTemplates.map((template, index) => (
+                            <SelectItem key={`${template.title}-${index}`} value={String(index)}>
+                              {template.title}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-title">Task title</Label>
+                    <Input
+                      id="self-task-title"
+                      name="title"
+                      required
+                      maxLength={160}
+                      value={selfTask.title}
+                      onChange={(event) => setSelfTask((current) => ({ ...current, title: event.target.value }))}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-category">Category</Label>
+                    <Select
+                      items={taskCategories.map((category) => ({ value: category, label: category }))}
+                      value={selfTask.category || null}
+                      onValueChange={(value) => setSelfTask((current) => ({ ...current, category: value ?? "" }))}
+                      disabled={taskCategories.length === 0}
+                    >
+                      <SelectTrigger id="self-task-category" aria-label="Task category">
+                        <SelectValue placeholder={taskCategories.length ? "Choose a category" : "No categories configured"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {taskCategories.map((category) => (
+                          <SelectItem key={category} value={category}>{category}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-summary">Work summary</Label>
+                    <Textarea
+                      id="self-task-summary"
+                      name="summary"
+                      required
+                      maxLength={4000}
+                      rows={4}
+                      value={selfTask.summary}
+                      onChange={(event) => setSelfTask((current) => ({ ...current, summary: event.target.value }))}
+                      placeholder="Describe the work completed and its outcome."
+                    />
+                  </div>
+
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-room">Lab room or location (optional)</Label>
+                    {rooms.length > 0 ? (
+                      <>
+                        <Select
+                          items={[
+                            ...rooms.map((room) => ({ value: room.id, label: `${room.name} — ${room.building}` })),
+                            { value: OTHER_ROOM, label: "Other location" },
+                          ]}
+                          value={roomSelection || null}
+                          onValueChange={(value) => setRoomSelection(value ?? "")}
+                        >
+                          <SelectTrigger id="self-task-room" aria-label="Lab room or location">
+                            <SelectValue placeholder="Choose a room or enter a location" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {rooms.map((room) => (
+                              <SelectItem key={room.id} value={room.id}>{room.name} — {room.building}</SelectItem>
+                            ))}
+                            <SelectItem value={OTHER_ROOM}>Other location</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {roomSelection === OTHER_ROOM && (
+                          <Input
+                            aria-label="Other lab location"
+                            value={otherTargetLab}
+                            onChange={(event) => setOtherTargetLab(event.target.value)}
+                            maxLength={120}
+                            placeholder="Enter lab or work location"
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <Input
+                        id="self-task-room"
+                        name="targetLab"
+                        value={otherTargetLab}
+                        onChange={(event) => setOtherTargetLab(event.target.value)}
+                        maxLength={120}
+                        placeholder="Enter lab or work location"
+                      />
+                    )}
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-units">Units or area (optional)</Label>
+                    <Input
+                      id="self-task-units"
+                      name="targetUnits"
+                      value={targetUnits}
+                      onChange={(event) => setTargetUnits(event.target.value)}
+                      maxLength={500}
+                      placeholder="For example, PC-12 or networking area"
+                    />
+                  </div>
+
+                  <fieldset className="grid gap-2">
+                    <legend className="text-sm font-medium">Batchmates to tag (optional)</legend>
+                    {batchmates.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No batchmates are available to tag.</p>
+                    ) : (
+                      <div className="grid max-h-44 gap-1 overflow-y-auto rounded-lg border border-border p-2 sm:grid-cols-2">
+                        {batchmates.map((batchmate) => (
+                          <label key={batchmate.id} className="flex min-h-11 items-center gap-2 rounded-md px-2 text-sm">
+                            <input
+                              type="checkbox"
+                              name="teammateIds"
+                              value={batchmate.id}
+                              disabled={!batchmate.onDuty}
+                              checked={teammateIds.includes(batchmate.id)}
+                              onChange={(event) => setTeammateIds((current) => event.target.checked
+                                ? [...current, batchmate.id]
+                                : current.filter((id) => id !== batchmate.id))}
+                              className="size-4 accent-primary"
+                            />
+                            <span className="min-w-0 flex-1 truncate">{batchmate.fullName}</span>
+                            {batchmate.studentIdNo && <span className="text-xs text-muted-foreground">{batchmate.studentIdNo}</span>}
+                            {!batchmate.onDuty && (
+                              <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                                Offline
+                              </span>
+                            )}
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </fieldset>
+
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="self-task-attachments">Photo or file evidence{requireSelfTaskEvidence ? " (required)" : " (optional)"}</Label>
+                    <Input
+                      id="self-task-attachments"
+                      name="attachments"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      multiple
+                      required={requireSelfTaskEvidence}
+                      aria-describedby="self-task-evidence-help"
+                      onChange={(event) => setAttachments(Array.from(event.target.files ?? []))}
+                    />
+                    <p id="self-task-evidence-help" className="text-xs text-muted-foreground">
+                      {requireSelfTaskEvidence
+                        ? "Attach at least one photo or PDF before submitting."
+                        : "You can attach photos or a PDF as supporting evidence."}
+                    </p>
+                  </div>
+                  <DialogFooter>
+                    <Button type="button" variant="outline" onClick={() => setIsSelfTaskDialogOpen(false)}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" disabled={isSelfTaskSubmitting || taskCategories.length === 0}>
+                      {isSelfTaskSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
+                      {isSelfTaskSubmitting ? "Logging…" : "Log task"}
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          )}
+          <Link href="/inspections" className={buttonVariants({ variant: "outline" })}>
+            <ClipboardCheck className="size-4" aria-hidden="true" />
+            Go to Lab Audit
+          </Link>
+        </>
+      )}
+    >
       <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
         <CardHeader className="pb-4">
           <CardTitle>My Tasks</CardTitle>
@@ -82,37 +487,58 @@ export default function TasksPage() {
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
             searchPlaceholder="Search tasks..."
-            filters={
-              <Select
-                items={statusOptions.map((status) => ({
-                  value: status,
-                  label: status === "ALL" ? "All Statuses" : status.replace("_", " "),
-                }))}
-                value={statusFilter || "ALL"}
-                onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
-              >
-                <SelectTrigger size="sm" className="w-40" aria-label="Filter by status">
-                  <SelectValue placeholder="All statuses" />
-                </SelectTrigger>
-                <SelectContent>
-                  {statusOptions.map((status) => (
-                    <SelectItem key={status} value={status}>
-                      {status === "ALL" ? "All Statuses" : status.replace("_", " ")}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
+            filters={(
+              <>
+                <Select
+                  items={statusOptions.map((status) => ({
+                    value: status,
+                    label: status === "ALL" ? "All Statuses" : status.replaceAll("_", " "),
+                  }))}
+                  value={statusFilter || "ALL"}
+                  onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+                >
+                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by status">
+                    <SelectValue placeholder="All statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {statusOptions.map((status) => (
+                      <SelectItem key={status} value={status}>
+                        {status === "ALL" ? "All Statuses" : status.replaceAll("_", " ")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select
+                  items={[
+                    { value: "ALL", label: "All origins" },
+                    { value: "ASSIGNED", label: "Assigned" },
+                    { value: "UNASSIGNED", label: "Unassigned" },
+                  ]}
+                  value={originFilter}
+                  onValueChange={(value) => {
+                    setPage(1);
+                    setOriginFilter((value as TaskOriginFilter | null) ?? "ALL");
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by task origin">
+                    <SelectValue placeholder="All origins" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All origins</SelectItem>
+                    <SelectItem value="ASSIGNED">Assigned</SelectItem>
+                    <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
+                  </SelectContent>
+                </Select>
+              </>
+            )}
           />
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="size-8 animate-spin text-muted-foreground" />
+            <div className="flex items-center justify-center py-8" role="status" aria-label="Loading tasks">
+              <Loader2 className="size-8 animate-spin text-muted-foreground" aria-hidden="true" />
             </div>
           ) : tasks.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              No tasks found.
-            </div>
+            <div className="py-8 text-center text-muted-foreground">No tasks found.</div>
           ) : (
             <>
               <div className="min-w-0 overflow-x-auto">
@@ -128,24 +554,48 @@ export default function TasksPage() {
                         </span>
                       </TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead>Origin</TableHead>
+                      <TableHead>Participation</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {tasks.map((task) => {
-                      const status = task.assignments[0]?.status ?? "ASSIGNED";
+                      const assignment = task.assignments.find((item) => item.studentId === user.id) ?? task.assignments[0];
+                      const status = assignment?.status ?? "ASSIGNED";
+                      const canConfirm = task.origin === "UNASSIGNED" && assignment?.status === "ASSIGNED";
                       return (
                         <TableRow key={task.id}>
                           <TableCell className="font-medium">
-                            <Link href={`/tasks/${task.id}`} className="hover:underline">
-                              {task.title}
-                            </Link>
+                            <Link href={`/tasks/${task.id}`} className="hover:underline">{task.title}</Link>
                           </TableCell>
                           <TableCell className="text-muted-foreground">{task.category}</TableCell>
-                          <TableCell className="tabular-ledger">
-                            {formatSafeDate(task.deadline)}
-                          </TableCell>
+                          <TableCell className="tabular-ledger">{formatSafeDate(task.deadline)}</TableCell>
+                          <TableCell><StatusBadge status={status} /></TableCell>
+                          <TableCell><OriginBadge origin={task.origin} /></TableCell>
                           <TableCell>
-                            <StatusBadge status={status} />
+                            {canConfirm ? (
+                              <div className="flex min-w-52 flex-wrap gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={confirmingTaskId === task.id}
+                                  onClick={() => void confirmParticipation(task, "CONFIRM")}
+                                >
+                                  {confirmingTaskId === task.id ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
+                                  Confirm Participation
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={confirmingTaskId === task.id}
+                                  onClick={() => void confirmParticipation(task, "DECLINE")}
+                                >
+                                  <X className="size-4" aria-hidden="true" />
+                                  Not Me
+                                </Button>
+                              </div>
+                            ) : <span className="text-xs text-muted-foreground">—</span>}
                           </TableCell>
                         </TableRow>
                       );

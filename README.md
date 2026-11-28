@@ -32,11 +32,13 @@ TechTracker is a web application that monitors and documents a student's **100 h
 
 ## Roles
 
+TechTracker has **3 account roles** (`SUPERADMIN`, `ADMIN`, `STUDENT`):
+
 | Role | Capabilities |
 |---|---|
-| **STUDENT** | Punch duty time-in/time-out with evidence photos; view & submit assigned technical tasks; inspect lab units; read/write messages and notifications; view attendance history; download accreditation PDF once Pre-OJT is complete |
-| **ADMIN** (coordinator) | All student capabilities + assign/review tasks; review & correct attendance; manage batches/students; run reports; escalate records |
-| **SUPERADMIN** | All admin capabilities + system config, admin management, audit log, escalations oversight. **No chat access** (charter rule) |
+| **STUDENT** | Punch duty time-in/time-out with evidence photos; view & submit assigned tasks or log unassigned solo/group tasks (with 1-tap teammate confirmation and on-duty check); run open or assigned lab unit inspections; read/write messages and notifications; view attendance history; download accreditation PDF once Pre-OJT is complete |
+| **ADMIN** (Pre-OJT Coordinator / Tech Staff) | Assign & review tasks (including unassigned student tasks); manage task categories & presets; review & correct attendance; inspect & review lab rooms; manage batches & students; run reports; view scoped activity logs; message students; escalate records |
+| **SUPERADMIN** | System config & policy toggles, admin management, full audit log, rooms/units master configuration, escalations oversight, and system alerts (**no chat access** per charter rule) |
 
 ---
 
@@ -122,12 +124,12 @@ Open `http://127.0.0.1:3219` and sign in with a demo account (password `TechTrac
 
 | Role | Email |
 |---|---|
-| SuperAdmin | `superadmin@aclc-mandaue.edu.ph` |
-| Coordinator | `coordinator@aclc-mandaue.edu.ph` |
-| Tech staff | `techstaff@aclc-mandaue.edu.ph` |
-| Student (active) | `edrich.bardilas@student.aclc.edu.ph` |
-| Student (completed, PDF unlocked) | `joan.inting@student.aclc.edu.ph` |
-| Student (pending verification) | `pending.applicant@student.aclc.edu.ph` |
+| `SUPERADMIN` | `superadmin@aclc-mandaue.edu.ph` |
+| `ADMIN` (Coordinator) | `coordinator@aclc-mandaue.edu.ph` |
+| `ADMIN` (Tech staff) | `techstaff@aclc-mandaue.edu.ph` |
+| `STUDENT` (active) | `edrich.bardilas@student.aclc.edu.ph` |
+| `STUDENT` (completed, PDF unlocked) | `joan.inting@student.aclc.edu.ph` |
+| `STUDENT` (pending verification) | `pending.applicant@student.aclc.edu.ph` |
 
 ---
 

@@ -5,6 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   Bell,
   CalendarClock,
   ClipboardCheck,
@@ -55,6 +56,7 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
       { href: "/admin/students", label: "Directory", group: "Management", icon: Users },
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
+      { href: "/admin/logs", label: "Activity Logs", group: "Management", icon: Activity },
       { href: "/notifications", label: "Alerts", group: "Governance", icon: Bell },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
@@ -68,6 +70,7 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
       { href: "/admin/students", label: "Directory", group: "Management", icon: Users },
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
+      { href: "/admin/logs", label: "Activity Logs", group: "Management", icon: Activity },
       { href: "/messages", label: "Messages", group: "Communication", icon: MessageSquare },
       { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },

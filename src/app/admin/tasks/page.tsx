@@ -8,8 +8,9 @@ import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { formatSafeDate } from "@/lib/task-format";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { toast } from "sonner";
-import { Loader2, Plus, Users, Calendar } from "lucide-react";
+import { Calendar, Loader2, Plus, Users, X } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -34,11 +35,14 @@ type Task = {
   title: string; 
   deadline: string; 
   category: string;
+  origin: "ASSIGNED" | "UNASSIGNED";
   batchId?: string | null;
   assignments: Array<{ id: string; status: string; student: { fullName: string } }> 
 };
+type TaskTemplate = { title: string; category: string; instructions: string };
 type Student = { id: string; fullName: string; studentIdNo: string | null };
 type Batch = { id: string; name: string; section: string };
+type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
 
 export default function AdminTasksPage() {
   const [user, setUser] = React.useState<User | null>(null);
@@ -47,14 +51,24 @@ export default function AdminTasksPage() {
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("");
+  const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
   const [isDialogOpen, setIsDialogOpen] = React.useState(false);
+  const [isOptionsDialogOpen, setIsOptionsDialogOpen] = React.useState(false);
+  const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
+  const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
+  const [presetSelection, setPresetSelection] = React.useState("");
+  const [categoriesDraft, setCategoriesDraft] = React.useState<string[]>([]);
+  const [newCategory, setNewCategory] = React.useState("");
+  const [templatesDraft, setTemplatesDraft] = React.useState<TaskTemplate[]>([]);
+  const [optionsError, setOptionsError] = React.useState("");
+  const [isSavingOptions, setIsSavingOptions] = React.useState(false);
   const [students, setStudents] = React.useState<Student[]>([]);
   const [batches, setBatches] = React.useState<Batch[]>([]);
   const taskDraft = useDraftForm("techtracker-admin-task-draft", {
     title: "",
-    category: "General Technical",
+    category: "",
     instructions: "",
     deadline: "",
     batchId: "",
@@ -88,10 +102,41 @@ export default function AdminTasksPage() {
 
   React.useEffect(() => {
     const controller = new AbortController();
+    void fetch("/api/config/options", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Task categories and presets could not be loaded.");
+        return response.json() as Promise<{ taskCategories: string[]; taskTemplates: TaskTemplate[] }>;
+      })
+      .then((options) => {
+        if (controller.signal.aborted) return;
+        const categories = options.taskCategories ?? [];
+        setTaskCategories(categories);
+        setTaskTemplates(options.taskTemplates ?? []);
+        setFormData((current) => ({
+          ...current,
+          category: categories.includes(current.category) ? current.category : categories[0] ?? "",
+        }));
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof Error && error.name === "AbortError")) {
+          toast.error(error instanceof Error ? error.message : "Task options could not be loaded.");
+        }
+      });
+    return () => controller.abort();
+  }, [setFormData]);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsLoading(true);
       try {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), ...(search && { search }), ...(statusFilter && { status: statusFilter }) });
+        const params = new URLSearchParams({
+          page: String(page),
+          pageSize: String(pageSize),
+          ...(search && { search }),
+          ...(statusFilter && { status: statusFilter }),
+          ...(originFilter !== "ALL" && { origin: originFilter }),
+        });
         const response = await fetch(`/api/tasks?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error("Request failed");
         const data = await response.json();
@@ -103,7 +148,7 @@ export default function AdminTasksPage() {
       }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [page, pageSize, search, statusFilter]);
+  }, [page, pageSize, search, statusFilter, originFilter]);
 
   React.useEffect(() => {
     let mounted = true;
@@ -190,6 +235,82 @@ export default function AdminTasksPage() {
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
 
+  const openOptionsDialog = () => {
+    setCategoriesDraft(taskCategories);
+    setTemplatesDraft(taskTemplates);
+    setNewCategory("");
+    setOptionsError("");
+    setIsOptionsDialogOpen(true);
+  };
+
+  const addCategory = () => {
+    const category = newCategory.trim();
+    if (!category || categoriesDraft.some((item) => item.toLocaleLowerCase() === category.toLocaleLowerCase())) return;
+    if (categoriesDraft.length >= 50) {
+      setOptionsError("A maximum of 50 categories is allowed.");
+      return;
+    }
+    setCategoriesDraft((current) => [...current, category]);
+    setNewCategory("");
+    setOptionsError("");
+  };
+
+  const removeCategory = (category: string) => {
+    const remaining = categoriesDraft.filter((item) => item !== category);
+    setCategoriesDraft(remaining);
+    setTemplatesDraft((current) => current.map((template) => template.category === category
+      ? { ...template, category: remaining[0] ?? "" }
+      : template));
+  };
+
+  const saveTaskOptions = async () => {
+    const categories = [...new Set(categoriesDraft.map((category) => category.trim()).filter(Boolean))];
+    if (categories.length === 0) {
+      setOptionsError("Keep at least one task category.");
+      return;
+    }
+    if (templatesDraft.length > 50 || templatesDraft.some((template) =>
+      !template.title.trim() || !template.category.trim() || !template.instructions.trim())) {
+      setOptionsError("Complete every preset title, category, and instruction before saving. Up to 50 presets are allowed.");
+      return;
+    }
+    setIsSavingOptions(true);
+    setOptionsError("");
+    try {
+      const response = await fetch("/api/config/task-options", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskCategories: categories,
+          taskTemplates: templatesDraft.map((template) => ({
+            title: template.title.trim(),
+            category: template.category.trim(),
+            instructions: template.instructions.trim(),
+          })),
+        }),
+      });
+      const body = await response.json().catch(() => ({})) as {
+        taskCategories?: string[];
+        taskTemplates?: TaskTemplate[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(body.error ?? "Task options could not be saved.");
+      const savedCategories = body.taskCategories ?? categories;
+      setTaskCategories(savedCategories);
+      setTaskTemplates(body.taskTemplates ?? templatesDraft);
+      setFormData((current) => ({
+        ...current,
+        category: savedCategories.includes(current.category) ? current.category : savedCategories[0] ?? "",
+      }));
+      setIsOptionsDialogOpen(false);
+      toast.success("Task categories and presets saved.");
+    } catch (error) {
+      setOptionsError(error instanceof Error ? error.message : "Task options could not be saved.");
+    } finally {
+      setIsSavingOptions(false);
+    }
+  };
+
   if (!user) {
     if (authError) {
       return (
@@ -212,6 +333,9 @@ export default function AdminTasksPage() {
     <AppShell user={user} title="Task Assignment & Review" subtitle="Assign technical work and review completion reports.">
       <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
         <div className="flex flex-wrap items-center justify-end gap-2 pb-4 [&_button]:max-w-full [&_button]:whitespace-normal">
+          <Button type="button" variant="outline" onClick={openOptionsDialog}>
+            Manage Categories &amp; Presets
+          </Button>
           <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
             <DialogTrigger render={<button type="button" className={buttonVariants()} />}>
               <Plus className="size-4 mr-2" />
@@ -223,6 +347,35 @@ export default function AdminTasksPage() {
                 <DialogDescription>Create a new task and assign it to students</DialogDescription>
               </DialogHeader>
               <form onSubmit={handleSubmit} className="space-y-4">
+                {taskTemplates.length > 0 && (
+                  <div className="space-y-2">
+                    <Label htmlFor="task-preset">Apply Preset</Label>
+                    <Select
+                      items={taskTemplates.map((template, index) => ({ value: String(index), label: template.title }))}
+                      value={presetSelection || null}
+                      onValueChange={(value) => {
+                        const preset = value === null ? undefined : taskTemplates[Number(value)];
+                        if (preset) {
+                          setFormData({
+                            title: preset.title,
+                            category: taskCategories.includes(preset.category) ? preset.category : taskCategories[0] ?? "",
+                            instructions: preset.instructions,
+                          });
+                        }
+                        setPresetSelection("");
+                      }}
+                    >
+                      <SelectTrigger id="task-preset" aria-label="Apply task preset">
+                        <SelectValue placeholder="Choose a preset to fill the form" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {taskTemplates.map((template, index) => (
+                          <SelectItem key={`${template.title}-${index}`} value={String(index)}>{template.title}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="space-y-2">
                   <FloatingInput
                     id="title"
@@ -235,27 +388,16 @@ export default function AdminTasksPage() {
                 <div className="space-y-2">
                   <Label htmlFor="category">Category</Label>
                   <Select
-                    items={[
-                      { value: "PC Assembly", label: "PC Assembly" },
-                      { value: "OS Configuration", label: "OS Configuration" },
-                      { value: "Network Cabling", label: "Network Cabling" },
-                      { value: "Hardware Diagnostics", label: "Hardware Diagnostics" },
-                      { value: "Lab Maintenance", label: "Lab Maintenance" },
-                      { value: "General Technical", label: "General Technical" },
-                    ]}
-                    value={formData.category || ""}
+                    items={taskCategories.map((category) => ({ value: category, label: category }))}
+                    value={formData.category || null}
                     onValueChange={(value) => setFormData({ ...formData, category: value || "" })}
+                    disabled={taskCategories.length === 0}
                   >
                     <SelectTrigger id="category" className="h-11">
-                      <SelectValue placeholder="Select category" />
+                      <SelectValue placeholder={taskCategories.length ? "Select category" : "No categories configured"} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="PC Assembly">PC Assembly</SelectItem>
-                      <SelectItem value="OS Configuration">OS Configuration</SelectItem>
-                      <SelectItem value="Network Cabling">Network Cabling</SelectItem>
-                      <SelectItem value="Hardware Diagnostics">Hardware Diagnostics</SelectItem>
-                      <SelectItem value="Lab Maintenance">Lab Maintenance</SelectItem>
-                      <SelectItem value="General Technical">General Technical</SelectItem>
+                      {taskCategories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -339,12 +481,127 @@ export default function AdminTasksPage() {
                 </div>
                 <DialogFooter>
                   <Button variant="outline" type="button" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
-                  <Button type="submit" disabled={isSubmitting}>
+                  <Button type="submit" disabled={isSubmitting || taskCategories.length === 0}>
                     {isSubmitting && <Loader2 className="size-4 mr-2 animate-spin" />}
                     Assign Task
                   </Button>
                 </DialogFooter>
               </form>
+            </DialogContent>
+          </Dialog>
+
+          <Dialog open={isOptionsDialogOpen} onOpenChange={setIsOptionsDialogOpen}>
+            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>Manage Categories &amp; Presets</DialogTitle>
+                <DialogDescription>These options are shared by task assignment and student task logging.</DialogDescription>
+              </DialogHeader>
+              {optionsError && <p className="text-sm text-destructive" role="alert">{optionsError}</p>}
+              <section aria-labelledby="task-categories-heading" className="grid gap-3">
+                <h3 id="task-categories-heading" className="text-sm font-semibold">Task categories</h3>
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    value={newCategory}
+                    onChange={(event) => setNewCategory(event.target.value)}
+                    maxLength={80}
+                    aria-label="New task category"
+                    placeholder="Add a category"
+                    className="min-w-48 flex-1"
+                  />
+                  <Button type="button" variant="outline" onClick={addCategory}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    Add category
+                  </Button>
+                </div>
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {categoriesDraft.map((category) => (
+                    <li key={category} className="flex min-h-10 items-center justify-between gap-2 rounded-lg border border-border px-3 text-sm">
+                      <span className="truncate">{category}</span>
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${category}`} onClick={() => removeCategory(category)}>
+                        <X className="size-4" aria-hidden="true" />
+                      </Button>
+                    </li>
+                  ))}
+                  {categoriesDraft.length === 0 && <li className="text-sm text-muted-foreground">Add at least one category.</li>}
+                </ul>
+              </section>
+              <section aria-labelledby="task-presets-heading" className="grid gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 id="task-presets-heading" className="text-sm font-semibold">Task presets</h3>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      if (templatesDraft.length >= 50) {
+                        setOptionsError("A maximum of 50 presets is allowed.");
+                        return;
+                      }
+                      setTemplatesDraft((current) => [...current, { title: "", category: categoriesDraft[0] ?? "", instructions: "" }]);
+                    }}
+                  >
+                    <Plus className="size-4" aria-hidden="true" />
+                    Add preset
+                  </Button>
+                </div>
+                {templatesDraft.map((template, index) => (
+                  <fieldset key={index} className="grid gap-3 rounded-xl border border-border p-4">
+                    <legend className="px-1 text-xs font-medium text-muted-foreground">Preset {index + 1}</legend>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor={`preset-title-${index}`}>Title</Label>
+                        <Input
+                          id={`preset-title-${index}`}
+                          value={template.title}
+                          onChange={(event) => setTemplatesDraft((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item))}
+                          maxLength={160}
+                          required
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor={`preset-category-${index}`}>Category</Label>
+                        <Select
+                          items={categoriesDraft.map((category) => ({ value: category, label: category }))}
+                          value={template.category || null}
+                          onValueChange={(value) => setTemplatesDraft((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, category: value ?? "" } : item))}
+                          disabled={categoriesDraft.length === 0}
+                        >
+                          <SelectTrigger id={`preset-category-${index}`} aria-label={`Preset ${index + 1} category`}>
+                            <SelectValue placeholder="Choose a category" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {categoriesDraft.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor={`preset-instructions-${index}`}>Instructions</Label>
+                      <Textarea
+                        id={`preset-instructions-${index}`}
+                        value={template.instructions}
+                        onChange={(event) => setTemplatesDraft((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, instructions: event.target.value } : item))}
+                        maxLength={2000}
+                        rows={3}
+                        required
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <Button type="button" variant="outline" size="sm" onClick={() => setTemplatesDraft((current) => current.filter((_, itemIndex) => itemIndex !== index))}>
+                        <X className="size-4" aria-hidden="true" />
+                        Remove preset
+                      </Button>
+                    </div>
+                  </fieldset>
+                ))}
+                {templatesDraft.length === 0 && <p className="text-sm text-muted-foreground">No presets configured.</p>}
+              </section>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setIsOptionsDialogOpen(false)} disabled={isSavingOptions}>Cancel</Button>
+                <Button type="button" onClick={() => void saveTaskOptions()} disabled={isSavingOptions}>
+                  {isSavingOptions && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                  {isSavingOptions ? "Saving…" : "Save categories & presets"}
+                </Button>
+              </DialogFooter>
             </DialogContent>
           </Dialog>
         </div>
@@ -353,7 +610,8 @@ export default function AdminTasksPage() {
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
             searchPlaceholder="Search tasks..."
-            filters={
+            filters={(
+              <>
               <Select
                 items={statusOptions.map((status) => ({
                   value: status,
@@ -373,7 +631,26 @@ export default function AdminTasksPage() {
                   ))}
                 </SelectContent>
               </Select>
-            }
+                <Select
+                  items={[
+                    { value: "ALL", label: "All origins" },
+                    { value: "ASSIGNED", label: "Assigned" },
+                    { value: "UNASSIGNED", label: "Unassigned" },
+                  ]}
+                  value={originFilter}
+                  onValueChange={(value) => { setPage(1); setOriginFilter((value as TaskOriginFilter | null) ?? "ALL"); }}
+                >
+                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by task origin">
+                    <SelectValue placeholder="All origins" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All origins</SelectItem>
+                    <SelectItem value="ASSIGNED">Assigned</SelectItem>
+                    <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
+                  </SelectContent>
+                </Select>
+              </>
+            )}
           />
 
           {isLoading ? (
@@ -412,10 +689,16 @@ export default function AdminTasksPage() {
                       const status = task.assignments[0]?.status ?? "ASSIGNED";
                       return (
                         <TableRow key={task.id}>
-                          <TableCell className="font-medium">
-                            <Link href={`/admin/tasks/${task.id}`} className="hover:underline">
-                              {task.title}
-                            </Link>
+                          <TableCell>
+                            <div className="grid justify-items-start gap-1.5">
+                              <Link href={`/admin/tasks/${task.id}`} className="font-medium hover:underline">
+                                {task.title}
+                              </Link>
+                              <div className="flex flex-wrap gap-1.5">
+                                {task.origin === "UNASSIGNED" && <Badge variant="secondary">Unassigned</Badge>}
+                                {task.assignments.length > 1 && <Badge variant="outline">Group</Badge>}
+                              </div>
+                            </div>
                           </TableCell>
                           <TableCell className="text-muted-foreground">{task.category}</TableCell>
                           <TableCell className="tabular-ledger">{task.assignments.length}</TableCell>

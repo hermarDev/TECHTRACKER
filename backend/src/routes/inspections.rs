@@ -56,6 +56,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/inspections/:id/review", post(review))
 }
 
+async fn allow_open_lab_inspections(state: &AppState) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT \"allowOpenLabInspections\" FROM \"SystemConfig\" WHERE id='singleton'),TRUE)")
+        .fetch_one(&state.db)
+        .await?)
+}
+
 async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -70,6 +76,11 @@ async fn list(
         ps = 15;
     }
     let skip = (page - 1) * ps;
+    let allow_open = if auth.0.role == "STUDENT" {
+        allow_open_lab_inspections(&state).await?
+    } else {
+        true
+    };
     let mut count_query = QueryBuilder::new(
         "SELECT COUNT(*) as c FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" WHERE TRUE",
     );
@@ -78,12 +89,23 @@ async fn list(
     );
     match auth.0.role.as_str() {
         "STUDENT" => {
-            count_query
-                .push(" AND r.\"assignedStudentId\"=")
-                .push_bind(&auth.0.sub);
-            data_query
-                .push(" AND r.\"assignedStudentId\"=")
-                .push_bind(&auth.0.sub);
+            if allow_open {
+                for query in [&mut count_query, &mut data_query] {
+                    query
+                        .push(" AND (i.\"inspectorId\"=")
+                        .push_bind(&auth.0.sub)
+                        .push(" OR r.\"assignedStudentId\"=")
+                        .push_bind(&auth.0.sub)
+                        .push(")");
+                }
+            } else {
+                count_query
+                    .push(" AND r.\"assignedStudentId\"=")
+                    .push_bind(&auth.0.sub);
+                data_query
+                    .push(" AND r.\"assignedStudentId\"=")
+                    .push_bind(&auth.0.sub);
+            }
         }
         "ADMIN" => {
             count_query
@@ -232,7 +254,7 @@ async fn create(
     }
     // room
     let room = sqlx::query(
-        "SELECT id,\"assignedAdminId\",\"assignedStudentId\" FROM \"LabRoom\" WHERE id=$1",
+        "SELECT id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE id=$1",
     )
     .bind(&input.room_id)
     .fetch_optional(&state.db)
@@ -240,11 +262,17 @@ async fn create(
     .ok_or_else(|| AppError::NotFound)?;
     let assigned_admin: Option<String> = room.try_get("assignedAdminId").ok();
     let assigned_student: Option<String> = room.try_get("assignedStudentId").ok();
+    let is_active: bool = room.try_get("isActive").unwrap_or(false);
+    let allow_open = if auth.0.role == "STUDENT" {
+        allow_open_lab_inspections(&state).await?
+    } else {
+        true
+    };
     // canInspectRoom logic
     let can = match auth.0.role.as_str() {
         "SUPERADMIN" => true,
         "ADMIN" => assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub),
-        "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
+        "STUDENT" => (allow_open && is_active) || assigned_student.as_deref() == Some(&auth.0.sub),
         _ => false,
     };
     if !can {
@@ -339,6 +367,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
     if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
     }
+    let allow_open = allow_open_lab_inspections(&state).await?;
     let rooms = sqlx::query(
         "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" FROM \"LabRoom\" WHERE \"isActive\"=true ORDER BY name ASC",
     )
@@ -354,7 +383,8 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
                 "ADMIN" => {
                     assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub)
                 }
-                _ => assigned_student.as_deref() == Some(&auth.0.sub),
+                "STUDENT" => allow_open || assigned_student.as_deref() == Some(&auth.0.sub),
+                _ => false,
             }
         })
         .collect();
@@ -383,16 +413,29 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
         .into_iter()
         .map(|r| {
             let rid: String = r.try_get("id").unwrap_or_default();
+            let assigned_admin: Option<String> = r.try_get("assignedAdminId").ok().flatten();
+            let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
+            let is_assigned = match auth.0.role.as_str() {
+                "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
+                "ADMIN" => {
+                    assigned_admin.is_none() || assigned_admin.as_deref() == Some(&auth.0.sub)
+                }
+                "SUPERADMIN" => true,
+                _ => false,
+            };
             let units_json = units_by_room.remove(&rid).unwrap_or_default();
             json!({
                 "id": rid,
                 "name": r.try_get::<String,_>("name").unwrap_or_default(),
                 "building": r.try_get::<String,_>("building").unwrap_or_default(),
+                "isAssigned": is_assigned,
                 "units": units_json,
             })
         })
         .collect();
-    Ok(Json(json!({"rooms": out})))
+    Ok(Json(
+        json!({"rooms": out, "allowOpenLabInspections": allow_open}),
+    ))
 }
 
 async fn export(

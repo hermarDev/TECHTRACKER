@@ -253,15 +253,27 @@ describe("Domain C — POST /api/inspections (defect remarks required)", () => {
     expect(payload).not.toMatch(/urgent|alert|ticket|dispatch|work.?order/i);
   });
   it("returns 403 for a student inspecting a room not assigned to them", async () => {
-    await authAs("STUDENT", studentId);
-    const POST = httpHandler("POST", "/api/inspections");
-    const req = new Request("http://localhost/api/inspections", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(baseItems(roomLab2Id, roomLab2UnitIds, "FUNCTIONING")),
+    await authAs("SUPERADMIN", superadminId);
+    const disableRes = await requestRust("/api/superadmin/config", "PATCH", {
+      allowOpenLabInspections: false,
     });
-    await POST(req as any);
-    expect(lastStatus(mockJson.mock.lastCall)).toBe(403);
+    expect(disableRes.status).toBe(200);
+    try {
+      await authAs("STUDENT", studentId);
+      const POST = httpHandler("POST", "/api/inspections");
+      const req = new Request("http://localhost/api/inspections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(baseItems(roomLab2Id, roomLab2UnitIds, "FUNCTIONING")),
+      });
+      await POST(req as any);
+      expect(lastStatus(mockJson.mock.lastCall)).toBe(403);
+    } finally {
+      await authAs("SUPERADMIN", superadminId);
+      await requestRust("/api/superadmin/config", "PATCH", {
+        allowOpenLabInspections: true,
+      });
+    }
   });
 });
 

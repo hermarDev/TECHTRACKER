@@ -200,6 +200,7 @@ model Task {
   title        String
   instructions String
   category     String           @default("General Technical")
+  origin       String           @default("ASSIGNED")
   targetLab    String?
   targetUnits  String?
   deadline     DateTime
@@ -397,12 +398,18 @@ model AuditLog {
 }
 
 model SystemConfig {
-  id                    String   @id @default("singleton")
-  requiredPreOjtHours   Float    @default(100)
-  taskCategories        Json     @default("[\"PC Assembly\",\"OS Configuration\",\"Network Cabling\",\"Hardware Diagnostics\",\"Lab Maintenance\"]")
-  creditRoundingRule    String   @default("EXACT_MINUTES")
-  allowSelfRegistration Boolean  @default(true)
-  updatedAt             DateTime @updatedAt
+  id                              String   @id @default("singleton")
+  requiredPreOjtHours             Float    @default(100)
+  taskCategories                  Json     @default("[\"PC Assembly\",\"OS Configuration\",\"Network Cabling\",\"Hardware Diagnostics\",\"Lab Maintenance\"]")
+  creditRoundingRule              String   @default("EXACT_MINUTES")
+  allowSelfRegistration           Boolean  @default(true)
+  allowStudentSelfTasks           Boolean  @default(true)
+  autoAcceptSelfTasks             Boolean  @default(true)
+  requireSelfTaskEvidence         Boolean  @default(false)
+  requireActiveShiftForUnassigned Boolean  @default(true)
+  allowOpenLabInspections         Boolean  @default(true)
+  taskTemplates                   Json     @default("[{\"title\":\"Post-Class Lab Reset\",\"category\":\"Lab Maintenance\",\"instructions\":\"Arrange chairs, organize power and network cables, and verify all workstations are powered off cleanly.\"},{\"title\":\"Workstation & Peripheral Check\",\"category\":\"Hardware Diagnostics\",\"instructions\":\"Inspect monitors, keyboards, mice, and network connections across the lab and note any defective units.\"}]")
+  updatedAt                       DateTime @updatedAt
 }
 
 model EmailOutbox {

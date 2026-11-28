@@ -10,6 +10,7 @@ import { AppShell } from "@/components/shell/AppShell";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -28,7 +29,7 @@ import {
 } from "@/components/ui/table";
 
 type RoomUnit = { id: string; unitCode: string; condition: string };
-type Room = { id: string; name: string; building: string; units: RoomUnit[] };
+type Room = { id: string; name: string; building: string; isAssigned?: boolean; units: RoomUnit[] };
 type InspectionRow = {
   id: string;
   roomId: string;
@@ -55,6 +56,7 @@ export default function InspectionsPage() {
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [rooms, setRooms] = React.useState<Room[]>([]);
+  const [allowOpenLabInspections, setAllowOpenLabInspections] = React.useState(false);
   const [rows, setRows] = React.useState<InspectionRow[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -78,8 +80,9 @@ export default function InspectionsPage() {
       }
       const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
       if (roomsRes.ok) {
-        const body = (await roomsRes.json()) as { rooms: Room[] };
-        setRooms(body.rooms);
+        const body = (await roomsRes.json()) as { rooms: Room[]; allowOpenLabInspections?: boolean };
+        setRooms(body.rooms ?? []);
+        setAllowOpenLabInspections(body.allowOpenLabInspections === true);
       } else {
         setError("Laboratory rooms could not be loaded. Please retry.");
       }
@@ -182,17 +185,23 @@ export default function InspectionsPage() {
               Laboratory rooms <span className="text-muted-foreground">(A–Z)</span>
             </h2>
             <p className="text-xs text-muted-foreground">
-              {rooms.length} room{rooms.length === 1 ? "" : "s"} available to your account
+              {rooms.length} active room{rooms.length === 1 ? "" : "s"} available
             </p>
           </div>
+          <p className="text-xs text-muted-foreground" role="status">
+            {allowOpenLabInspections
+              ? "Open lab inspections are enabled for all active rooms."
+              : "Only rooms assigned to your account are available."}
+          </p>
           {rooms.length === 0 ? (
             <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              No laboratory rooms are assigned yet. Coordinate with the Pre-OJT office to get a room
-              assignment.
+              No active laboratory rooms are available.
             </p>
           ) : (
             <ul className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {rooms.map((room) => {
+              {[...rooms]
+                .sort((a, b) => Number(b.isAssigned !== false) - Number(a.isAssigned !== false))
+                .map((room) => {
                 const functioning = room.units.filter((u) => u.condition === "FUNCTIONING").length;
                 const maintenance = room.units.filter((u) => u.condition === "NEEDS_MAINTENANCE").length;
                 const repair = room.units.filter((u) => u.condition === "NEEDS_REPAIR").length;
@@ -201,9 +210,14 @@ export default function InspectionsPage() {
                     key={room.id}
                     className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 shadow-xs [&_a]:max-w-full [&_a]:whitespace-normal"
                   >
-                    <div>
-                      <p className="font-semibold">{room.name}</p>
-                      <p className="text-xs text-muted-foreground">{room.building}</p>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold">{room.name}</p>
+                        <p className="text-xs text-muted-foreground">{room.building}</p>
+                      </div>
+                      <Badge variant={room.isAssigned === false ? "secondary" : "outline"}>
+                        {room.isAssigned === false ? "Open Lab" : "Assigned"}
+                      </Badge>
                     </div>
                     <p className="text-xs tabular-ledger text-muted-foreground">
                       {room.units.length} workstation unit{room.units.length === 1 ? "" : "s"}

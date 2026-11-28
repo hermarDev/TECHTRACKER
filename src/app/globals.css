@@ -216,9 +216,13 @@ input:-webkit-autofill:focus-visible {
   box-shadow: 0 0 0 1000px var(--field-surface, var(--card)) inset, 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
 }
 
-/* Toasts must stay inside narrow phone viewports. */
+/* Toasts must stay inside narrow phone viewports without stretching on desktop. */
 [data-sonner-toaster] {
-  width: calc(100vw - 2rem) !important;
   max-width: calc(100vw - 2rem) !important;
   --mobile-offset-top: 4.5rem !important;
+}
+@media (max-width: 600px) {
+  [data-sonner-toaster] {
+    width: calc(100vw - 2rem) !important;
+  }
 }

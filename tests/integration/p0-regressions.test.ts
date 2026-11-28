@@ -171,6 +171,12 @@ describe("P0 F3 file authorization", () => {
 
 describe("P0 F4 inspection scoping and review guard", () => {
   it("lists only assigned rooms and blocks another coordinator's review", async () => {
+    await prisma.systemConfig.upsert({
+      where: { id: "singleton" },
+      update: { allowOpenLabInspections: false },
+      create: { id: "singleton", allowOpenLabInspections: false },
+    });
+    try {
     const student = await createVerifiedStudent("insp");
     const other = await createVerifiedStudent("insp-other");
     const adminA = await prisma.user.findUniqueOrThrow({
@@ -216,6 +222,12 @@ describe("P0 F4 inspection scoping and review guard", () => {
     const adminACookie = await login("coordinator@aclc-mandaue.edu.ph", "TechTrack@2026");
     expect((await api(`/api/inspections/${inspA.id}/review`, { method: "POST" }, adminACookie)).status).toBe(200);
     expect((await api(`/api/inspections/${inspA.id}/review`, { method: "POST" }, adminACookie)).status).toBe(409);
+    } finally {
+      await prisma.systemConfig.update({
+        where: { id: "singleton" },
+        data: { allowOpenLabInspections: true },
+      });
+    }
   });
 });
 

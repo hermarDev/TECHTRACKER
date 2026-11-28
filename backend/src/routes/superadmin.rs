@@ -771,12 +771,18 @@ async fn config_get(
     )
     .execute(&state.db)
     .await?;
-    let row = sqlx::query("SELECT id,\"requiredPreOjtHours\",\"taskCategories\",\"creditRoundingRule\",\"allowSelfRegistration\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'").fetch_one(&state.db).await?;
+    let row = sqlx::query("SELECT id,\"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'").fetch_one(&state.db).await?;
     Ok(Json(json!({"config": {
         "requiredPreOjtHours": row.try_get::<f64,_>("requiredPreOjtHours").unwrap_or(100.0),
         "taskCategories": row.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
+        "taskTemplates": row.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
         "creditRoundingRule": row.try_get::<String,_>("creditRoundingRule").unwrap_or_default(),
         "allowSelfRegistration": row.try_get::<bool,_>("allowSelfRegistration").unwrap_or(true),
+        "allowStudentSelfTasks": row.try_get::<bool,_>("allowStudentSelfTasks").unwrap_or(true),
+        "autoAcceptSelfTasks": row.try_get::<bool,_>("autoAcceptSelfTasks").unwrap_or(true),
+        "requireSelfTaskEvidence": row.try_get::<bool,_>("requireSelfTaskEvidence").unwrap_or(false),
+        "requireActiveShiftForUnassigned": row.try_get::<bool,_>("requireActiveShiftForUnassigned").unwrap_or(true),
+        "allowOpenLabInspections": row.try_get::<bool,_>("allowOpenLabInspections").unwrap_or(true),
         "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     }})))
 }
@@ -808,6 +814,17 @@ async fn config_patch(
             return Err(AppError::BadRequest("Invalid config.".into()));
         }
     }
+    for key in [
+        "allowStudentSelfTasks",
+        "autoAcceptSelfTasks",
+        "requireSelfTaskEvidence",
+        "requireActiveShiftForUnassigned",
+        "allowOpenLabInspections",
+    ] {
+        if body.get(key).is_some_and(|value| value.as_bool().is_none()) {
+            return Err(AppError::BadRequest("Invalid config.".into()));
+        }
+    }
     if let Some(v) = body.get("creditRoundingRule") {
         let s = v
             .as_str()
@@ -827,7 +844,37 @@ async fn config_patch(
             let s = c
                 .as_str()
                 .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-            if s.trim().is_empty() || s.len() > 60 {
+            if s.trim().is_empty() || s.chars().count() > 80 {
+                return Err(AppError::BadRequest("Invalid config.".into()));
+            }
+        }
+    }
+    if let Some(v) = body.get("taskTemplates") {
+        let templates: Vec<serde_json::Value> = serde_json::from_value(v.clone())
+            .map_err(|_| AppError::BadRequest("Invalid config.".into()))?;
+        if templates.len() > 50 {
+            return Err(AppError::BadRequest("Invalid config.".into()));
+        }
+        for template in templates {
+            let title = template
+                .get("title")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
+            let category = template
+                .get("category")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
+            let instructions = template
+                .get("instructions")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
+            if title.trim().is_empty()
+                || title.chars().count() > 160
+                || category.trim().is_empty()
+                || category.chars().count() > 80
+                || instructions.trim().is_empty()
+                || instructions.chars().count() > 2000
+            {
                 return Err(AppError::BadRequest("Invalid config.".into()));
             }
         }
@@ -839,7 +886,7 @@ async fn config_patch(
     )
     .execute(&mut *tx)
     .await?;
-    let previous = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"creditRoundingRule\",\"allowSelfRegistration\" FROM \"SystemConfig\" WHERE id='singleton'")
+    let previous = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\" FROM \"SystemConfig\" WHERE id='singleton'")
         .fetch_one(&mut *tx).await?;
     let mut any = false;
     if let Some(v) = body.get("requiredPreOjtHours").and_then(|x| x.as_f64()) {
@@ -858,18 +905,45 @@ async fn config_patch(
         sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'").bind(v).execute(&mut *tx).await?;
         any = true;
     }
+    for (key, column) in [
+        ("allowStudentSelfTasks", "allowStudentSelfTasks"),
+        ("autoAcceptSelfTasks", "autoAcceptSelfTasks"),
+        ("requireSelfTaskEvidence", "requireSelfTaskEvidence"),
+        (
+            "requireActiveShiftForUnassigned",
+            "requireActiveShiftForUnassigned",
+        ),
+        ("allowOpenLabInspections", "allowOpenLabInspections"),
+    ] {
+        if let Some(value) = body.get(key).and_then(|value| value.as_bool()) {
+            let query = format!("UPDATE \"SystemConfig\" SET \"{column}\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'");
+            sqlx::query(&query).bind(value).execute(&mut *tx).await?;
+            any = true;
+        }
+    }
+    if let Some(value) = body.get("taskTemplates") {
+        sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
+            .bind(value).execute(&mut *tx).await?;
+        any = true;
+    }
     if !any {
         return Err(AppError::BadRequest("Invalid config.".into()));
     }
     tx.commit().await?;
-    let updated = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"creditRoundingRule\",\"allowSelfRegistration\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'")
+    let updated = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'")
         .fetch_one(&state.db).await?;
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "SYSTEM_CONFIG_UPDATED", "SystemConfig", "singleton", json!({"changes": body, "previous": {"requiredPreOjtHours": previous.try_get::<f64,_>("requiredPreOjtHours")?, "taskCategories": previous.try_get::<serde_json::Value,_>("taskCategories")?, "creditRoundingRule": previous.try_get::<String,_>("creditRoundingRule")?, "allowSelfRegistration": previous.try_get::<bool,_>("allowSelfRegistration")?}})).await?;
     Ok(Json(json!({"config": {
         "requiredPreOjtHours": updated.try_get::<f64,_>("requiredPreOjtHours").unwrap_or(100.0),
         "taskCategories": updated.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
+        "taskTemplates": updated.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
         "creditRoundingRule": updated.try_get::<String,_>("creditRoundingRule").unwrap_or_default(),
         "allowSelfRegistration": updated.try_get::<bool,_>("allowSelfRegistration").unwrap_or(true),
+        "allowStudentSelfTasks": updated.try_get::<bool,_>("allowStudentSelfTasks").unwrap_or(true),
+        "autoAcceptSelfTasks": updated.try_get::<bool,_>("autoAcceptSelfTasks").unwrap_or(true),
+        "requireSelfTaskEvidence": updated.try_get::<bool,_>("requireSelfTaskEvidence").unwrap_or(false),
+        "requireActiveShiftForUnassigned": updated.try_get::<bool,_>("requireActiveShiftForUnassigned").unwrap_or(true),
+        "allowOpenLabInspections": updated.try_get::<bool,_>("allowOpenLabInspections").unwrap_or(true),
         "updatedAt": updated.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     }})))
 }

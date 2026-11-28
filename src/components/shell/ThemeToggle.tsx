@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Moon, Monitor } from "lucide-react";
+import { Moon, Monitor, Sun } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
@@ -73,7 +73,8 @@ export function ThemeToggle() {
   return (
     <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.5" role="group" aria-label="Theme preference">
       <Button type="button" variant="ghost" size="icon" className="min-w-8 size-8 sm:min-w-9 sm:size-9" aria-label="Toggle light or dark theme" onClick={() => setPref(document.documentElement.classList.contains("dark") ? "light" : "dark")}>
-        <Moon className="size-4" aria-hidden="true" />
+        <Sun className="hidden size-4 dark:block" aria-hidden="true" />
+        <Moon className="block size-4 dark:hidden" aria-hidden="true" />
       </Button>
       <Button type="button" variant={pref === "system" ? "secondary" : "ghost"} size="icon" className="min-w-8 size-8 sm:min-w-9 sm:size-9" aria-label="Use system theme" aria-pressed={pref === "system"} onClick={() => setPref("system")}>
         <Monitor className="size-4" aria-hidden="true" />

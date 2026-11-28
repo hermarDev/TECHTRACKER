@@ -392,6 +392,15 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
             .bind(&auth.0.sub)
             .execute(&state.db)
             .await;
+        let _ = write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            "LOGOUT",
+            "User",
+            &auth.0.sub,
+            json!({}),
+        )
+        .await;
     }
     let cookie = "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_string();
     let mut response = (

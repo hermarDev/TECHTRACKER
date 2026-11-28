@@ -1,7 +1,7 @@
 import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
 
 /**
@@ -19,6 +19,16 @@ const PNG = Buffer.from(
 );
 const prisma = new PrismaClient();
 let caseNumber = 0;
+
+type TestConfigOverrides = {
+  allowStudentSelfTasks?: boolean;
+  autoAcceptSelfTasks?: boolean;
+  requireSelfTaskEvidence?: boolean;
+  requireActiveShiftForUnassigned?: boolean;
+  allowOpenLabInspections?: boolean;
+  taskCategories?: Prisma.InputJsonValue;
+  taskTemplates?: Prisma.InputJsonValue;
+};
 
 function nextRun() {
   caseNumber += 1;
@@ -83,6 +93,57 @@ async function login(email: string, password = PASSWORD) {
   });
   expect(res.status).toBe(200);
   return cookieOf(res);
+}
+
+async function withConfig(overrides: TestConfigOverrides, run: () => Promise<void>) {
+  const previous = await prisma.systemConfig.findUnique({ where: { id: "singleton" } });
+  await prisma.systemConfig.upsert({
+    where: { id: "singleton" },
+    update: overrides,
+    create: { id: "singleton", ...overrides },
+  });
+  try {
+    await run();
+  } finally {
+    if (!previous) {
+      await prisma.systemConfig.deleteMany({ where: { id: "singleton" } });
+    } else {
+      const restore: TestConfigOverrides = {};
+      if ("allowStudentSelfTasks" in overrides) restore.allowStudentSelfTasks = previous.allowStudentSelfTasks;
+      if ("autoAcceptSelfTasks" in overrides) restore.autoAcceptSelfTasks = previous.autoAcceptSelfTasks;
+      if ("requireSelfTaskEvidence" in overrides) restore.requireSelfTaskEvidence = previous.requireSelfTaskEvidence;
+      if ("requireActiveShiftForUnassigned" in overrides) restore.requireActiveShiftForUnassigned = previous.requireActiveShiftForUnassigned;
+      if ("allowOpenLabInspections" in overrides) restore.allowOpenLabInspections = previous.allowOpenLabInspections;
+      if ("taskCategories" in overrides) restore.taskCategories = previous.taskCategories as Prisma.InputJsonValue;
+      if ("taskTemplates" in overrides) restore.taskTemplates = previous.taskTemplates as Prisma.InputJsonValue;
+      await prisma.systemConfig.update({ where: { id: "singleton" }, data: restore });
+    }
+  }
+}
+
+async function batchA() {
+  return prisma.batch.findFirstOrThrow({ where: { name: "BSIT-4A Batch 2026-1" } });
+}
+
+function todayManilaStart() {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
+  return new Date(`${day}T00:00:00.000Z`);
+}
+
+function selfTaskForm(input: {
+  title: string;
+  category: string;
+  summary?: string;
+  targetLab?: string;
+  teammateIds?: string[];
+}) {
+  const form = new FormData();
+  form.set("title", input.title);
+  form.set("category", input.category);
+  form.set("summary", input.summary ?? "Completed the technical task.");
+  if (input.targetLab) form.set("targetLab", input.targetLab);
+  if (input.teammateIds) form.set("teammateIds", JSON.stringify(input.teammateIds));
+  return form;
 }
 
 afterAll(async () => {
@@ -554,5 +615,291 @@ describe("E2E A1 attendance search by studentId", () => {
     };
     expect(body.total).toBeGreaterThanOrEqual(1);
     expect(body.items.some((row) => row.student.studentIdNo === userRow.studentIdNo)).toBe(true);
+  });
+});
+
+describe("P1 unassigned student tasks", () => {
+  it("creates solo and group tasks with auto-accept, origin and notifications", async () => {
+    await withConfig({
+      allowStudentSelfTasks: true,
+      autoAcceptSelfTasks: true,
+      requireActiveShiftForUnassigned: false,
+      requireSelfTaskEvidence: false,
+    }, async () => {
+      const batch = await batchA();
+      const coordinator = await prisma.user.findUniqueOrThrow({
+        where: { email: "coordinator@aclc-mandaue.edu.ph" },
+      });
+      const logger = await createVerifiedStudent("self-task-logger");
+      const teammate = await createVerifiedStudent("self-task-teammate");
+      await prisma.user.update({ where: { id: logger.id }, data: { batchId: batch.id } });
+      await prisma.user.update({ where: { id: teammate.id }, data: { batchId: batch.id } });
+      const loggerCookie = await login(logger.email);
+
+      const soloRes = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({ title: `Solo ${RUN}`, category: `Solo ${RUN}` }),
+      }, loggerCookie);
+      expect(soloRes.status).toBe(201);
+      const soloTask = (await jsonOf(soloRes)).task as {
+        id: string;
+        origin: string;
+        assignments: Array<{ studentId: string; status: string }>;
+      };
+      expect(soloTask.origin).toBe("UNASSIGNED");
+      expect(soloTask.assignments).toHaveLength(1);
+      expect(soloTask.assignments[0]).toMatchObject({ studentId: logger.id, status: "ACCEPTED" });
+      expect(await prisma.notification.count({
+        where: { userId: coordinator.id, link: `/tasks/${soloTask.id}` },
+      })).toBe(1);
+
+      const groupRes = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({
+          title: `Group ${RUN}`,
+          category: `Group ${RUN}`,
+          teammateIds: [teammate.id, teammate.id, logger.id],
+        }),
+      }, loggerCookie);
+      expect(groupRes.status).toBe(201);
+      const groupTask = (await jsonOf(groupRes)).task as {
+        id: string;
+        origin: string;
+        assignments: Array<{ studentId: string; status: string }>;
+      };
+      expect(groupTask.origin).toBe("UNASSIGNED");
+      expect(groupTask.assignments).toHaveLength(2);
+      expect(groupTask.assignments.find((assignment) => assignment.studentId === logger.id)?.status).toBe("ACCEPTED");
+      expect(groupTask.assignments.find((assignment) => assignment.studentId === teammate.id)?.status).toBe("ASSIGNED");
+      expect(await prisma.notification.count({
+        where: { userId: teammate.id, link: `/tasks/${groupTask.id}` },
+      })).toBe(1);
+      expect(await prisma.auditLog.findFirst({
+        where: { action: "UNASSIGNED_TASK_LOGGED", entityId: groupTask.id },
+      })).not.toBeNull();
+
+      const batchmates = await api("/api/tasks/batchmates", {}, loggerCookie);
+      expect((await jsonOf(batchmates)).batchmates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: teammate.id, onDuty: false }),
+      ]));
+    });
+  });
+
+  it("rejects a logger or teammate without an active shift when required", async () => {
+    await withConfig({
+      allowStudentSelfTasks: true,
+      requireActiveShiftForUnassigned: true,
+      requireSelfTaskEvidence: false,
+    }, async () => {
+      const batch = await batchA();
+      const logger = await createVerifiedStudent("self-task-off-duty");
+      const teammate = await createVerifiedStudent("self-task-teammate-off-duty");
+      await prisma.user.update({ where: { id: logger.id }, data: { batchId: batch.id } });
+      await prisma.user.update({ where: { id: teammate.id }, data: { batchId: batch.id } });
+      const loggerCookie = await login(logger.email);
+      const loggerDenied = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({ title: `Off duty ${RUN}`, category: `Off duty ${RUN}` }),
+      }, loggerCookie);
+      expect(loggerDenied.status).toBe(403);
+
+      await prisma.attendanceLog.create({
+        data: {
+          studentId: logger.id,
+          batchId: batch.id,
+          shiftDate: todayManilaStart(),
+          timeIn: new Date(),
+          photoInKey: `attendance/p1-self-task-${RUN}.png`,
+        },
+      });
+      const teammateDenied = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({
+          title: `Teammate off duty ${RUN}`,
+          category: `Teammate off duty ${RUN}`,
+          teammateIds: [teammate.id],
+        }),
+      }, loggerCookie);
+      expect(teammateDenied.status).toBe(403);
+    });
+  });
+
+  it("lets tagged students confirm or decline in one request", async () => {
+    await withConfig({
+      allowStudentSelfTasks: true,
+      autoAcceptSelfTasks: true,
+      requireActiveShiftForUnassigned: false,
+      requireSelfTaskEvidence: false,
+    }, async () => {
+      const batch = await batchA();
+      const logger = await createVerifiedStudent("self-task-confirm-logger");
+      const teammate = await createVerifiedStudent("self-task-confirm-teammate");
+      await prisma.user.update({ where: { id: logger.id }, data: { batchId: batch.id } });
+      await prisma.user.update({ where: { id: teammate.id }, data: { batchId: batch.id } });
+      const loggerCookie = await login(logger.email);
+      const teammateCookie = await login(teammate.email);
+
+      const confirmTaskRes = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({ title: `Confirm ${RUN}`, category: `Confirm ${RUN}`, teammateIds: [teammate.id] }),
+      }, loggerCookie);
+      expect(confirmTaskRes.status).toBe(201);
+      const confirmTask = (await jsonOf(confirmTaskRes)).task as { id: string };
+      const confirmed = await api(`/api/tasks/${confirmTask.id}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ action: "CONFIRM" }),
+      }, teammateCookie);
+      expect(confirmed.status).toBe(200);
+      expect((await prisma.taskAssignment.findFirstOrThrow({
+        where: { taskId: confirmTask.id, studentId: teammate.id },
+      })).status).toBe("ACCEPTED");
+
+      const declineTaskRes = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({ title: `Decline ${RUN}`, category: `Decline ${RUN}`, teammateIds: [teammate.id] }),
+      }, loggerCookie);
+      expect(declineTaskRes.status).toBe(201);
+      const declineTask = (await jsonOf(declineTaskRes)).task as { id: string };
+      const declined = await api(`/api/tasks/${declineTask.id}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ action: "DECLINE" }),
+      }, teammateCookie);
+      expect(declined.status).toBe(200);
+      expect(await jsonOf(declined)).toMatchObject({ declined: true });
+      expect(await prisma.taskAssignment.findFirst({
+        where: { taskId: declineTask.id, studentId: teammate.id },
+      })).toBeNull();
+    });
+  });
+
+  it("blocks duplicate unassigned tasks for the same batch, category and lab", async () => {
+    await withConfig({
+      allowStudentSelfTasks: true,
+      requireActiveShiftForUnassigned: false,
+      requireSelfTaskEvidence: false,
+    }, async () => {
+      const batch = await batchA();
+      const student = await createVerifiedStudent("self-task-cooldown");
+      await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+      const cookie = await login(student.email);
+      const request = () => api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({
+          title: `Cooldown ${RUN}`,
+          category: `Cooldown ${RUN}`,
+          targetLab: `Lab ${RUN}`,
+        }),
+      }, cookie);
+      expect((await request()).status).toBe(201);
+      expect((await request()).status).toBe(409);
+    });
+  });
+});
+
+describe("P1 task options and open inspections", () => {
+  it("allows an ADMIN to update task categories and templates", async () => {
+    const previous = await prisma.systemConfig.findUnique({ where: { id: "singleton" } });
+    try {
+      const adminCookie = await login("coordinator@aclc-mandaue.edu.ph", DEMO_PASSWORD);
+      const taskCategories = [`P1 ${RUN}`];
+      const taskTemplates = [{ title: `Template ${RUN}`, category: taskCategories[0], instructions: "Check equipment and report defects." }];
+      const res = await api("/api/config/task-options", {
+        method: "PATCH",
+        body: JSON.stringify({ taskCategories, taskTemplates }),
+      }, adminCookie);
+      expect(res.status).toBe(200);
+      expect(await jsonOf(res)).toMatchObject({ taskCategories, taskTemplates });
+      expect(await prisma.auditLog.findFirst({
+        where: { action: "TASK_OPTIONS_UPDATED", entityType: "SystemConfig", entityId: "singleton" },
+      })).not.toBeNull();
+    } finally {
+      if (previous) {
+        await prisma.systemConfig.update({
+          where: { id: "singleton" },
+          data: {
+            taskCategories: previous.taskCategories as Prisma.InputJsonValue,
+            taskTemplates: previous.taskTemplates as Prisma.InputJsonValue,
+          },
+        });
+      } else {
+        await prisma.systemConfig.deleteMany({ where: { id: "singleton" } });
+      }
+    }
+  });
+
+  it("lets a student inspect a non-assigned active room when open inspection is enabled", async () => {
+    await withConfig({ allowOpenLabInspections: true }, async () => {
+      const student = await createVerifiedStudent("open-inspection");
+      const room = await prisma.labRoom.create({
+        data: { name: `P1 Open Room ${RUN}`, building: "P1" },
+      });
+      const unit = await prisma.computerUnit.create({
+        data: { roomId: room.id, unitCode: `P1-OPEN-${RUN}` },
+      });
+      const cookie = await login(student.email);
+      const roomsRes = await api("/api/inspections/rooms", {}, cookie);
+      expect(roomsRes.status).toBe(200);
+      const roomsBody = (await jsonOf(roomsRes)) as {
+        allowOpenLabInspections: boolean;
+        rooms: Array<{ id: string; isAssigned: boolean }>;
+      };
+      expect(roomsBody.allowOpenLabInspections).toBe(true);
+      expect(roomsBody.rooms).toContainEqual(expect.objectContaining({ id: room.id, isAssigned: false }));
+
+      const inspection = await api("/api/inspections", {
+        method: "POST",
+        body: JSON.stringify({ roomId: room.id, items: [{ unitId: unit.id, condition: "FUNCTIONING" }] }),
+      }, cookie);
+      expect(inspection.status).toBe(201);
+    });
+  });
+});
+
+describe("P1 admin audit scoping", () => {
+  it("shows own and coordinated-batch student logs only", async () => {
+    const adminA = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const adminB = await prisma.user.findUniqueOrThrow({
+      where: { email: "techstaff@aclc-mandaue.edu.ph" },
+    });
+    const ownBatch = await batchA();
+    const otherBatch = await prisma.batch.create({
+      data: {
+        name: `P1 Audit Batch ${RUN}`,
+        section: "P1-Audit",
+        academicYear: "2026-2027",
+        coordinatorId: adminB.id,
+      },
+    });
+    try {
+      const coordinatedStudent = await createVerifiedStudent("audit-coordinated");
+      const otherStudent = await createVerifiedStudent("audit-other-coordinator");
+      const unrelatedStudent = await createVerifiedStudent("audit-unrelated");
+      await prisma.user.update({ where: { id: coordinatedStudent.id }, data: { batchId: ownBatch.id } });
+      await prisma.user.update({ where: { id: otherStudent.id }, data: { batchId: otherBatch.id } });
+      const tag = `P1-AUDIT-${RUN}-${nextRun()}`;
+      await prisma.auditLog.createMany({
+        data: [
+          { actorId: adminA.id, action: "P1_AUDIT_SCOPE", entityType: "P1Audit", entityId: `${tag}-own`, details: {} },
+          { actorId: coordinatedStudent.id, action: "P1_AUDIT_SCOPE", entityType: "P1Audit", entityId: `${tag}-coordinated`, details: {} },
+          { actorId: otherStudent.id, action: "P1_AUDIT_SCOPE", entityType: "P1Audit", entityId: `${tag}-other-coordinator`, details: {} },
+          { actorId: unrelatedStudent.id, action: "P1_AUDIT_SCOPE", entityType: "P1Audit", entityId: `${tag}-unrelated`, details: {} },
+        ],
+      });
+      const adminCookie = await login(adminA.email, DEMO_PASSWORD);
+      const res = await api(`/api/admin/audit?search=${encodeURIComponent(tag)}&pageSize=50`, {}, adminCookie);
+      expect(res.status).toBe(200);
+      const body = (await jsonOf(res)) as { data: Array<{ entityId: string }>; entityTypes: string[] };
+      const entityIds = body.data.map((row) => row.entityId);
+      expect(entityIds).toContain(`${tag}-own`);
+      expect(entityIds).toContain(`${tag}-coordinated`);
+      expect(entityIds).not.toContain(`${tag}-other-coordinator`);
+      expect(entityIds).not.toContain(`${tag}-unrelated`);
+      expect(body.entityTypes).toContain("P1Audit");
+    } finally {
+      await prisma.user.updateMany({ where: { batchId: otherBatch.id }, data: { batchId: null } });
+      await prisma.batch.delete({ where: { id: otherBatch.id } });
+    }
   });
 });

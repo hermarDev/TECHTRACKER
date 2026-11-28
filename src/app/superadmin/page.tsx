@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   UserCog,
   Users,
+  X,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 
@@ -71,10 +72,17 @@ type AdminRow = {
 type Config = {
   requiredPreOjtHours: number;
   taskCategories: string[];
+  taskTemplates: TaskTemplate[];
   creditRoundingRule: string;
   allowSelfRegistration: boolean;
+  allowStudentSelfTasks: boolean;
+  autoAcceptSelfTasks: boolean;
+  requireSelfTaskEvidence: boolean;
+  requireActiveShiftForUnassigned: boolean;
+  allowOpenLabInspections: boolean;
   updatedAt: string;
 };
+type TaskTemplate = { title: string; category: string; instructions: string };
 
 type BatchRow = {
   id: string;
@@ -518,9 +526,16 @@ function ConfigPanel() {
   const [hours, setHours] = React.useState("100");
   const [rounding, setRounding] = React.useState("EXACT_MINUTES");
   const [selfReg, setSelfReg] = React.useState(true);
+  const [allowStudentSelfTasks, setAllowStudentSelfTasks] = React.useState(false);
+  const [autoAcceptSelfTasks, setAutoAcceptSelfTasks] = React.useState(false);
+  const [requireSelfTaskEvidence, setRequireSelfTaskEvidence] = React.useState(false);
+  const [requireActiveShiftForUnassigned, setRequireActiveShiftForUnassigned] = React.useState(false);
+  const [allowOpenLabInspections, setAllowOpenLabInspections] = React.useState(false);
   const [categoriesText, setCategoriesText] = React.useState("");
+  const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
   const [hoursError, setHoursError] = React.useState("");
   const [categoriesError, setCategoriesError] = React.useState("");
+  const [templatesError, setTemplatesError] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 
@@ -536,6 +551,12 @@ function ConfigPanel() {
       setRounding(body.config.creditRoundingRule);
       setSelfReg(body.config.allowSelfRegistration);
       setCategoriesText(body.config.taskCategories.join(", "));
+      setTaskTemplates(body.config.taskTemplates ?? []);
+      setAllowStudentSelfTasks(body.config.allowStudentSelfTasks);
+      setAutoAcceptSelfTasks(body.config.autoAcceptSelfTasks);
+      setRequireSelfTaskEvidence(body.config.requireSelfTaskEvidence);
+      setRequireActiveShiftForUnassigned(body.config.requireActiveShiftForUnassigned);
+      setAllowOpenLabInspections(body.config.allowOpenLabInspections);
     })();
   }, []);
 
@@ -550,6 +571,15 @@ function ConfigPanel() {
       .filter((c) => c.length > 0);
     setCategoriesError(categories.length === 0 ? "At least one task category is required." : "");
     if (categories.length === 0) return;
+    const templateIsInvalid = taskTemplates.some((template) =>
+      !template.title.trim() ||
+      !template.category.trim() ||
+      !template.instructions.trim() ||
+      !categories.includes(template.category.trim()));
+    setTemplatesError(templateIsInvalid
+      ? "Complete every preset and choose a category from the configured list."
+      : "");
+    if (templateIsInvalid) return;
     setBusy(true);
     setError(null);
     const { ok, body } = await jsonFetch<{ config: Config }>("/api/superadmin/config", {
@@ -560,6 +590,16 @@ function ConfigPanel() {
         creditRoundingRule: rounding,
         allowSelfRegistration: selfReg,
         taskCategories: categories,
+        taskTemplates: taskTemplates.map((template) => ({
+          title: template.title.trim(),
+          category: template.category.trim(),
+          instructions: template.instructions.trim(),
+        })),
+        allowStudentSelfTasks,
+        autoAcceptSelfTasks,
+        requireSelfTaskEvidence,
+        requireActiveShiftForUnassigned,
+        allowOpenLabInspections,
       }),
     });
     setBusy(false);
@@ -569,7 +609,21 @@ function ConfigPanel() {
     }
     setConfig(body.config);
     setCategoriesText(body.config.taskCategories.join(", "));
-    toast.success("100-hour configuration saved and audited.");
+    setTaskTemplates(body.config.taskTemplates ?? []);
+    setAllowStudentSelfTasks(body.config.allowStudentSelfTasks);
+    setAutoAcceptSelfTasks(body.config.autoAcceptSelfTasks);
+    setRequireSelfTaskEvidence(body.config.requireSelfTaskEvidence);
+    setRequireActiveShiftForUnassigned(body.config.requireActiveShiftForUnassigned);
+    setAllowOpenLabInspections(body.config.allowOpenLabInspections);
+    toast.success("System configuration saved and audited.");
+  };
+
+  const categories = categoriesText.split(",").map((category) => category.trim()).filter(Boolean);
+  const updateTemplate = (index: number, patch: Partial<TaskTemplate>) => {
+    setTaskTemplates((current) => current.map((template, itemIndex) => itemIndex === index
+      ? { ...template, ...patch }
+      : template));
+    setTemplatesError("");
   };
 
   return (
@@ -627,6 +681,29 @@ function ConfigPanel() {
         <Checkbox checked={selfReg} onCheckedChange={(checked) => setSelfReg(checked === true)} />
         Allow student self-registration
       </label>
+      <fieldset className="grid gap-2 rounded-xl border border-border p-4">
+        <legend className="px-1 text-sm font-semibold">Task and inspection policies</legend>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <Checkbox checked={allowStudentSelfTasks} onCheckedChange={(checked) => setAllowStudentSelfTasks(checked === true)} />
+          Allow Student Unassigned Self-Tasks
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <Checkbox checked={autoAcceptSelfTasks} onCheckedChange={(checked) => setAutoAcceptSelfTasks(checked === true)} />
+          Auto-Accept Self-Tasks
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <Checkbox checked={requireSelfTaskEvidence} onCheckedChange={(checked) => setRequireSelfTaskEvidence(checked === true)} />
+          Require Photo/File Evidence for Self-Tasks
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <Checkbox checked={requireActiveShiftForUnassigned} onCheckedChange={(checked) => setRequireActiveShiftForUnassigned(checked === true)} />
+          Require Active Shift (On-Duty) for Unassigned Tasks
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <Checkbox checked={allowOpenLabInspections} onCheckedChange={(checked) => setAllowOpenLabInspections(checked === true)} />
+          Allow Open Lab Inspections (Any Active Room)
+        </label>
+      </fieldset>
       <div className="grid gap-1.5">
         <Label htmlFor="config-categories">Task categories (comma-separated)</Label>
         <Textarea
@@ -640,6 +717,70 @@ function ConfigPanel() {
         />
         {categoriesError && <InlineError message={categoriesError} id="config-categories-error" />}
       </div>
+      <section aria-labelledby="config-presets-heading" className="grid gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 id="config-presets-heading" className="text-sm font-semibold">Task templates &amp; presets</h4>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setTaskTemplates((current) => [...current, { title: "", category: categories[0] ?? "", instructions: "" }])}
+            disabled={taskTemplates.length >= 50}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add preset
+          </Button>
+        </div>
+        {taskTemplates.map((template, index) => (
+          <fieldset key={index} className="grid gap-3 rounded-xl border border-border p-4">
+            <legend className="px-1 text-xs font-medium text-muted-foreground">Preset {index + 1}</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor={`config-template-title-${index}`}>Title</Label>
+                <Input
+                  id={`config-template-title-${index}`}
+                  value={template.title}
+                  onChange={(event) => updateTemplate(index, { title: event.target.value })}
+                  maxLength={160}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor={`config-template-category-${index}`}>Category</Label>
+                <Select
+                  items={categories.map((category) => ({ value: category, label: category }))}
+                  value={template.category || null}
+                  onValueChange={(value) => updateTemplate(index, { category: value ?? "" })}
+                  disabled={categories.length === 0}
+                >
+                  <SelectTrigger id={`config-template-category-${index}`} aria-label={`Preset ${index + 1} category`}>
+                    <SelectValue placeholder="Choose a category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {categories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor={`config-template-instructions-${index}`}>Instructions</Label>
+              <Textarea
+                id={`config-template-instructions-${index}`}
+                value={template.instructions}
+                onChange={(event) => updateTemplate(index, { instructions: event.target.value })}
+                maxLength={2000}
+                rows={3}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" size="sm" onClick={() => setTaskTemplates((current) => current.filter((_, itemIndex) => itemIndex !== index))}>
+                <X className="size-4" aria-hidden="true" />
+                Remove preset
+              </Button>
+            </div>
+          </fieldset>
+        ))}
+        {taskTemplates.length === 0 && <p className="text-sm text-muted-foreground">No task presets configured.</p>}
+        {templatesError && <InlineError message={templatesError} id="config-templates-error" />}
+      </section>
       <div>
         <Button type="button" onClick={() => void save()} disabled={busy}>
           <ShieldCheck className="size-4" />

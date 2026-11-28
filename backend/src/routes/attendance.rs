@@ -505,6 +505,16 @@ async fn create(
             return Err(e.into());
         }
 
+        crate::audit::write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            "ATTENDANCE_TIME_IN",
+            "AttendanceLog",
+            &record_id,
+            json!({"action": "TIME_IN"}),
+        )
+        .await
+        .ok();
         let attendance = attendance_row(&state, &record_id).await?;
         let created_at: chrono::DateTime<Utc> = attendance.try_get("createdAt")?;
         return Ok((StatusCode::CREATED, Json(json!({
@@ -571,6 +581,16 @@ async fn create(
             .bind(overlong_reason.as_deref()).execute(&mut *tx).await?;
         tx.commit().await?;
 
+        crate::audit::write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            "ATTENDANCE_TIME_OUT",
+            "AttendanceLog",
+            &aid,
+            json!({"action": "TIME_OUT"}),
+        )
+        .await
+        .ok();
         let attendance = attendance_row(&state, &aid).await?;
         let updated_at: chrono::DateTime<Utc> = attendance.try_get("updatedAt")?;
         return Ok(Json(json!({
