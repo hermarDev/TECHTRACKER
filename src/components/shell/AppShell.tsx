@@ -126,7 +126,11 @@ export function AppShell({
     isRead: boolean;
     createdAt: string;
   }>>([]);
-  const [fallbackUnread, setFallbackUnread] = React.useState(0);
+  const [unread, setUnread] = React.useState(unreadNotifications ?? 0);
+
+  React.useEffect(() => {
+    if (unreadNotifications !== undefined) setUnread(unreadNotifications);
+  }, [unreadNotifications]);
 
   const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
     try {
@@ -136,11 +140,9 @@ export function AppShell({
       if (signal?.aborted) return;
       const list = Array.isArray(data.data ?? data.items) ? (data.data ?? data.items) : [];
       setRecentNotifs(list.slice(0, 5));
-      if (unreadNotifications === undefined) {
-        setFallbackUnread(typeof data.unread === "number" ? data.unread : list.filter((item: { isRead: boolean }) => !item.isRead).length);
-      }
+      setUnread(typeof data.unread === "number" ? data.unread : list.filter((item: { isRead: boolean }) => !item.isRead).length);
     } catch { /* An unavailable count must not block navigation. */ }
-  }, [unreadNotifications]);
+  }, []);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -150,20 +152,20 @@ export function AppShell({
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
   }, [fetchNotifications]);
 
-  const unread = unreadNotifications ?? fallbackUnread;
-
   const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
     if (!item.isRead) {
       setRecentNotifs((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
-      setFallbackUnread((prev) => Math.max(0, prev - 1));
+      setUnread((prev) => Math.max(0, prev - 1));
       void fetch("/api/notifications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: [item.id] }),
-      });
+        keepalive: true,
+      }).catch(() => {});
     }
     setNotifOpen(false);
-    router.push(item.link || "/notifications");
+    const target = item.link?.startsWith("/") ? item.link : "/notifications";
+    router.push(target);
   };
 
   const markAllRead = async () => {
@@ -177,8 +179,10 @@ export function AppShell({
       });
       if (res.ok) {
         setRecentNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
-        setFallbackUnread(0);
+        setUnread(0);
       }
+    } catch {
+      /* Ignore transient network failure; user can retry. */
     } finally {
       setNotifBusy(false);
     }

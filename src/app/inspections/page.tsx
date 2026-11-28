@@ -246,6 +246,7 @@ export default function InspectionsPage() {
                       type="button"
                       size="sm"
                       variant={roomScope === scope ? "secondary" : "ghost"}
+                      aria-pressed={roomScope === scope}
                       className="h-7 px-2.5 text-xs"
                       onClick={() => {
                         setRoomScope(scope);
