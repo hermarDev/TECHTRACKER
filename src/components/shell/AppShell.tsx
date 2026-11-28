@@ -91,8 +91,8 @@ function getNavForRole(role: Role): NavItem[] {
     { href: "/student", label: "Home", group: "Workspace", icon: Home },
     { href: "/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
     { href: "/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
-    { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
     { href: "/messages", label: "Chat", group: "Communication", icon: MessageSquare },
+    { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
     { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
     { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
   ];
@@ -128,31 +128,57 @@ export function AppShell({
     isRead: boolean;
     createdAt: string;
   }>>([]);
-  const [unread, setUnread] = React.useState(unreadNotifications ?? 0);
-
-  React.useEffect(() => {
-    if (unreadNotifications !== undefined) setUnread(unreadNotifications);
-  }, [unreadNotifications]);
+  const [unreadState, setUnreadState] = React.useState({
+    source: unreadNotifications,
+    value: unreadNotifications ?? 0,
+  });
+  if (unreadState.source !== unreadNotifications) {
+    setUnreadState({ source: unreadNotifications, value: unreadNotifications ?? 0 });
+  }
+  const unread = unreadState.value;
+  const unreadLabel = unread > 99 ? "99+" : String(unread);
+  const setUnread = React.useCallback((update: React.SetStateAction<number>) => {
+    setUnreadState((current) => ({
+      ...current,
+      value: typeof update === "function" ? update(current.value) : update,
+    }));
+  }, []);
 
   const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
     try {
       const response = await fetch("/api/notifications?page=1&pageSize=5", { signal });
-      if (!response.ok) return;
+      if (!response.ok) return null;
       const data = await response.json();
-      if (signal?.aborted) return;
       const list = Array.isArray(data.data ?? data.items) ? (data.data ?? data.items) : [];
-      setRecentNotifs(list.slice(0, 5));
-      setUnread(typeof data.unread === "number" ? data.unread : list.filter((item: { isRead: boolean }) => !item.isRead).length);
-    } catch { /* An unavailable count must not block navigation. */ }
+      return {
+        list: list.slice(0, 5),
+        unread: typeof data.unread === "number"
+          ? data.unread
+          : list.filter((item: { isRead: boolean }) => !item.isRead).length,
+      };
+    } catch {
+      /* An unavailable count must not block navigation. */
+      return null;
+    }
   }, []);
+
+  const refreshNotifications = React.useCallback((signal?: AbortSignal) => {
+    void fetchNotifications(signal).then((result) => {
+      if (!result || signal?.aborted) return;
+      setRecentNotifs(result.list);
+      setUnread(result.unread);
+    });
+  }, [fetchNotifications, setUnread]);
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void fetchNotifications(controller.signal);
-    const onVisibility = () => { if (document.visibilityState === "visible") void fetchNotifications(controller.signal); };
+    refreshNotifications(controller.signal);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshNotifications(controller.signal);
+    };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [fetchNotifications]);
+  }, [refreshNotifications]);
 
   const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
     if (!item.isRead) {
@@ -213,7 +239,13 @@ export function AppShell({
         : "BSIT Trainee";
 
   return (
-    <div className="flex min-h-screen w-full bg-background text-foreground">
+    <div className="relative flex min-h-screen w-full bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="absolute left-4 top-2 z-50 -translate-y-20 rounded-lg border border-border bg-card px-4 py-3 text-sm font-semibold text-primary shadow-xs focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Institutional Rail */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground h-screen sticky top-0 overflow-hidden">
         <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-5">
@@ -262,6 +294,11 @@ export function AppShell({
                       />
                       <Icon className="size-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
+                      {item.href === "/notifications" && unread > 0 && (
+                        <span aria-hidden="true" className="ml-auto min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[10px] font-semibold leading-4 text-primary-foreground tabular-ledger">
+                          {unreadLabel}
+                        </span>
+                      )}
                     </Link>
                   );
                 })}
@@ -290,18 +327,18 @@ export function AppShell({
 
       {/* Main Content Workspace */}
       <div className="flex min-w-0 flex-1 flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border bg-card/95 px-4 backdrop-blur-xs lg:px-8">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border bg-card px-4 lg:px-8">
           <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
             <span className="truncate text-foreground">{roleLabel}</span>
             <span aria-hidden="true">/</span>
             <span className="truncate">{title}</span>
           </div>
-          <div className="flex min-w-0 max-w-full flex-nowrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal">
+          <div className="flex min-w-0 max-w-full shrink-0 flex-nowrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal">
             <DropdownMenu
               open={notifOpen}
               onOpenChange={(open) => {
                 setNotifOpen(open);
-                if (open) void fetchNotifications();
+                if (open) refreshNotifications();
               }}
             >
               <DropdownMenuTrigger
@@ -309,12 +346,12 @@ export function AppShell({
                   <button
                     type="button"
                     aria-label={`Notifications (${unread} unread)`}
-                    className="relative inline-flex size-10 sm:size-9 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="relative inline-flex size-11 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:size-9"
                   >
                     <Bell className="size-4" aria-hidden="true" />
                     {unread > 0 && (
                       <span className="absolute -right-1 -top-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-ledger">
-                        {unread > 99 ? "99+" : unread}
+                        {unreadLabel}
                       </span>
                     )}
                   </button>
@@ -329,7 +366,7 @@ export function AppShell({
                     type="button"
                     onClick={() => void markAllRead()}
                     disabled={unread === 0 || notifBusy}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-muted disabled:pointer-events-none disabled:opacity-40"
+                    className="inline-flex min-h-11 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-primary hover:bg-muted disabled:pointer-events-none disabled:opacity-40"
                   >
                     <CheckCheck className="size-3.5" aria-hidden="true" />
                     Mark all read
@@ -346,7 +383,7 @@ export function AppShell({
                         key={item.id}
                         type="button"
                         onClick={() => void markNotifRead(item)}
-                        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+                        className="flex min-h-11 w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
                       >
                         <span
                           aria-hidden="true"
@@ -369,7 +406,7 @@ export function AppShell({
                   <Link
                     href="/notifications"
                     onClick={() => setNotifOpen(false)}
-                    className="flex w-full items-center justify-center rounded-md py-1.5 text-xs font-medium text-primary hover:bg-muted"
+                    className="flex min-h-11 w-full items-center justify-center rounded-md px-2 py-1.5 text-xs font-medium text-primary hover:bg-muted"
                   >
                     View all notifications
                   </Link>
@@ -384,7 +421,7 @@ export function AppShell({
                 render={
                   <button
                     type="button"
-                    className="hidden h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+                    className="hidden min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex lg:min-h-9"
                   >
                     <UserCircle className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     <span>Account</span>
@@ -413,7 +450,7 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="flex-1 px-4 py-6 lg:px-8 lg:py-8">
+        <main id="main-content" tabIndex={-1} className="flex-1 px-4 py-6 focus:outline-none lg:px-8 lg:py-8">
           <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
               <h1 className="text-2xl font-bold tracking-tight text-foreground lg:text-[28px]">{title}</h1>
@@ -434,7 +471,8 @@ export function AppShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 flex h-16 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)] lg:hidden"
+        data-testid="mobile-navigation"
+        className="fixed inset-x-0 bottom-0 z-40 flex min-h-16 items-center justify-around border-t border-border bg-card pt-1 safe-area-x safe-area-pb lg:hidden"
       >
         {mobilePrimary.map((item) => {
           const Icon = item.icon;
@@ -450,12 +488,18 @@ export function AppShell({
               href={item.href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "relative flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground"
               )}
+              aria-label={item.href === "/notifications" && unread > 0 ? `${item.label}, ${unread} unread` : undefined}
             >
               <Icon className="size-4" aria-hidden="true" />
               <span className="truncate max-w-full">{item.shortLabel ?? item.label}</span>
+              {item.href === "/notifications" && unread > 0 && (
+                <span aria-hidden="true" className="absolute right-1 top-0 min-w-4 rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground tabular-ledger">
+                  {unreadLabel}
+                </span>
+              )}
             </Link>
           );
         })}
@@ -465,6 +509,7 @@ export function AppShell({
             render={
               <button
                 type="button"
+                data-testid="mobile-more-trigger"
                 className={cn("flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 text-[11px] font-medium", overflowActive ? "text-primary" : "text-muted-foreground hover:text-foreground")}
               />
             }
@@ -472,7 +517,7 @@ export function AppShell({
             <Menu className="size-4" aria-hidden="true" />
             <span>More</span>
           </SheetTrigger>
-          <SheetContent side="bottom" className="max-h-[80dvh] overflow-y-auto">
+          <SheetContent side="bottom" className="max-h-[80dvh] overflow-y-auto safe-area-pb">
             <SheetHeader>
               <SheetTitle>
                 {user.fullName} ({roleLabel})
@@ -486,10 +531,16 @@ export function AppShell({
                     key={item.href}
                     href={item.href}
                     onClick={() => setMoreOpen(false)}
+                    aria-label={item.href === "/notifications" && unread > 0 ? `${item.label}, ${unread} unread` : undefined}
                     className="flex min-h-11 items-center gap-3 rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                   >
-                    <Icon className="size-4" />
-                    <span>{item.label}</span>
+                    <Icon className="size-4" aria-hidden="true" />
+                    <span className="flex-1">{item.label}</span>
+                    {item.href === "/notifications" && unread > 0 && (
+                      <span aria-hidden="true" className="min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[10px] font-semibold leading-4 text-primary-foreground tabular-ledger">
+                        {unreadLabel}
+                      </span>
+                    )}
                   </Link>
                 );
               })}

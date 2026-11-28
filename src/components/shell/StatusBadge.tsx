@@ -16,7 +16,7 @@ const STATUS_MAP: Record<
   { label: string; className: string; icon: "check" | "clock" | "warn" | "x" | "return" | "wrench" | "shield" }
 > = {
   APPROVED: {
-    label: "Approved",
+    label: "Approved / Credited",
     className: "border-success-surface/35 bg-success-surface/12 text-success",
     icon: "check",
   },
@@ -61,12 +61,12 @@ const STATUS_MAP: Record<
     icon: "clock",
   },
   RETURNED: {
-    label: "Returned",
+    label: "Returned for Revision",
     className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
     icon: "return",
   },
   IRREGULAR: {
-    label: "Irregular",
+    label: "Irregular / Off-Schedule",
     className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
     icon: "warn",
   },
@@ -136,6 +136,8 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
   return (
     <Badge
       variant="outline"
+      data-testid="status-badge"
+      data-status={status}
       className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium whitespace-nowrap ${cfg.className}`}
     >
       <Icon className="size-3 shrink-0" aria-hidden="true" />

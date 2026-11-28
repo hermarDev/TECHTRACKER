@@ -1,9 +1,9 @@
 # Student UI Audit — TechTracker
 
-Date: 2026-11-23
-Scope: Student-facing pages (`/student`, `/attendance`, `/tasks`, `/tasks/[id]`, `/inspections`, `/inspections/[roomId]`, `/messages`, `/notifications`, `/profile`), shared shell (`AppShell`, `StatusBadge`, `DataTablePagination`, `FloatingInput`, `InlineError`, `PasswordInput`, `DataTableToolbar`), `useDraftForm` hook, both backends (Next routes + Rust).
+Date: 2026-11-29
+Scope: Student-facing pages (`/student`, `/attendance`, `/tasks`, `/tasks/[id]`, `/inspections`, `/inspections/[roomId]`, `/messages`, `/notifications`, `/profile`), public and auth pages (`/`, `/login`, `/register`, `/forgot-password`, `/reset-password`), shared shell and form components, `useDraftForm` hook, and relevant Next and Rust routes.
 
-Method: static code inspection only (no runtime/browser verification, no tests executed, no contrast measurements).
+Method: static code inspection plus targeted ESLint before the M0 fix. No browser verification, automated test suite, or contrast measurements yet.
 
 ## A. Broken or misleading behavior
 
@@ -19,6 +19,10 @@ Method: static code inspection only (no runtime/browser verification, no tests e
 | A8 | Silent data loss during photo upload (lab checklist). `uploadPhoto` completes async and writes stale `draft.values.items` snapshot — edits to other units during upload are overwritten. | `inspections/[roomId]/page.tsx:110-153` |
 | A9 | Time-Out UX trap. Row button silently requires photo chosen in "Record duty" card; error appears far from button; no per-row busy indicator; `body.receipt.id` throws if shape differs → false "Network error" toast after successful punch. | `attendance/page.tsx:165-197,364-372` |
 | A10 | Empty states mask errors and filters. Failed fetches render "No records yet". Inspections/messages/notifications flash empty while loading. "Submit first audit" copy shows even when filter hid rows. Messages tells students to "Use New Conversation" but they can't create conversations. | `attendance/page.tsx:346`; `tasks/page.tsx:107`; `inspections/page.tsx:274-281`; `messages/page.tsx:356-359,371-374,689-704` |
+| A11 | Login and registration define `emailError` but only clear it while typing; server field errors are not assigned to the email field. Registration does not show the password requirements beside the password field. | `(auth)/login/page.tsx:30,111`; `(auth)/register/page.tsx:36,126-167` |
+| A12 | Shared shell has no skip-to-main link. Student Chat is the fifth item and lands in the mobile More sheet because only the first four nav items are primary. | `components/shell/AppShell.tsx:89-98,434-474` |
+| A13 | Theme toggle icon does not communicate the active theme; both states show the moon icon. | `components/shell/ThemeToggle.tsx` |
+| A14 | `AppShell` has two `react-hooks/set-state-in-effect` lint errors: prop-to-state synchronization and calling the stateful notification loader directly from an effect. | `components/shell/AppShell.tsx:131-155`; targeted `npx eslint src/components/shell/AppShell.tsx` |
 
 ## B. Polish gaps
 
@@ -28,12 +32,20 @@ Method: static code inspection only (no runtime/browser verification, no tests e
 - Messages: no auto-scroll to newest; no per-conversation unread marker; no Enter-to-send; selected attachment shows only "Remove"; image attachments render twice. (`messages/page.tsx:435-494,541-549`)
 - Profile: mixes FloatingInput and plain Label+Input; sidebar name stale after save; load-error outside AppShell; no client password match/length check. (`profile/page.tsx:152-164,217-267`)
 - Auth: `emailError` dead code on login/register; server field errors only top banner; register no password-requirements hint; no resend-verification path. (`login/page.tsx:30`, `register/page.tsx:36`)
-- Consistency: timestamps mix browser-locale, `en-PH`, `undefined` locale; `.tabular-ledger` sets tabular-nums but not JetBrains Mono; StatusBadge says "Returned"/"Irregular" vs charter "Returned for Revision"/"Irregular / Off-Schedule"; task filter shows raw enums; scattered `[&_div]:flex-wrap` hacks.
+- Consistency: timestamps mix browser-locale, `en-PH`, `undefined` locale; `.tabular-ledger` sets tabular-nums but not JetBrains Mono; task filter shows raw enums; scattered `[&_div]:flex-wrap` hacks. M0 aligns `StatusBadge` defaults to the charter vocabulary.
 - Shell/a11y: no skip-to-content; Chat (core student feature) in mobile "More" overflow; badge refreshes only on tab visibility; ThemeToggle shows moon in both states; attendance/task file inputs `display:none` with `aria-describedby` error (screen readers can't reach it — checklist's `sr-only` pattern is correct).
 
 ## C. Good bones worth keeping
 
 Ledger separation (credited vs pending), draft persistence + `beforeunload` warning, camera stream lifecycle cleanup, checklist per-unit validation + sticky summary bar, server-side remark visibility filtering, reduced-motion CSS.
+
+## M0 Shared Contract
+
+The shared contract now defines a single page heading, distinct loading/error/filter-empty/no-data states, a 44px mobile filter control, semantic desktop tables with stacked mobile cards, mobile safe-area action bars, section/key-value primitives, and charter-aligned status labels. Props, responsive behavior, and stable E2E selectors are documented in `docs/ux/contracts/SHARED_COMPONENTS.md`.
+
+## M0 Verification
+
+The targeted ESLint command found the two `AppShell` errors above before the fix. Full lint, typecheck, unit tests, build, browser review, and screenshot capture remain scheduled for M4.
 
 ## Proposed Plan
 

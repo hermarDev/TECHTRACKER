@@ -4,24 +4,29 @@ import * as React from "react";
 import { Search } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
+import { cn } from "cn";
 
 interface DataTableToolbarProps {
   search: string;
   onSearchChange: (value: string) => void;
   searchPlaceholder?: string;
+  searchLabel?: string;
   filters?: React.ReactNode;
   actions?: React.ReactNode;
+  className?: string;
 }
 
 export function DataTableToolbar({
   search,
   onSearchChange,
   searchPlaceholder = "Search...",
+  searchLabel,
   filters,
   actions,
+  className,
 }: DataTableToolbarProps) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div data-testid="filter-bar" className={cn("flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between", className)}>
       <div className="flex flex-1 flex-wrap items-center gap-2">
         <div className="relative w-full max-w-sm">
           <Search
@@ -33,8 +38,9 @@ export function DataTableToolbar({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={searchPlaceholder}
-            className="h-9 pl-8"
-            aria-label={searchPlaceholder}
+            className="min-h-11 pl-8 sm:h-9 sm:min-h-9"
+            aria-label={searchLabel ?? searchPlaceholder}
+            data-testid="filter-search"
           />
         </div>
         {filters}
