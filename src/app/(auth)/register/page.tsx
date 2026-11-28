@@ -57,6 +57,7 @@ export default function RegisterPage() {
 
       if (!res.ok) {
         const message = body.error ?? "Registration failed. Please review your details and try again.";
+        if (message.toLowerCase().includes("email")) setEmailError(message);
         setError(message);
         toast.error(message);
         return;
@@ -156,14 +157,17 @@ export default function RegisterPage() {
                     onChange={update("program")}
                   />
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <PasswordInput
-                      id="password"
-                      required
-                      autoComplete="new-password"
-                      label="Password"
-                      value={form.password}
-                      onChange={update("password")}
-                    />
+                    <div className="space-y-1.5">
+                      <PasswordInput
+                        id="password"
+                        required
+                        autoComplete="new-password"
+                        label="Password"
+                        value={form.password}
+                        onChange={update("password")}
+                      />
+                      <p className="text-xs text-muted-foreground">Use at least 8 characters.</p>
+                    </div>
                     <PasswordInput
                       id="confirmPassword"
                       required
@@ -173,10 +177,7 @@ export default function RegisterPage() {
                       onChange={update("confirmPassword")}
                     />
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Use at least 8 characters for your password.
-                  </p>
-                  <Button type="submit" className="h-11 w-full text-sm font-semibold" disabled={submitting}>
+                  <Button type="submit" className="min-h-11 w-full text-sm font-semibold" disabled={submitting}>
                     {submitting ? "Submitting..." : "Create student account"}
                   </Button>
                 </fieldset>

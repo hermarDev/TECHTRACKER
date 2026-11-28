@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
 
@@ -18,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatSafeDate } from "@/lib/task-format";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import type { Role } from "@/lib/types";
 import {
   Table,
@@ -28,7 +30,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-type User = { id: string; fullName: string; email: string; role: Role };
+type User = { id: string; fullName: string; email: string; role: Role; status?: string };
 type TaskTemplate = { title: string; category: string; instructions: string };
 type TaskOptions = {
   taskCategories: string[];
@@ -63,6 +65,7 @@ function OriginBadge({ origin }: { origin: Task["origin"] }) {
 }
 
 export default function TasksPage() {
+  const router = useRouter();
   const [user, setUser] = React.useState<User | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [page, setPage] = React.useState(1);
@@ -73,6 +76,9 @@ export default function TasksPage() {
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
   const [refreshKey, setRefreshKey] = React.useState(0);
+  const [authError, setAuthError] = React.useState<string | null>(null);
+  const [authReloadKey, setAuthReloadKey] = React.useState(0);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
   const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
@@ -97,13 +103,27 @@ export default function TasksPage() {
   React.useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/me", { signal: controller.signal })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => { if (data) setUser(data.user); })
+      .then(async (response) => {
+        if (response.status === 401) {
+          router.replace("/login?session=inactive");
+          return null;
+        }
+        if (!response.ok) throw new Error("Your account could not be verified.");
+        return response.json() as Promise<{ user: User }>;
+      })
+      .then((data) => {
+        if (!data || controller.signal.aborted) return;
+        if (!isActiveAccountStatus(data.user.status)) {
+          router.replace("/login?session=inactive");
+          return;
+        }
+        setUser(data.user);
+      })
       .catch((error: unknown) => {
-        if (error instanceof Error && error.name !== "AbortError") toast.error("Failed to load account");
+        if (error instanceof Error && error.name !== "AbortError") setAuthError(error.message || "Failed to load account.");
       });
     return () => controller.abort();
-  }, []);
+  }, [authReloadKey, router]);
 
   React.useEffect(() => {
     if (!user) return;
@@ -150,9 +170,11 @@ export default function TasksPage() {
   }, [user]);
 
   React.useEffect(() => {
+    if (!user) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsLoading(true);
+      setLoadError(null);
       try {
         const params = new URLSearchParams({
           page: String(page),
@@ -161,7 +183,11 @@ export default function TasksPage() {
           ...(statusFilter && { status: statusFilter }),
           ...(originFilter !== "ALL" && { origin: originFilter }),
         });
-        const response = await fetch(`/api/tasks?${params}`, { signal: controller.signal });
+        const response = await fetch("/api/tasks?" + params.toString(), { signal: controller.signal });
+        if (response.status === 401) {
+          router.replace("/login?session=inactive");
+          return;
+        }
         if (!response.ok) throw new Error("Request failed");
         const data = await response.json() as { items: Task[]; total?: number };
         if (!controller.signal.aborted) {
@@ -169,13 +195,13 @@ export default function TasksPage() {
           setTotal(data.total ?? data.items?.length ?? 0);
         }
       } catch {
-        if (!controller.signal.aborted) toast.error("Failed to load tasks");
+        if (!controller.signal.aborted) setLoadError("Tasks could not be loaded. Check your connection and retry.");
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [page, pageSize, search, statusFilter, originFilter, refreshKey]);
+  }, [user, page, pageSize, search, statusFilter, originFilter, refreshKey, router]);
 
   const handleSelfTaskSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -254,7 +280,22 @@ export default function TasksPage() {
   };
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
-  if (!user) return <main className="p-8">Loading tasks...</main>;
+  if (!user) {
+    return (
+      <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10" role={authError ? undefined : "status"}>
+        {authError ? (
+          <>
+            <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+              {authError}
+            </div>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => { setAuthError(null); setAuthReloadKey((current) => current + 1); }}>
+              Retry loading tasks
+            </Button>
+          </>
+        ) : <p className="text-sm text-muted-foreground">Loading tasks…</p>}
+      </main>
+    );
+  }
 
   return (
     <AppShell
@@ -538,6 +579,13 @@ export default function TasksPage() {
           {isLoading ? (
             <div className="flex items-center justify-center py-8" role="status" aria-label="Loading tasks">
               <Loader2 className="size-8 animate-spin text-muted-foreground" aria-hidden="true" />
+            </div>
+          ) : loadError ? (
+            <div role="alert" className="grid justify-items-center gap-3 py-8 text-center">
+              <p className="text-sm text-destructive">{loadError}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setRefreshKey((current) => current + 1)}>
+                Retry loading tasks
+              </Button>
             </div>
           ) : tasks.length === 0 ? (
             <div className="py-8 text-center text-muted-foreground">No tasks found.</div>

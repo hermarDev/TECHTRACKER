@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Bell, BellRing, CheckCheck, CheckCircle2, CircleAlert, MailOpen } from "lucide-react";
 import type { Role } from "@/lib/types";
@@ -11,6 +12,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 
 type Notification = {
   id: string;
@@ -37,7 +39,8 @@ function formatDateTime(value: string): string {
 }
 
 export default function NotificationsPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const router = useRouter();
+  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [rows, setRows] = React.useState<Notification[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -46,45 +49,62 @@ export default function NotificationsPage() {
   const [unread, setUnread] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(true);
 
   const load = React.useCallback(async () => {
     setError(null);
     try {
       const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
+      if (meRes.status === 401) {
+        router.replace("/login?session=inactive");
         return;
       }
-      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
+      if (!meRes.ok) throw new Error("Your account could not be verified.");
+      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role; status?: string } };
+      if (!isActiveAccountStatus(meBody.user.status)) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       setUser(meBody.user);
     } catch {
       setError("TechTracker could not reach the server. Check your connection and retry.");
     }
-  }, []);
+  }, [router]);
 
   const loadNotifications = React.useCallback(
     async (targetPage: number, targetSize: number, unreadOnlyFilter: boolean) => {
-      const res = await fetch(
-        `/api/notifications?page=${targetPage}&pageSize=${targetSize}${unreadOnlyFilter ? "&unreadOnly=true" : ""}`,
-      );
-      if (!res.ok) {
-        toast.error("Notifications could not be loaded.");
-        return;
+      setIsLoading(true);
+      setError(null);
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
+      if (unreadOnlyFilter) params.set("unreadOnly", "true");
+      try {
+        const res = await fetch("/api/notifications?" + params.toString());
+        if (res.status === 401) {
+          router.replace("/login?session=inactive");
+          return;
+        }
+        if (!res.ok) throw new Error("Notifications could not be loaded. Please retry.");
+        const body = (await res.json()) as {
+          data: Notification[];
+          page: number;
+          pageSize: number;
+          total: number;
+          unread: number;
+        };
+        setRows(body.data);
+        setPage(body.page);
+        setPageSize(body.pageSize);
+        setTotal(body.total);
+        setUnread(body.unread);
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Notifications could not be loaded.";
+        setError(message);
+        toast.error(message);
+      } finally {
+        setIsLoading(false);
       }
-      const body = (await res.json()) as {
-        data: Notification[];
-        page: number;
-        pageSize: number;
-        total: number;
-        unread: number;
-      };
-      setRows(body.data);
-      setPage(body.page);
-      setPageSize(body.pageSize);
-      setTotal(body.total);
-      setUnread(body.unread);
     },
-    [],
+    [router],
   );
 
   React.useEffect(() => {
@@ -95,11 +115,12 @@ export default function NotificationsPage() {
   }, [load]);
 
   React.useEffect(() => {
+    if (!user) return;
     const loadData = async () => {
       void loadNotifications(page, pageSize, unreadOnly);
     };
     loadData();
-  }, [loadNotifications, page, pageSize, unreadOnly]);
+  }, [loadNotifications, page, pageSize, unreadOnly, user]);
 
   const markRead = async (ids: string[], all = false) => {
     if (!all && ids.length === 0) return;
@@ -111,6 +132,10 @@ export default function NotificationsPage() {
         body: JSON.stringify(all ? { all: true } : { ids }),
       });
       const body = (await res.json()) as { error?: string; markedRead?: number };
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       if (!res.ok) {
         toast.error(body.error ?? "Notifications could not be marked as read.");
         return;
@@ -127,6 +152,16 @@ export default function NotificationsPage() {
   };
 
   if (!user) {
+    if (error) {
+      return (
+        <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10">
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">{error}</div>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>
+            Retry loading notifications
+          </Button>
+        </main>
+      );
+    }
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
         <p className="text-sm text-muted-foreground">Loading notifications…</p>
@@ -189,7 +224,16 @@ export default function NotificationsPage() {
         </section>
 
         <section aria-label="Notification inbox" className="grid gap-3">
-          {visible.length === 0 ? (
+          {error ? (
+            <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
+              <p className="text-sm text-destructive">{error}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadNotifications(page, pageSize, unreadOnly)}>
+                Retry loading notifications
+              </Button>
+            </div>
+          ) : isLoading ? (
+            <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading notifications…</p>
+          ) : visible.length === 0 ? (
             <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
               {unreadOnly
                 ? "No unread notifications — you are all caught up."

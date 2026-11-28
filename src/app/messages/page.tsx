@@ -5,14 +5,17 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   BellRing,
   CircleAlert,
   CheckCircle2,
   Layers,
+  Loader2,
   MessageSquarePlus,
   Paperclip,
+  RefreshCw,
   Send,
   ShieldOff,
   UserRound,
@@ -21,6 +24,7 @@ import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { InlineError } from "@/components/shell/InlineError";
@@ -32,7 +36,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // Charter: <= 5 MB uploads
 const ACCEPTED_UPLOAD_MIMES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 
-type Me = { id: string; fullName: string; email: string; role: Role };
+type Me = { id: string; fullName: string; email: string; role: Role; status?: string };
 type ConversationMessage = {
   id: string;
   body: string;
@@ -51,6 +55,17 @@ type Conversation = {
   batch: { id: string; name: string; section: string } | null;
   members: { user?: { id: string; fullName: string; email: string; role: string } }[];
   messages: ConversationMessage[];
+};
+type ThreadHistory = {
+  messages: ConversationMessage[];
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+type ThreadHistoryResponse = {
+  conversationId: string;
+  items: ConversationMessage[];
+  hasMore: boolean;
+  nextCursor: string | null;
 };
 type AdminBatch = { id: string; name: string; section: string };
 type DirectoryStudent = { id: string; fullName: string; email: string };
@@ -92,15 +107,23 @@ function conversationPreview(conversation: Conversation): string {
 }
 
 export default function MessagesPage() {
+  const router = useRouter();
   const [me, setMe] = React.useState<Me | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
+  const [threadHistoryById, setThreadHistoryById] = React.useState<Record<string, ThreadHistory>>({});
   const [conversationTotal, setConversationTotal] = React.useState(0);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [conversationPage, setConversationPage] = React.useState(1);
+  const [conversationRefreshKey, setConversationRefreshKey] = React.useState(0);
   const threadRef = React.useRef<HTMLElement>(null);
-  const messagesEndRef = React.useRef<HTMLElement>(null);
+  const threadScrollRef = React.useRef<HTMLOListElement>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [isConversationLoading, setIsConversationLoading] = React.useState(true);
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [isRefreshingThread, setIsRefreshingThread] = React.useState(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = React.useState(false);
+  const [threadError, setThreadError] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState(false);
   const [attachment, setAttachment] = React.useState<File | null>(null);
   const [composerError, setComposerError] = React.useState("");
@@ -122,15 +145,21 @@ export default function MessagesPage() {
 
   const isAdmin = me?.role === "ADMIN";
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (targetPage = conversationPage) => {
     setError(null);
+    setIsConversationLoading(true);
     try {
       const meRes = await fetch("/api/auth/me");
       if (!meRes.ok) {
         setError("Your session expired. Please sign in again.");
+        router.replace("/login?session=inactive");
         return;
       }
       const meBody = (await meRes.json()) as { user: Me };
+      if (!isActiveAccountStatus(meBody.user.status)) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       setMe(meBody.user);
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
@@ -142,7 +171,12 @@ export default function MessagesPage() {
         // Notification badge is best-effort in the local prototype.
       }
       if (meBody.user.role === "SUPERADMIN") return; // Charter 160/199: no chat data for SuperAdmin.
-      const res = await fetch("/api/messages?page=" + conversationPage + "&pageSize=5");
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: "5" });
+      const res = await fetch("/api/messages?" + params.toString());
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
         setError(body.error ?? "Conversations could not be loaded.");
@@ -153,42 +187,107 @@ export default function MessagesPage() {
         total?: number;
       };
       setConversationTotal(body.total ?? body.conversations.length);
-      setConversations((current) =>
-        conversationPage > 1
-          ? [...current, ...body.conversations.filter(
-              (item) => !current.some((existing) => existing.id === item.id)
-            )]
-          : body.conversations
-      );
+      setConversations((current) => mergePageById(current, body.conversations, targetPage));
+      setThreadError(null);
       setSelectedId((current) => current ?? body.conversations[0]?.id ?? null);
     } catch {
       setError("TechTracker could not reach the server. Check your connection and retry.");
+    } finally {
+      setIsConversationLoading(false);
     }
-  }, [conversationPage]);
+  }, [conversationPage, router]);
 
   React.useEffect(() => {
     const loadData = async () => {
       void load();
     };
     loadData();
-  }, [load]);
+  }, [conversationRefreshKey, load]);
+
+  const readThreadPage = React.useCallback(
+    async (conversationId: string, before?: string, signal?: AbortSignal) => {
+      const params = new URLSearchParams({ conversationId, pageSize: "25" });
+      if (before) params.set("before", before);
+      const response = await fetch("/api/messages?" + params.toString(), { signal });
+      if (response.status === 401) {
+        router.replace("/login?session=inactive");
+        throw new Error("Your session expired. Please sign in again.");
+      }
+      const body = (await response.json().catch(() => ({}))) as Partial<ThreadHistoryResponse> & { error?: string };
+      if (!response.ok || body.conversationId !== conversationId || !Array.isArray(body.items)) {
+        throw new Error(body.error ?? "Message history could not be loaded.");
+      }
+      return body as ThreadHistoryResponse;
+    },
+    [router],
+  );
 
   React.useEffect(() => {
-    const scrollToBottom = () => {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    };
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          scrollToBottom();
+    if (!selectedId || !me || me.role === "SUPERADMIN") return;
+    const controller = new AbortController();
+    let active = true;
+    void readThreadPage(selectedId, undefined, controller.signal)
+      .then((body) => {
+        if (!active) return;
+        setThreadHistoryById((current) => ({
+          ...current,
+          [selectedId]: {
+            messages: body.items.slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+            hasMore: body.hasMore === true,
+            nextCursor: body.nextCursor ?? null,
+          },
+        }));
+        window.requestAnimationFrame(() => {
+          const list = threadScrollRef.current;
+          if (list) list.scrollTop = list.scrollHeight;
+        });
+      })
+      .catch((cause: unknown) => {
+        if (active && !(cause instanceof Error && cause.name === "AbortError")) {
+          setThreadError(cause instanceof Error ? cause.message : "Message history could not be loaded.");
         }
-      },
-      { root: messagesEndRef.current }
-    );
-    const target = messagesEndRef.current;
-    if (target) observer.observe(target);
-    return () => observer.disconnect();
-  }, [selectedId]);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [me, readThreadPage, selectedId]);
+
+  const refreshThread = React.useCallback(
+    async (conversationId: string) => {
+      setIsRefreshingThread(true);
+      setThreadError(null);
+      try {
+        const body = await readThreadPage(conversationId);
+        setThreadHistoryById((current) => {
+          const existing = current[conversationId];
+          return {
+            ...current,
+            [conversationId]: {
+              messages: mergeThreadMessages(existing?.messages ?? [], body.items),
+              hasMore: body.hasMore || existing?.hasMore === true,
+              nextCursor: existing?.nextCursor ?? body.nextCursor ?? null,
+            },
+          };
+        });
+      } catch (cause) {
+        setThreadError(cause instanceof Error ? cause.message : "Message history could not be loaded.");
+      } finally {
+        setIsRefreshingThread(false);
+      }
+    },
+    [readThreadPage],
+  );
+
+  const refreshInbox = async () => {
+    setIsRefreshing(true);
+    try {
+      await load();
+      if (selectedId) await refreshThread(selectedId);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const selected = conversations.find((c) => c.id === selectedId) ?? null;
   const composer = useDraftForm<{ body: string }>(
@@ -273,6 +372,7 @@ export default function MessagesPage() {
       composer.clearDraft();
       setAttachment(null);
       await load();
+      await refreshThread(selected.id);
     } catch {
       toast.error("Message could not be sent. Check your connection and retry.");
     } finally {
@@ -319,8 +419,13 @@ export default function MessagesPage() {
       setPickerBody("");
       setPickerBatchId("");
       setPickerStudentIds([]);
-      if (payload.conversation?.id) setSelectedId(payload.conversation.id);
-      await load();
+      if (payload.conversation?.id) {
+        setThreadError(null);
+        setSelectedId(payload.conversation.id);
+      }
+      setConversations([]);
+      setConversationPage(1);
+      setConversationRefreshKey((current) => current + 1);
     } catch {
       setPickerError("The message server could not be reached. Try again.");
     } finally {
@@ -392,7 +497,45 @@ export default function MessagesPage() {
     );
   }
 
-  const threadMessages = selected ? [...selected.messages].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : [];
+  const selectedHistory = selected ? threadHistoryById[selected.id] : undefined;
+  const isThreadLoading = isRefreshingThread || Boolean(selected && !selectedHistory && !threadError);
+  const threadMessages = selected
+    ? selectedHistory?.messages ?? [...selected.messages].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    : [];
+
+  const loadOlderMessages = async () => {
+    if (!selected || !selectedHistory?.nextCursor || isLoadingOlderMessages) return;
+    const conversationId = selected.id;
+    const list = threadScrollRef.current;
+    const previousTop = list?.scrollTop ?? 0;
+    const previousHeight = list?.scrollHeight ?? 0;
+    setIsLoadingOlderMessages(true);
+    setThreadError(null);
+    try {
+      const body = await readThreadPage(conversationId, selectedHistory.nextCursor);
+      setThreadHistoryById((current) => {
+        const existing = current[conversationId];
+        return {
+          ...current,
+          [conversationId]: {
+            messages: mergeThreadMessages(body.items, existing?.messages ?? []),
+            hasMore: body.hasMore,
+            nextCursor: body.nextCursor ?? null,
+          },
+        };
+      });
+      window.requestAnimationFrame(() => {
+        const currentList = threadScrollRef.current;
+        if (currentList) {
+          currentList.scrollTop = previousTop + currentList.scrollHeight - previousHeight;
+        }
+      });
+    } catch (cause) {
+      setThreadError(cause instanceof Error ? cause.message : "Older messages could not be loaded.");
+    } finally {
+      setIsLoadingOlderMessages(false);
+    }
+  };
 
   return (
     <AppShell
@@ -411,7 +554,13 @@ export default function MessagesPage() {
         {/* Conversation list */}
         <section aria-label="Conversations" className="flex min-h-0 w-full min-w-0 flex-col rounded-xl border border-border bg-card shadow-xs">
           <div className="border-b border-border px-4 py-3">
-            <h2 className="text-sm font-semibold">Conversations</h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold">Conversations</h2>
+              <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={isRefreshing || isConversationLoading} onClick={() => void refreshInbox()}>
+                <RefreshCw className={isRefreshing ? "size-4 animate-spin" : "size-4"} />
+                {isRefreshing ? "Refreshing…" : "Refresh"}
+              </Button>
+            </div>
             <p className="text-xs text-muted-foreground tabular-ledger">
               {conversations.length} thread{conversations.length === 1 ? "" : "s"}
             </p>
@@ -430,6 +579,7 @@ export default function MessagesPage() {
                     type="button"
                     aria-current={selectedId === conversation.id ? "true" : undefined}
                     onClick={() => {
+                      setThreadError(null);
                       setSelectedId(conversation.id);
                       if (window.matchMedia("(max-width: 1023px)").matches) threadRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }}
@@ -465,8 +615,9 @@ export default function MessagesPage() {
                 <li key="load-older">
                   <button
                     type="button"
+                    disabled={isConversationLoading}
                     onClick={() => setConversationPage((prev) => prev + 1)}
-                    className="w-full px-4 py-3 text-left text-xs text-muted-foreground hover:underline">
+                    className="min-h-11 w-full px-4 py-3 text-left text-xs text-muted-foreground hover:underline disabled:opacity-60">
                     Load older conversations
                   </button>
                 </li>
@@ -492,8 +643,27 @@ export default function MessagesPage() {
                 </p>
               </div>
 
-              <ol className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-                {threadMessages.length === 0 && (
+              <ol ref={threadScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+                {selectedHistory?.hasMore && selectedHistory.nextCursor && (
+                  <li className="flex justify-center">
+                    <Button type="button" variant="outline" className="min-h-11" disabled={isLoadingOlderMessages} onClick={() => void loadOlderMessages()}>
+                      {isLoadingOlderMessages && <Loader2 className="size-4 animate-spin" />}
+                      {isLoadingOlderMessages ? "Loading older messages…" : "Load older messages"}
+                    </Button>
+                  </li>
+                )}
+                {threadError && (
+                  <li>
+                    <div role="alert" className="grid gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                      <p>{threadError}</p>
+                      <Button type="button" variant="outline" className="min-h-11 w-fit" onClick={() => void refreshThread(selected.id)}>Retry message history</Button>
+                    </div>
+                  </li>
+                )}
+                {isThreadLoading && threadMessages.length === 0 && (
+                  <li className="text-sm text-muted-foreground" role="status">Loading messages…</li>
+                )}
+                {threadMessages.length === 0 && !isThreadLoading && !threadError && (
                   <li className="text-sm text-muted-foreground">No messages in this thread yet.</li>
                 )}
                 {threadMessages.map((message) => {

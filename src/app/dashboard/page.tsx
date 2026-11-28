@@ -9,7 +9,7 @@ import { redirect } from "next/navigation";
 export default async function DashboardPage() {
   const session = await getBackendSession();
   if (!session) {
-    redirect("/login");
+    redirect("/login?session=inactive");
     return null;
   }
   redirect(roleDashboardPath(session.role));

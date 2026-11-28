@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Search, Wrench } from "lucide-react";
 import type { Role } from "@/lib/types";
@@ -9,6 +10,7 @@ import type { Role } from "@/lib/types";
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -55,7 +57,8 @@ function withPhotoCount(rows: InspectionRow[]): number {
 }
 
 export default function InspectionsPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const router = useRouter();
+  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [rooms, setRooms] = React.useState<Room[]>([]);
   const [allowOpenLabInspections, setAllowOpenLabInspections] = React.useState(false);
@@ -65,6 +68,8 @@ export default function InspectionsPage() {
   const [total, setTotal] = React.useState(0);
   const [statusFilter, setStatusFilter] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
+  const [queueError, setQueueError] = React.useState<string | null>(null);
+  const [isLoadingInspections, setIsLoadingInspections] = React.useState(true);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = React.useState<InspectionRow | null>(null);
   const [roomSearch, setRoomSearch] = React.useState("");
@@ -102,23 +107,30 @@ export default function InspectionsPage() {
   const load = React.useCallback(async () => {
     setError(null);
     try {
-      const [meRes, roomsRes] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch("/api/inspections/rooms"),
-      ]);
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
+      const meRes = await fetch("/api/auth/me");
+      if (meRes.status === 401) {
+        router.replace("/login?session=inactive");
         return;
       }
-      const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-      if (roomsRes.ok) {
+      if (!meRes.ok) throw new Error("Your account could not be verified.");
+      const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role; status?: string } };
+      if (!isActiveAccountStatus(me.user.status)) {
+        router.replace("/login?session=inactive");
+        return;
+      }
+      setUser(me.user);
+      const roomsRes = await fetch("/api/inspections/rooms");
+      if (roomsRes.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
+      if (!roomsRes.ok) {
+        setError("Laboratory rooms could not be loaded. Please retry.");
+      } else {
         const body = (await roomsRes.json()) as { rooms: Room[]; allowOpenLabInspections?: boolean };
         setRooms(body.rooms ?? []);
         setAllowOpenLabInspections(body.allowOpenLabInspections === true);
-      } else {
-        setError("Laboratory rooms could not be loaded. Please retry.");
       }
-      setUser(me.user);
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
         if (notifRes.ok) {
@@ -131,29 +143,38 @@ export default function InspectionsPage() {
     } catch {
       setError("TechTracker could not reach the server. Check your connection and retry.");
     }
-  }, []);
+  }, [router]);
 
   const loadInspections = React.useCallback(
     async (targetPage: number, targetSize: number, status: string) => {
+      setIsLoadingInspections(true);
+      setQueueError(null);
       const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
       if (status) params.set("status", status);
-      const res = await fetch(`/api/inspections?${params.toString()}`);
-      if (!res.ok) {
-        toast.error("Could not load the inspection queue.");
-        return;
+      try {
+        const res = await fetch("/api/inspections?" + params.toString());
+        if (res.status === 401) {
+          router.replace("/login?session=inactive");
+          return;
+        }
+        if (!res.ok) throw new Error("Could not load the inspection queue. Please retry.");
+        const body = (await res.json()) as {
+          data: InspectionRow[];
+          page: number;
+          pageSize: number;
+          total: number;
+        };
+        setRows(body.data);
+        setPage(body.page);
+        setPageSize(body.pageSize);
+        setTotal(body.total);
+      } catch (cause) {
+        setQueueError(cause instanceof Error ? cause.message : "Could not load the inspection queue.");
+      } finally {
+        setIsLoadingInspections(false);
       }
-      const body = (await res.json()) as {
-        data: InspectionRow[];
-        page: number;
-        pageSize: number;
-        total: number;
-      };
-      setRows(body.data);
-      setPage(body.page);
-      setPageSize(body.pageSize);
-      setTotal(body.total);
     },
-    [],
+    [router],
   );
 
   React.useEffect(() => {
@@ -164,29 +185,46 @@ export default function InspectionsPage() {
   }, [load]);
 
   React.useEffect(() => {
+    if (!user) return;
     const loadData = async () => {
       void loadInspections(page, pageSize, statusFilter);
     };
     loadData();
-  }, [loadInspections, page, pageSize, statusFilter]);
+  }, [loadInspections, page, pageSize, statusFilter, user]);
 
   const review = async (id: string) => {
     setBusyId(id);
     try {
       const res = await fetch(`/api/inspections/${id}/review`, { method: "POST" });
       const body = (await res.json()) as { error?: string };
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
       if (!res.ok) {
         toast.error(body.error ?? "Review could not be recorded.");
         return;
       }
       toast.success("Inspection marked as Reviewed.");
       await loadInspections(page, pageSize, statusFilter);
+    } catch {
+      toast.error("Review could not be recorded. Check your connection and retry.");
     } finally {
       setBusyId(null);
     }
   };
 
   if (!user) {
+    if (error) {
+      return (
+        <main className="mx-auto grid min-h-screen max-w-lg content-center gap-4 px-4 py-10">
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">{error}</div>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>
+            Retry loading lab inspections
+          </Button>
+        </main>
+      );
+    }
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
         <p className="text-sm text-muted-foreground">Loading lab inspections…</p>
@@ -373,12 +411,23 @@ export default function InspectionsPage() {
             </div>
           </div>
 
-          {rows.length === 0 ? (
+          {queueError ? (
+            <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
+              <p className="text-sm text-destructive">{queueError}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadInspections(page, pageSize, statusFilter)}>
+                Retry loading inspections
+              </Button>
+            </div>
+          ) : isLoadingInspections ? (
+            <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading inspections…</p>
+          ) : rows.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
               <ClipboardList className="size-8 text-muted-foreground" aria-hidden="true" />
               <p className="text-sm font-medium">No inspections recorded yet</p>
               <p className="text-sm text-muted-foreground">
-                Open a room checklist above to submit the first audit.
+                {statusFilter
+                  ? "No inspections match the selected status."
+                  : "Open a room checklist above to submit the first audit."}
               </p>
             </div>
           ) : (
