@@ -8,6 +8,8 @@ import {
   Activity,
   Bell,
   CalendarClock,
+  CheckCheck,
+  ChevronDown,
   ClipboardCheck,
   FileBarChart2,
   Home,
@@ -22,6 +24,13 @@ import {
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { cn } from "cn";
@@ -107,24 +116,73 @@ export function AppShell({
   const router = useRouter();
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
+  const [notifOpen, setNotifOpen] = React.useState(false);
+  const [notifBusy, setNotifBusy] = React.useState(false);
+  const [recentNotifs, setRecentNotifs] = React.useState<Array<{
+    id: string;
+    title: string;
+    body: string;
+    link: string | null;
+    isRead: boolean;
+    createdAt: string;
+  }>>([]);
   const [fallbackUnread, setFallbackUnread] = React.useState(0);
+
+  const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch("/api/notifications?page=1&pageSize=5", { signal });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (signal?.aborted) return;
+      const list = Array.isArray(data.data ?? data.items) ? (data.data ?? data.items) : [];
+      setRecentNotifs(list.slice(0, 5));
+      if (unreadNotifications === undefined) {
+        setFallbackUnread(typeof data.unread === "number" ? data.unread : list.filter((item: { isRead: boolean }) => !item.isRead).length);
+      }
+    } catch { /* An unavailable count must not block navigation. */ }
+  }, [unreadNotifications]);
+
   React.useEffect(() => {
-    if (unreadNotifications !== undefined) return;
     const controller = new AbortController();
-    const refresh = async () => {
-      try {
-        const response = await fetch("/api/notifications?page=1&pageSize=50", { signal: controller.signal });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (!controller.signal.aborted) setFallbackUnread(typeof data.unread === "number" ? data.unread : (data.data ?? data.items ?? []).filter((item: { isRead: boolean }) => !item.isRead).length);
-      } catch { /* An unavailable count must not block navigation. */ }
-    };
-    void refresh();
-    const onVisibility = () => { if (document.visibilityState === "visible") void refresh(); };
+    void fetchNotifications(controller.signal);
+    const onVisibility = () => { if (document.visibilityState === "visible") void fetchNotifications(controller.signal); };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [unreadNotifications]);
+  }, [fetchNotifications]);
+
   const unread = unreadNotifications ?? fallbackUnread;
+
+  const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
+    if (!item.isRead) {
+      setRecentNotifs((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
+      setFallbackUnread((prev) => Math.max(0, prev - 1));
+      void fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [item.id] }),
+      });
+    }
+    setNotifOpen(false);
+    router.push(item.link || "/notifications");
+  };
+
+  const markAllRead = async () => {
+    if (notifBusy || unread === 0) return;
+    setNotifBusy(true);
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      if (res.ok) {
+        setRecentNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+        setFallbackUnread(0);
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
   const navItems = React.useMemo(() => getNavForRole(user.role), [user.role]);
   const mobilePrimary = navItems.slice(0, 4);
   const mobileOverflow = navItems.slice(4);
@@ -233,26 +291,119 @@ export function AppShell({
             <span className="truncate">{title}</span>
           </div>
           <div className="flex min-w-0 max-w-full flex-nowrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal">
-            <Link
-              href="/notifications"
-              aria-label={`Notifications (${unread} unread)`}
-              className="relative inline-flex size-10 sm:size-9 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <DropdownMenu
+              open={notifOpen}
+              onOpenChange={(open) => {
+                setNotifOpen(open);
+                if (open) void fetchNotifications();
+              }}
             >
-              <Bell className="size-4" />
-              {unread > 0 && (
-                <span className="absolute right-1 top-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-ledger">
-                  {unread > 99 ? "99+" : unread}
-                </span>
-              )}
-            </Link>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={`Notifications (${unread} unread)`}
+                    className="relative inline-flex size-10 sm:size-9 items-center justify-center rounded-lg border border-border bg-card text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Bell className="size-4" aria-hidden="true" />
+                    {unread > 0 && (
+                      <span className="absolute -right-1 -top-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-ledger">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    )}
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="end" className="w-80 p-0 sm:w-96">
+                <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    Notifications {unread > 0 ? `(${unread})` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void markAllRead()}
+                    disabled={unread === 0 || notifBusy}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-muted disabled:pointer-events-none disabled:opacity-40"
+                  >
+                    <CheckCheck className="size-3.5" aria-hidden="true" />
+                    Mark all read
+                  </button>
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-border">
+                  {recentNotifs.length === 0 ? (
+                    <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                      No notifications yet.
+                    </p>
+                  ) : (
+                    recentNotifs.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => void markNotifRead(item)}
+                        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "mt-1.5 size-2 shrink-0 rounded-full",
+                            item.isRead ? "bg-transparent" : "bg-primary"
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className={cn("truncate text-xs", item.isRead ? "font-normal text-foreground/80" : "font-semibold text-foreground")}>
+                            {item.title}
+                          </p>
+                          <p className="truncate text-[11px] text-muted-foreground">{item.body}</p>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+                <div className="border-t border-border p-1.5">
+                  <Link
+                    href="/notifications"
+                    onClick={() => setNotifOpen(false)}
+                    className="flex w-full items-center justify-center rounded-md py-1.5 text-xs font-medium text-primary hover:bg-muted"
+                  >
+                    View all notifications
+                  </Link>
+                </div>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
             <ThemeToggle />
-            <Link
-              href="/profile"
-              className="hidden h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted sm:inline-flex"
-            >
-              <UserCircle className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Account</span>
-            </Link>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className="hidden h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+                  >
+                    <UserCircle className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Account</span>
+                    <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="end" className="w-60">
+                <div className="px-2 py-1.5">
+                  <p className="truncate text-xs font-semibold text-foreground">{user.fullName}</p>
+                  <p className="truncate text-[11px] text-muted-foreground">{user.email}</p>
+                  <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{roleLabel}</p>
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem render={<Link href="/profile" />}>
+                  <UserCircle className="size-4" aria-hidden="true" />
+                  <span>Account Settings</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" disabled={loggingOut} onClick={handleLogout}>
+                  <LogOut className="size-4" aria-hidden="true" />
+                  <span>{loggingOut ? "Signing out..." : "Log out"}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </header>
 
