@@ -128,31 +128,56 @@ export function AppShell({
     isRead: boolean;
     createdAt: string;
   }>>([]);
-  const [unread, setUnread] = React.useState(unreadNotifications ?? 0);
-
-  React.useEffect(() => {
-    if (unreadNotifications !== undefined) setUnread(unreadNotifications);
-  }, [unreadNotifications]);
+  const [unreadState, setUnreadState] = React.useState({
+    source: unreadNotifications,
+    value: unreadNotifications ?? 0,
+  });
+  if (unreadState.source !== unreadNotifications) {
+    setUnreadState({ source: unreadNotifications, value: unreadNotifications ?? 0 });
+  }
+  const unread = unreadState.value;
+  const setUnread = React.useCallback((update: React.SetStateAction<number>) => {
+    setUnreadState((current) => ({
+      ...current,
+      value: typeof update === "function" ? update(current.value) : update,
+    }));
+  }, []);
 
   const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
     try {
       const response = await fetch("/api/notifications?page=1&pageSize=5", { signal });
-      if (!response.ok) return;
+      if (!response.ok) return null;
       const data = await response.json();
-      if (signal?.aborted) return;
       const list = Array.isArray(data.data ?? data.items) ? (data.data ?? data.items) : [];
-      setRecentNotifs(list.slice(0, 5));
-      setUnread(typeof data.unread === "number" ? data.unread : list.filter((item: { isRead: boolean }) => !item.isRead).length);
-    } catch { /* An unavailable count must not block navigation. */ }
+      return {
+        list: list.slice(0, 5),
+        unread: typeof data.unread === "number"
+          ? data.unread
+          : list.filter((item: { isRead: boolean }) => !item.isRead).length,
+      };
+    } catch {
+      /* An unavailable count must not block navigation. */
+      return null;
+    }
   }, []);
+
+  const refreshNotifications = React.useCallback((signal?: AbortSignal) => {
+    void fetchNotifications(signal).then((result) => {
+      if (!result || signal?.aborted) return;
+      setRecentNotifs(result.list);
+      setUnread(result.unread);
+    });
+  }, [fetchNotifications, setUnread]);
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void fetchNotifications(controller.signal);
-    const onVisibility = () => { if (document.visibilityState === "visible") void fetchNotifications(controller.signal); };
+    refreshNotifications(controller.signal);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshNotifications(controller.signal);
+    };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [fetchNotifications]);
+  }, [refreshNotifications]);
 
   const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
     if (!item.isRead) {
@@ -301,7 +326,7 @@ export function AppShell({
               open={notifOpen}
               onOpenChange={(open) => {
                 setNotifOpen(open);
-                if (open) void fetchNotifications();
+                if (open) refreshNotifications();
               }}
             >
               <DropdownMenuTrigger
