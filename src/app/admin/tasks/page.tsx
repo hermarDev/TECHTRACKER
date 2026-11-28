@@ -5,13 +5,15 @@ import Link from "next/link";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { formatSafeDate } from "@/lib/task-format";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { toast } from "sonner";
 import { Calendar, Loader2, Plus, Users, X } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useDraftForm } from "@/hooks/useDraftForm";
@@ -19,14 +21,6 @@ import { FloatingInput } from "@/components/shell/FloatingInput";
 import { InlineError } from "@/components/shell/InlineError";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 
 type User = { id: string; fullName: string; email: string; role: "ADMIN" | "SUPERADMIN" };
@@ -234,6 +228,28 @@ export default function AdminTasksPage() {
   };
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
+  const taskColumns: ResponsiveTableColumn<Task>[] = [
+    {
+      key: "task",
+      header: "Task",
+      rowHeader: true,
+      render: (task) => (
+        <div className="grid justify-items-start gap-1.5">
+          <Link href={`/admin/tasks/${task.id}`} className="font-medium hover:underline">
+            {task.title}
+          </Link>
+          <div className="flex flex-wrap gap-1.5">
+            {task.origin === "UNASSIGNED" && <Badge variant="secondary">Unassigned</Badge>}
+            {task.assignments.length > 1 && <Badge variant="outline">Group</Badge>}
+          </div>
+        </div>
+      ),
+    },
+    { key: "category", header: "Category", render: (task) => <span className="text-muted-foreground">{task.category}</span> },
+    { key: "assignees", header: <span className="inline-flex items-center gap-1.5"><Users className="size-4" aria-hidden="true" />Assignees</span>, render: (task) => <span className="tabular-ledger">{task.assignments.length}</span> },
+    { key: "deadline", header: <span className="inline-flex items-center gap-1.5"><Calendar className="size-4" aria-hidden="true" />Due date</span>, render: (task) => <span className="tabular-ledger">{formatSafeDate(task.deadline)}</span> },
+    { key: "status", header: "Status", render: (task) => <StatusBadge status={task.assignments[0]?.status ?? "ASSIGNED"} /> },
+  ];
 
   const openOptionsDialog = () => {
     setCategoriesDraft(taskCategories);
@@ -331,7 +347,11 @@ export default function AdminTasksPage() {
 
   return (
     <AppShell user={user} title="Task Assignment & Review" subtitle="Assign technical work and review completion reports.">
-      <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
+      <SectionCard
+        title="Task work queue"
+        description="Assign technical work, track submissions, and open a task to review student reports."
+        contentClassName="space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-end gap-2 pb-4 [&_button]:max-w-full [&_button]:whitespace-normal">
           <Button type="button" variant="outline" onClick={openOptionsDialog}>
             Manage Categories &amp; Presets
@@ -605,11 +625,11 @@ export default function AdminTasksPage() {
             </DialogContent>
           </Dialog>
         </div>
-        <CardContent className="space-y-4">
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
             searchPlaceholder="Search tasks..."
+            searchLabel="Search tasks by title or category"
             filters={(
               <>
               <Select
@@ -620,7 +640,7 @@ export default function AdminTasksPage() {
                 value={statusFilter || "ALL"}
                 onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
               >
-                <SelectTrigger size="sm" className="w-40" aria-label="Filter by status">
+                <SelectTrigger size="sm" className="min-h-11 w-40 sm:min-h-9" aria-label="Filter tasks by status">
                   <SelectValue placeholder="All statuses" />
                 </SelectTrigger>
                 <SelectContent>
@@ -640,7 +660,7 @@ export default function AdminTasksPage() {
                   value={originFilter}
                   onValueChange={(value) => { setPage(1); setOriginFilter((value as TaskOriginFilter | null) ?? "ALL"); }}
                 >
-                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by task origin">
+                  <SelectTrigger size="sm" className="min-h-11 w-40 sm:min-h-9" aria-label="Filter tasks by origin">
                     <SelectValue placeholder="All origins" />
                   </SelectTrigger>
                   <SelectContent>
@@ -654,66 +674,22 @@ export default function AdminTasksPage() {
           />
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="size-8 animate-spin text-muted-foreground" />
-            </div>
+            <EmptyState kind="loading" title="Loading tasks" />
           ) : tasks.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              No tasks found.
-            </div>
+            <EmptyState
+              kind={search || statusFilter || originFilter !== "ALL" ? "filtered" : "empty"}
+              title={search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
+              description={search || statusFilter || originFilter !== "ALL" ? "Change or clear filters to see other tasks." : "Create a task to begin tracking student work."}
+            />
           ) : (
             <>
-              <div className="min-w-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Task</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Users className="size-4" aria-hidden="true" />
-                          Assignees
-                        </span>
-                      </TableHead>
-                      <TableHead>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Calendar className="size-4" aria-hidden="true" />
-                          Due date
-                        </span>
-                      </TableHead>
-                      <TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {tasks.map((task) => {
-                      const status = task.assignments[0]?.status ?? "ASSIGNED";
-                      return (
-                        <TableRow key={task.id}>
-                          <TableCell>
-                            <div className="grid justify-items-start gap-1.5">
-                              <Link href={`/admin/tasks/${task.id}`} className="font-medium hover:underline">
-                                {task.title}
-                              </Link>
-                              <div className="flex flex-wrap gap-1.5">
-                                {task.origin === "UNASSIGNED" && <Badge variant="secondary">Unassigned</Badge>}
-                                {task.assignments.length > 1 && <Badge variant="outline">Group</Badge>}
-                              </div>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">{task.category}</TableCell>
-                          <TableCell className="tabular-ledger">{task.assignments.length}</TableCell>
-                          <TableCell className="tabular-ledger">
-                            {formatSafeDate(task.deadline)}
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={status} />
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
+              <ResponsiveTable
+                caption="Task assignment and review queue"
+                columns={taskColumns}
+                rows={tasks}
+                getRowKey={(task) => task.id}
+                emptyState={<EmptyState kind="filtered" title="No tasks match these filters" />}
+              />
               <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
@@ -725,8 +701,7 @@ export default function AdminTasksPage() {
               </div>
             </>
           )}
-        </CardContent>
-      </section>
+      </SectionCard>
     </AppShell>
   );
 }
