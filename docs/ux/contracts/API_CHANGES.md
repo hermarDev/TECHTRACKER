@@ -1,0 +1,61 @@
+# API Changes — Management UX
+
+Compatibility rule: additions only. Existing paths, request fields, status values,
+and response fields remain unchanged. Role checks continue to enforce preserved
+product scope.
+
+## Planned: `GET /api/attendance/current-duty`
+
+Student-only endpoint. Uses the authenticated student's current database role and
+batch. `serverTime` is an RFC 3339 UTC timestamp; `shiftDate` is the current date
+in Asia/Manila (`YYYY-MM-DD`), calculated by the server.
+
+```json
+{
+  "serverTime": "2026-11-29T03:00:00Z",
+  "shiftDate": "2026-11-29",
+  "openSession": {
+    "id": "attendance-id",
+    "scheduleId": "schedule-id",
+    "timeIn": "2026-11-29T02:00:00Z",
+    "shiftDate": "2026-11-29"
+  },
+  "schedules": [
+    {
+      "id": "schedule-id",
+      "label": "Morning",
+      "startTime": "08:00",
+      "endTime": "16:00",
+      "graceMinutes": 15,
+      "batchId": "batch-id"
+    }
+  ],
+  "canTimeIn": false,
+  "canTimeOut": true,
+  "warning": null
+}
+```
+
+- `openSession` is the most recent unclosed attendance record for the student,
+  including a record from an earlier Manila date. It is `null` when none exists.
+- `schedules` contains active schedules for the student's assigned batch. The
+  current schema has no weekday or date-range fields, so “valid” means active and
+  batch-matched.
+- `canTimeIn` is false when an open session exists, no batch is assigned, or no
+  active batch schedule exists. It remains true outside the schedule window;
+  Time-In is allowed there and recorded as irregular under current policy.
+- `canTimeOut` is true only when `openSession` exists.
+- `warning` is nullable text for a missing schedule or an out-of-window punch;
+  clients display it without replacing server-side validation.
+- Missing/invalid session returns `401`; a non-student role returns `403`.
+- Duplicate open Time-In submissions return `409` and create no second record.
+  Repeated Time-Out remains `409`, protected by the existing row lock.
+
+## Already supported; no addition planned
+
+- `GET /api/tasks?status=...` filters by assignment status. Accepted values:
+  `ASSIGNED`, `IN_PROGRESS`, `SUBMITTED`, `RETURNED`, and `ACCEPTED`.
+- `GET /api/notifications` includes `unread`, a caller-scoped unread total that
+  does not depend on the current page or `unreadOnly` filter.
+
+Both fields already exist in the Rust API and remain backward compatible.
