@@ -517,12 +517,14 @@ async fn reset_password(
         ));
     }
 
+    let pw_hash = hash_password(&b.password)?;
+    let mut tx = state.db.begin().await?;
     // Atomic claim: the token can only be consumed once.
     let claim = sqlx::query(
         "UPDATE \"PasswordResetToken\" SET \"usedAt\"=NOW() WHERE id=$1 AND \"usedAt\" IS NULL",
     )
     .bind(&rec_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     if claim.rows_affected() == 0 {
         return Err(AppError::BadRequest(
@@ -530,9 +532,9 @@ async fn reset_password(
         ));
     }
 
-    let pw_hash = hash_password(&b.password)?;
     sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2")
-        .bind(&pw_hash).bind(&user_id).execute(&state.db).await?;
+        .bind(&pw_hash).bind(&user_id).execute(&mut *tx).await?;
+    tx.commit().await?;
 
     write_audit_log(
         &state,

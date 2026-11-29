@@ -321,11 +321,13 @@ export default function AdminStudentsPage() {
         const result = parse<Record<string, string>>(text, { header: true, skipEmptyLines: true });
         parsed = result.data.map(normalizeRow);
       } else {
-        const XLSX = await import("xlsx");
-        const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: "array" });
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        parsed = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { blankrows: false }).map(normalizeRow);
+        const formData = new FormData();
+        formData.set("file", file);
+        formData.set("previewOnly", "true");
+        const response = await fetch("/api/admin/students/import", { method: "POST", body: formData });
+        const body = (await response.json()) as { rows?: ParsedRow[]; error?: string };
+        if (!response.ok) throw new Error(body.error ?? "The roster could not be previewed.");
+        parsed = body.rows ?? [];
       }
       parsed = parsed.filter((r) => r.email || r.studentIdNo || r.fullName);
       if (parsed.length === 0) {

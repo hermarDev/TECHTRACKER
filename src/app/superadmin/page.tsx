@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   BellRing,
+  CalendarClock,
   CircleAlert,
   FileDown,
   Gavel,
@@ -18,6 +19,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { AdminsPanel } from "./_components/AdminsPanel";
 import { AlertsPanel } from "./_components/AlertsPanel";
 import { AuditPanel } from "./_components/AuditPanel";
@@ -41,6 +43,7 @@ const TAB_META = [
   { value: "audit", label: "Audit Log", icon: ScrollText },
   { value: "rooms", label: "Lab Rooms", icon: Laptop },
   { value: "alerts", label: "Alerts", icon: BellRing },
+  { value: "live-duty", label: "Live Duty", icon: CalendarClock },
 ] as const;
 
 type TabValue = (typeof TAB_META)[number]["value"];
@@ -228,6 +231,7 @@ function SuperAdminContent() {
           {tab === "audit" && <AuditPanel />}
           {tab === "rooms" && <RoomsPanel />}
           {tab === "alerts" && <AlertsPanel overview={overview} />}
+          {tab === "live-duty" && <LiveDutyPanel role="SUPERADMIN" />}
         </section>
       </div>
     </AppShell>

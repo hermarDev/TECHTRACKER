@@ -1104,7 +1104,7 @@ async fn submit(
     }
     let aid: String = assign.try_get("id")?;
     let mut summary: Option<String> = None;
-    let mut keys: Vec<String> = Vec::new();
+    let mut uploads: Vec<(Vec<u8>, &'static str)> = Vec::new();
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -1114,7 +1114,6 @@ async fn submit(
         if name == "summary" {
             summary = field.text().await.ok();
         } else if name == "attachments" {
-            let file_name = field.file_name().map(|s| s.to_string());
             let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
                 .await
                 .map_err(|e| AppError::BadRequest(e.into()))?;
@@ -1129,12 +1128,7 @@ async fn submit(
                     mime
                 )));
             }
-            let key = format!("tasks/{}{}", Uuid::new_v4(), ext);
-            crate::storage::save_bytes(&key, &bytes)
-                .await
-                .map_err(|e| AppError::Internal(e.to_string()))?;
-            let _ = file_name;
-            keys.push(key);
+            uploads.push((bytes, ext));
         }
     }
     let summary = summary.unwrap_or_default().trim().to_string();
@@ -1143,41 +1137,77 @@ async fn submit(
             "Completion summary is required.".into(),
         ));
     }
-    let mut tx = state.db.begin().await?;
-    let upd = sqlx::query(
-        "UPDATE \"TaskAssignment\" SET status='SUBMITTED',\"updatedAt\"=NOW() WHERE id=$1 AND status IN ('IN_PROGRESS','RETURNED')",
-    )
-    .bind(&aid)
-    .execute(&mut *tx)
-    .await?;
-    if upd.rows_affected() == 0 {
-        return Err(AppError::Conflict(
-            "Task is not ready for submission.".into(),
-        ));
+    let keys = uploads
+        .iter()
+        .map(|(_, ext)| format!("tasks/{}{}", Uuid::new_v4(), ext))
+        .collect::<Vec<_>>();
+    for ((bytes, _), key) in uploads.iter().zip(&keys) {
+        if let Err(error) = crate::storage::save_bytes(key, bytes).await {
+            for saved in &keys {
+                let _ = tokio::fs::remove_file(crate::storage::storage_root().join(saved)).await;
+            }
+            return Err(AppError::Internal(error.to_string()));
+        }
     }
-    let v: i32 = sqlx::query(
-        "SELECT COALESCE(MAX(version),0) as v FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1",
-    )
-    .bind(&aid)
-    .fetch_one(&mut *tx)
-    .await?
-    .try_get("v")?;
-    let new_v = v + 1;
+    let keys_val = serde_json::json!(&keys);
     let sid = Uuid::new_v4().to_string();
-    let keys_val = serde_json::json!(keys);
-    sqlx::query("INSERT INTO \"TaskSubmission\" (id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\") VALUES ($1,$2,$3,$4,$5,NOW())")
-        .bind(&sid).bind(&aid).bind(new_v).bind(summary).bind(&keys_val).execute(&mut *tx).await?;
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "TASK_SUBMITTED",
-        "TaskAssignment",
-        &aid,
-        json!({"submissionId": sid, "version": new_v}),
-    )
-    .await
-    .ok();
-    tx.commit().await?;
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            for key in &keys {
+                let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
+            }
+            return Err(error.into());
+        }
+    };
+    let submit_result: Result<()> = async {
+        let upd = sqlx::query(
+            "UPDATE \"TaskAssignment\" SET status='SUBMITTED',\"updatedAt\"=NOW() WHERE id=$1 AND status IN ('IN_PROGRESS','RETURNED')",
+        )
+        .bind(&aid)
+        .execute(&mut *tx)
+        .await?;
+        if upd.rows_affected() == 0 {
+            return Err(AppError::Conflict(
+                "Task is not ready for submission.".into(),
+            ));
+        }
+        let v: i32 = sqlx::query(
+            "SELECT COALESCE(MAX(version),0) as v FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1",
+        )
+        .bind(&aid)
+        .fetch_one(&mut *tx)
+        .await?
+        .try_get("v")?;
+        let new_v = v + 1;
+        sqlx::query("INSERT INTO \"TaskSubmission\" (id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\") VALUES ($1,$2,$3,$4,$5,NOW())")
+            .bind(&sid).bind(&aid).bind(new_v).bind(&summary).bind(&keys_val).execute(&mut *tx).await?;
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(&auth.0.sub),
+            "TASK_SUBMITTED",
+            "TaskAssignment",
+            &aid,
+            json!({"submissionId": sid, "version": new_v}),
+        )
+        .await
+        .ok();
+        Ok(())
+    }
+    .await;
+    if let Err(error) = submit_result {
+        let _ = tx.rollback().await;
+        for key in &keys {
+            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
+        }
+        return Err(error);
+    }
+    if let Err(error) = tx.commit().await {
+        for key in &keys {
+            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
+        }
+        return Err(error.into());
+    }
     let submission = sqlx::query("SELECT id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE id=$1").bind(&sid).fetch_one(&state.db).await?;
     Ok((StatusCode::CREATED, Json(json!({"submission": {
         "id": submission.try_get::<String,_>("id")?,

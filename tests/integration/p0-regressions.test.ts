@@ -357,15 +357,27 @@ describe("C1 attendance photo integrity", () => {
     const student = await createVerifiedStudent("photo-integrity");
     const batch = await batchA();
     await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
-    const schedule = await prisma.schedule.findFirstOrThrow({ where: { batchId: batch.id } });
+    const schedules = await prisma.schedule.findMany({
+      where: { batchId: batch.id, isActive: true },
+      orderBy: { label: "asc" },
+    });
+    expect(schedules.length).toBeGreaterThan(0);
+    const schedule = schedules[0];
     const cookie = await login(student.email);
-    const shiftDate = new Date().toISOString().slice(0, 10);
-    const submit = (action: "TIME_IN" | "TIME_OUT", photo: Buffer, attendanceId?: string) => {
+    const initialDuty = await api("/api/attendance/current-duty", { method: "GET" }, cookie);
+    expect(initialDuty.status).toBe(200);
+    const shiftDate = (await jsonBody(initialDuty)).shiftDate as string;
+    const submit = (
+      action: "TIME_IN" | "TIME_OUT",
+      photo: Buffer,
+      attendanceId?: string,
+      scheduleId = schedule.id
+    ) => {
       const form = new FormData();
       form.set("action", action);
       form.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), `${action.toLowerCase()}.png`);
       if (action === "TIME_IN") {
-        form.set("scheduleId", schedule.id);
+        form.set("scheduleId", scheduleId);
         form.set("shiftDate", shiftDate);
       }
       if (attendanceId) form.set("attendanceId", attendanceId);
@@ -390,14 +402,28 @@ describe("C1 attendance photo integrity", () => {
     expect(storedOut.photoOutHash).toBe(createHash("sha256").update(PNG_ALT).digest("hex"));
     expect((await submit("TIME_IN", PNG_ALT)).status).toBe(400);
 
+    for (const [index, remainingSchedule] of schedules.slice(1).entries()) {
+      const extraTimeIn = Buffer.concat([PNG, Buffer.from(`time-in-${index}`)]);
+      const extraPunch = await submit("TIME_IN", extraTimeIn, undefined, remainingSchedule.id);
+      expect(extraPunch.status).toBe(201);
+      const extraAttendanceId = ((await jsonBody(extraPunch)).receipt as { id: string }).id;
+      const extraTimeOut = Buffer.concat([PNG_ALT, Buffer.from(`time-out-${index}`)]);
+      expect((await submit("TIME_OUT", extraTimeOut, extraAttendanceId)).status).toBe(200);
+    }
+
     const dutyRes = await api("/api/attendance/current-duty", { method: "GET" }, cookie);
     expect(dutyRes.status).toBe(200);
     const dutyBody = await jsonBody(dutyRes);
+    expect(dutyBody).toMatchObject({
+      creditedHours: expect.any(Number),
+      pendingHours: expect.any(Number),
+      allTasksAccepted: true,
+    });
     expect(dutyBody.canTimeIn).toBe(false);
-    expect(dutyBody.completedScheduleIds).toContain(schedule.id);
+    expect(dutyBody.completedScheduleIds).toEqual(expect.arrayContaining(schedules.map(({ id }) => id)));
 
     const freshThirdPng = Buffer.concat([PNG, Buffer.from("00000000", "hex")]);
-    const repeatSameShift = await submit("TIME_IN", freshThirdPng);
+    const repeatSameShift = await submit("TIME_IN", freshThirdPng, undefined, schedule.id);
     expect(repeatSameShift.status).toBe(409);
   });
 

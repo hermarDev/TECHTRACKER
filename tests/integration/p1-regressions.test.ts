@@ -125,6 +125,23 @@ async function batchA() {
   return prisma.batch.findFirstOrThrow({ where: { name: "BSIT-4A Batch 2026-1" } });
 }
 
+async function createLiveDutyShift(studentId: string, batchId: string, label: string) {
+  const schedule = await prisma.schedule.create({
+    data: { batchId, label, startTime: "08:00", endTime: "23:59", graceMinutes: 15 },
+  });
+  const attendance = await prisma.attendanceLog.create({
+    data: {
+      studentId,
+      batchId,
+      scheduleId: schedule.id,
+      shiftDate: todayManilaStart(),
+      timeIn: new Date(),
+      photoInKey: `attendance/${RUN}/${studentId}.png`,
+    },
+  });
+  return { scheduleId: schedule.id, attendanceId: attendance.id };
+}
+
 function todayManilaStart() {
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
   return new Date(`${day}T00:00:00.000Z`);
@@ -355,6 +372,56 @@ describe("A6 failed task submit leaves no file", () => {
     expect(res.status).toBe(409);
     const after = await fs.readdir(dir).catch(() => []);
     expect(after.length).toBe(before.length);
+  });
+
+  it("validates the completion summary before saving attachments", async () => {
+    const student = await createVerifiedStudent("missing-summary");
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const task = await prisma.task.create({
+      data: {
+        title: `A6 summary task ${RUN}`,
+        instructions: "Summary validation",
+        deadline: new Date("2026-12-31T00:00:00Z"),
+        createdById: admin.id,
+      },
+    });
+    await prisma.taskAssignment.create({
+      data: { taskId: task.id, studentId: student.id, status: "IN_PROGRESS" },
+    });
+    const dir = path.join(process.cwd(), ".storage", "tasks");
+    const before = await fs.readdir(dir).catch(() => []);
+    const cookie = await login(student.email);
+    const form = new FormData();
+    form.set("attachments", new Blob([PNG], { type: "image/png" }), "missing-summary.png");
+    const res = await api(
+      `/api/tasks/${task.id}/submit`,
+      { method: "POST", body: form },
+      cookie
+    );
+    expect(res.status).toBe(400);
+    expect((await fs.readdir(dir).catch(() => [])).length).toBe(before.length);
+  });
+});
+
+describe("student roster preview", () => {
+  it("parses a preview without importing student records", async () => {
+    const cookie = await login("coordinator@aclc-mandaue.edu.ph", DEMO_PASSWORD);
+    const csv = "fullName,email,studentIdNo,program,section\nPreview Student,preview-only@test.aclc.edu.ph,PREVIEW-ONLY,BSIT,BSIT-4A";
+    const form = new FormData();
+    form.set("file", new Blob([csv], { type: "text/csv" }), "preview.csv");
+    form.set("previewOnly", "true");
+    const response = await api("/api/admin/students/import", { method: "POST", body: form }, cookie);
+    expect(response.status).toBe(200);
+    expect((await jsonOf(response)).rows).toEqual([
+      expect.objectContaining({
+        fullName: "Preview Student",
+        email: "preview-only@test.aclc.edu.ph",
+        studentIdNo: "PREVIEW-ONLY",
+      }),
+    ]);
+    expect(await prisma.user.findUnique({ where: { email: "preview-only@test.aclc.edu.ph" } })).toBeNull();
   });
 });
 
@@ -1005,6 +1072,188 @@ describe("P1 admin audit scoping", () => {
     } finally {
       await prisma.user.updateMany({ where: { batchId: otherBatch.id }, data: { batchId: null } });
       await prisma.batch.delete({ where: { id: otherBatch.id } });
+    }
+  });
+});
+
+describe("Live duty status", () => {
+  it("returns 403 to students", async () => {
+    const student = await createVerifiedStudent("live-duty-forbidden");
+    const cookie = await login(student.email);
+    const response = await api("/api/admin/live-duty", {}, cookie);
+    expect(response.status).toBe(403);
+  });
+
+  it("scopes Admin rows, includes active work, counts schedules, and applies filters", async () => {
+    const passwordSource = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const adminB = await prisma.user.findUniqueOrThrow({
+      where: { email: "techstaff@aclc-mandaue.edu.ph" },
+    });
+    const batchIds: string[] = [];
+    const studentIds: string[] = [];
+    const attendanceIds: string[] = [];
+    const scheduleIds: string[] = [];
+    const taskIds: string[] = [];
+    let testAdminId: string | null = null;
+
+    try {
+      const testAdmin = await prisma.user.create({
+        data: {
+          email: `p1-live-duty-admin-${RUN}@test.aclc.edu.ph`,
+          passwordHash: passwordSource.passwordHash,
+          fullName: `P1 Live Duty Admin ${RUN}`,
+          role: "ADMIN",
+          status: "ACTIVE",
+        },
+      });
+      testAdminId = testAdmin.id;
+      const ownBatch = await prisma.batch.create({
+        data: {
+          name: `P1 Live Duty Admin ${RUN}`,
+          section: `P1-LD-${RUN}`,
+          academicYear: "2026-2027",
+          isActive: true,
+          coordinatorId: testAdmin.id,
+        },
+      });
+      batchIds.push(ownBatch.id);
+      const otherBatch = await prisma.batch.create({
+        data: {
+          name: `P1 Live Duty Other ${RUN}`,
+          section: `P1-OTHER-${RUN}`,
+          academicYear: "2026-2027",
+          isActive: true,
+          coordinatorId: adminB.id,
+        },
+      });
+      batchIds.push(otherBatch.id);
+
+      const activeStudent = await createVerifiedStudent("live-duty-active");
+      const idleStudent = await createVerifiedStudent("live-duty-idle");
+      const otherStudent = await createVerifiedStudent("live-duty-other-batch");
+      studentIds.push(activeStudent.id, idleStudent.id, otherStudent.id);
+      await prisma.user.updateMany({
+        where: { id: { in: [activeStudent.id, idleStudent.id] } },
+        data: { batchId: ownBatch.id },
+      });
+      await prisma.user.update({ where: { id: otherStudent.id }, data: { batchId: otherBatch.id } });
+
+      const activeLabel = `P1-Morning-${RUN}`;
+      const idleLabel = `P1-Evening-${RUN}`;
+      const otherLabel = `P1-Other-${RUN}`;
+      const activeShift = await createLiveDutyShift(activeStudent.id, ownBatch.id, activeLabel);
+      const idleShift = await createLiveDutyShift(idleStudent.id, ownBatch.id, idleLabel);
+      const otherShift = await createLiveDutyShift(otherStudent.id, otherBatch.id, otherLabel);
+      attendanceIds.push(activeShift.attendanceId, idleShift.attendanceId, otherShift.attendanceId);
+      scheduleIds.push(activeShift.scheduleId, idleShift.scheduleId, otherShift.scheduleId);
+
+      const task = await prisma.task.create({
+        data: {
+          title: `P1 Live Duty Task ${RUN}`,
+          instructions: "Current work regression fixture",
+          deadline: new Date("2026-12-31T00:00:00Z"),
+          batchId: ownBatch.id,
+          createdById: testAdmin.id,
+          targetLab: "Lab 1",
+        },
+      });
+      taskIds.push(task.id);
+      await prisma.taskAssignment.create({
+        data: { taskId: task.id, studentId: activeStudent.id, status: "IN_PROGRESS" },
+      });
+
+      const cookie = await login(testAdmin.email, DEMO_PASSWORD);
+      const response = await api("/api/admin/live-duty", {}, cookie);
+      expect(response.status).toBe(200);
+      const body = (await jsonOf(response)) as {
+        summary: {
+          onDutyTotal: number;
+          expectedActiveStudents: number;
+          idleCount: number;
+          bySchedule: Array<{ label: string; count: number }>;
+        };
+        items: Array<{
+          attendanceId: string;
+          student: { id: string };
+          activeTask: { id: string; status: string; targetLab: string | null } | null;
+        }>;
+      };
+      expect(body.summary).toMatchObject({ onDutyTotal: 2, expectedActiveStudents: 2, idleCount: 1 });
+      expect(body.summary.bySchedule).toContainEqual({ label: activeLabel, count: 1 });
+      expect(body.summary.bySchedule).toContainEqual({ label: idleLabel, count: 1 });
+      expect(body.items.map((item) => item.student.id)).toEqual(expect.arrayContaining([activeStudent.id, idleStudent.id]));
+      expect(body.items.map((item) => item.student.id)).not.toContain(otherStudent.id);
+      expect(body.items.find((item) => item.student.id === activeStudent.id)?.activeTask).toEqual(
+        expect.objectContaining({ id: task.id, status: "IN_PROGRESS", targetLab: "Lab 1" }),
+      );
+
+      const scheduleResponse = await api(
+        `/api/admin/live-duty?scheduleLabel=${encodeURIComponent(activeLabel)}`,
+        {},
+        cookie,
+      );
+      expect(scheduleResponse.status).toBe(200);
+      const scheduleBody = (await jsonOf(scheduleResponse)) as { items: Array<{ student: { id: string } }> };
+      expect(scheduleBody.items.map((item) => item.student.id)).toEqual([activeStudent.id]);
+
+      const idleResponse = await api("/api/admin/live-duty?idleOnly=true", {}, cookie);
+      expect(idleResponse.status).toBe(200);
+      const idleBody = (await jsonOf(idleResponse)) as {
+        items: Array<{ student: { id: string }; activeTask: unknown }>;
+      };
+      expect(idleBody.items.map((item) => item.student.id)).toEqual([idleStudent.id]);
+      expect(idleBody.items.every((item) => item.activeTask === null)).toBe(true);
+    } finally {
+      if (taskIds.length) {
+        await prisma.taskAssignment.deleteMany({ where: { taskId: { in: taskIds } } });
+        await prisma.task.deleteMany({ where: { id: { in: taskIds } } });
+      }
+      if (attendanceIds.length) await prisma.attendanceLog.deleteMany({ where: { id: { in: attendanceIds } } });
+      if (scheduleIds.length) await prisma.schedule.deleteMany({ where: { id: { in: scheduleIds } } });
+      if (studentIds.length) await prisma.user.deleteMany({ where: { id: { in: studentIds } } });
+      if (batchIds.length) await prisma.batch.deleteMany({ where: { id: { in: batchIds } } });
+      if (testAdminId) await prisma.user.deleteMany({ where: { id: testAdminId } });
+    }
+  });
+
+  it("lets SuperAdmins see active shifts across coordinators", async () => {
+    const adminB = await prisma.user.findUniqueOrThrow({
+      where: { email: "techstaff@aclc-mandaue.edu.ph" },
+    });
+    const batch = await prisma.batch.create({
+      data: {
+        name: `P1 Live Duty SuperAdmin ${RUN}`,
+        section: `P1-SUPER-${RUN}`,
+        academicYear: "2026-2027",
+        isActive: true,
+        coordinatorId: adminB.id,
+      },
+    });
+    let studentId: string | null = null;
+    let attendanceId: string | null = null;
+    let scheduleId: string | null = null;
+
+    try {
+      const student = await createVerifiedStudent("live-duty-superadmin");
+      studentId = student.id;
+      await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+      const shift = await createLiveDutyShift(student.id, batch.id, `P1-Super-${RUN}`);
+      attendanceId = shift.attendanceId;
+      scheduleId = shift.scheduleId;
+
+      const cookie = await login("superadmin@aclc-mandaue.edu.ph", DEMO_PASSWORD);
+      const response = await api("/api/admin/live-duty", {}, cookie);
+      expect(response.status).toBe(200);
+      const body = (await jsonOf(response)) as { items: Array<{ student: { id: string }; batch: { id: string } }> };
+      const item = body.items.find((row) => row.student.id === student.id);
+      expect(item?.batch.id).toBe(batch.id);
+    } finally {
+      if (attendanceId) await prisma.attendanceLog.deleteMany({ where: { id: attendanceId } });
+      if (scheduleId) await prisma.schedule.deleteMany({ where: { id: scheduleId } });
+      if (studentId) await prisma.user.deleteMany({ where: { id: studentId } });
+      await prisma.batch.deleteMany({ where: { id: batch.id } });
     }
   });
 });

@@ -13,6 +13,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { KeyValue } from "@/components/shell/KeyValue";
 import { SectionCard } from "@/components/shell/SectionCard";
@@ -310,6 +311,8 @@ export default function AdminDashboardPage() {
             </ul>
           </SectionCard>
         </div>
+
+        <LiveDutyPanel role="ADMIN" />
 
         <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate.">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">

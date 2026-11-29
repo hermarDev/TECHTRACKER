@@ -45,6 +45,9 @@ type CurrentDuty = {
   openSession: OpenSession | null;
   schedules: Schedule[];
   completedScheduleIds?: string[];
+  creditedHours?: number;
+  pendingHours?: number;
+  allTasksAccepted?: boolean;
   canTimeIn: boolean;
   canTimeOut: boolean;
   warning: string | null;
@@ -60,9 +63,6 @@ type AttendanceRecord = {
   isIrregular: boolean;
   schedule?: { label: string } | null;
 };
-type TaskPageItem = {
-  assignments?: Array<{ status: string }>;
-};
 type PunchReceipt = {
   id: string;
   action: PunchAction;
@@ -76,7 +76,6 @@ type ApiPage<T> = {
 type ClockLoadResults = [
   PromiseSettledResult<CurrentDuty>,
   PromiseSettledResult<AttendanceRecord[]>,
-  PromiseSettledResult<string[]>,
 ];
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -90,49 +89,10 @@ export interface SmartDutyClockProps {
 }
 
 async function fetchAttendanceRecords(): Promise<AttendanceRecord[]> {
-  const records: AttendanceRecord[] = [];
-  let total = Number.POSITIVE_INFINITY;
-  let page = 1;
-  let pageSize = 50;
-
-  while (records.length < total) {
-    const response = await fetch("/api/attendance?page=" + page + "&pageSize=" + pageSize);
-    if (!response.ok) throw new Error("Attendance history is unavailable.");
-    const data = (await response.json()) as ApiPage<AttendanceRecord>;
-    const batch = data.items ?? [];
-    records.push(...batch);
-    total = data.total ?? records.length;
-    pageSize = data.pageSize ?? pageSize;
-    if (batch.length === 0) break;
-    page += 1;
-  }
-
-  return records;
-}
-
-async function fetchTaskStatuses(): Promise<string[]> {
-  const statuses: string[] = [];
-  let total = Number.POSITIVE_INFINITY;
-  let fetched = 0;
-  let page = 1;
-  let pageSize = 50;
-
-  while (fetched < total) {
-    const response = await fetch("/api/tasks?page=" + page + "&pageSize=" + pageSize);
-    if (!response.ok) throw new Error("Task status is unavailable.");
-    const data = (await response.json()) as ApiPage<TaskPageItem>;
-    const batch = data.items ?? [];
-    for (const task of batch) {
-      for (const assignment of task.assignments ?? []) statuses.push(assignment.status);
-    }
-    fetched += batch.length;
-    total = data.total ?? fetched;
-    pageSize = data.pageSize ?? pageSize;
-    if (batch.length === 0) break;
-    page += 1;
-  }
-
-  return statuses;
+  const response = await fetch("/api/attendance?page=1&pageSize=15");
+  if (!response.ok) throw new Error("Attendance history is unavailable.");
+  const data = (await response.json()) as ApiPage<AttendanceRecord>;
+  return data.items ?? [];
 }
 
 function scheduleMinutes(value: string) {
@@ -244,7 +204,6 @@ export function SmartDutyClock({
 }: SmartDutyClockProps) {
   const [duty, setDuty] = React.useState<CurrentDuty | null>(null);
   const [records, setRecords] = React.useState<AttendanceRecord[]>([]);
-  const [taskStatuses, setTaskStatuses] = React.useState<string[]>([]);
   const [progressReady, setProgressReady] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
@@ -291,30 +250,34 @@ export function SmartDutyClock({
     return await Promise.allSettled([
       fetchCurrentDuty(),
       fetchAttendanceRecords(),
-      fetchTaskStatuses(),
     ] as const);
   }, [fetchCurrentDuty]);
 
   const applyClockData = React.useCallback((results: ClockLoadResults) => {
-    const [dutyResult, recordsResult, tasksResult] = results;
+    const [dutyResult, recordsResult] = results;
     const progressErrors: string[] = [];
     if (recordsResult.status === "fulfilled") setRecords(recordsResult.value);
-    else progressErrors.push("Attendance progress could not be checked.");
-
-    if (tasksResult.status === "fulfilled") setTaskStatuses(tasksResult.value);
-    else progressErrors.push("Task acceptance could not be checked.");
-
-    setProgressReady(progressErrors.length === 0);
-    setProgressError(progressErrors.length ? progressErrors.join(" ") + " Refresh before relying on accreditation status." : null);
+    else progressErrors.push("Attendance history could not be checked.");
     if (dutyResult.status === "fulfilled") {
-      setDuty(dutyResult.value);
-      setServerSnapshot({ timestamp: Date.parse(dutyResult.value.serverTime), receivedAt: Date.now() });
+      const currentDuty = dutyResult.value;
+      setDuty(currentDuty);
+      setServerSnapshot({ timestamp: Date.parse(currentDuty.serverTime), receivedAt: Date.now() });
       setDutyFresh(true);
       setLoadError(null);
+      if (
+        typeof currentDuty.creditedHours !== "number" ||
+        typeof currentDuty.pendingHours !== "number" ||
+        typeof currentDuty.allTasksAccepted !== "boolean"
+      ) {
+        progressErrors.push("Attendance and task totals could not be checked.");
+      }
     } else {
       setDutyFresh(false);
       setLoadError(dutyResult.reason instanceof Error ? dutyResult.reason.message : "Current duty is unavailable.");
+      progressErrors.push("Attendance and task totals could not be checked.");
     }
+    setProgressReady(progressErrors.length === 0);
+    setProgressError(progressErrors.length ? progressErrors.join(" ") + " Refresh before relying on accreditation status." : null);
 
     setIsLoading(false);
     setIsRefreshing(false);
@@ -367,9 +330,12 @@ export function SmartDutyClock({
     latestRecord?.timeOut &&
     manilaDateKey(latestRecord.shiftDate) === duty.shiftDate,
   );
-  const allAssignedTasksAccepted = taskStatuses.every((status) => status === "ACCEPTED");
+  const allAssignedTasksAccepted = duty?.allTasksAccepted ?? false;
   const progress = computeHoursProgress({
-    logs: records.map((record) => ({ status: record.status, recordedHours: record.recordedHours, creditedHours: record.creditedHours })),
+    logs: [
+      { status: "APPROVED", recordedHours: 0, creditedHours: duty?.creditedHours ?? 0 },
+      { status: "PENDING", recordedHours: duty?.pendingHours ?? 0, creditedHours: 0 },
+    ],
     requiredHours,
     allAssignedTasksAccepted,
   });
@@ -639,9 +605,7 @@ export function SmartDutyClock({
   const uploadSubmitLabel = isOnDuty ? "Use Photo & Time Out" : "Use Photo & Time In";
   const lockReasons = [
     progress.remainingHours > 0 ? progress.remainingHours.toFixed(2) + " credited hours remaining" : "",
-    taskStatuses.filter((status) => status !== "ACCEPTED").length > 0
-      ? taskStatuses.filter((status) => status !== "ACCEPTED").length + " assigned task(s) still need acceptance"
-      : "",
+    !allAssignedTasksAccepted ? "Assigned tasks still need acceptance" : "",
   ].filter(Boolean);
 
   return (

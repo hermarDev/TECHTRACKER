@@ -45,17 +45,6 @@ struct ReportsQuery {
     page_size: Option<i64>,
 }
 
-#[derive(Deserialize, Default)]
-struct AuditQuery {
-    page: Option<i64>,
-    #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
-    search: Option<String>,
-    #[serde(rename = "entityType")]
-    entity_type: Option<String>,
-    action: Option<String>,
-}
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/admin/audit", get(audit))
@@ -75,112 +64,15 @@ pub fn router() -> Router<AppState> {
 async fn audit(
     State(state): State<AppState>,
     auth: AuthUser,
-    Query(q): Query<AuditQuery>,
+    Query(q): Query<super::AuditQuery>,
 ) -> Result<Json<serde_json::Value>> {
     if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
     }
-    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
-    let mut count_query = QueryBuilder::new("SELECT COUNT(*) AS c FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE");
-    let mut data_query = QueryBuilder::new("SELECT a.id,a.\"actorId\",a.action,a.\"entityType\",a.\"entityId\",a.details,a.\"createdAt\"::timestamptz,u.\"fullName\" AS \"actorFullName\",u.email AS \"actorEmail\",u.role::text AS \"actorRole\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE");
-    let mut types_query =
-        QueryBuilder::new("SELECT DISTINCT a.\"entityType\" FROM \"AuditLog\" a WHERE TRUE");
-    if auth.0.role == "ADMIN" {
-        for query in [&mut count_query, &mut data_query] {
-            query.push(" AND (a.\"actorId\"=").push_bind(&auth.0.sub)
-                .push(" OR EXISTS (SELECT 1 FROM \"User\" s JOIN \"Batch\" b ON b.id=s.\"batchId\" WHERE s.id=a.\"actorId\" AND s.role::text='STUDENT' AND b.\"coordinatorId\"=")
-                .push_bind(&auth.0.sub).push("))");
-        }
-        types_query.push(" AND (a.\"actorId\"=").push_bind(&auth.0.sub)
-            .push(" OR EXISTS (SELECT 1 FROM \"User\" s JOIN \"Batch\" b ON b.id=s.\"batchId\" WHERE s.id=a.\"actorId\" AND s.role::text='STUDENT' AND b.\"coordinatorId\"=")
-            .push_bind(&auth.0.sub).push("))");
-    }
-    if let Some(search) = q.search.as_deref().filter(|value| !value.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
-        for query in [&mut count_query, &mut data_query] {
-            query
-                .push(" AND (a.action ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityType\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityId\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.\"fullName\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.email ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.section ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!')");
-        }
-    }
-    if let Some(entity_type) = q.entity_type.as_deref().filter(|value| !value.is_empty()) {
-        count_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-        data_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-    }
-    if let Some(action) = q.action.as_deref().filter(|value| !value.is_empty()) {
-        count_query.push(" AND a.action=").push_bind(action);
-        data_query.push(" AND a.action=").push_bind(action);
-    }
-    let total: i64 = count_query
-        .build()
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")
-        .unwrap_or(0);
-    let rows = data_query
-        .push(" ORDER BY a.\"createdAt\" DESC LIMIT ")
-        .push_bind(page_size)
-        .push(" OFFSET ")
-        .push_bind(skip)
-        .build()
-        .fetch_all(&state.db)
-        .await?;
-    let data: Vec<serde_json::Value> = rows.into_iter().map(|row| {
-        let actor_id: Option<String> = row.try_get("actorId").unwrap_or(None);
-        let actor = actor_id.as_ref().map(|id| json!({
-            "id": id,
-            "fullName": row.try_get::<Option<String>,_>("actorFullName").unwrap_or(None),
-            "email": row.try_get::<Option<String>,_>("actorEmail").unwrap_or(None),
-            "role": row.try_get::<Option<String>,_>("actorRole").unwrap_or(None),
-        }));
-        json!({
-            "id": row.try_get::<String,_>("id").unwrap_or_default(),
-            "actorId": actor_id,
-            "actor": actor,
-            "action": row.try_get::<String,_>("action").unwrap_or_default(),
-            "entityType": row.try_get::<String,_>("entityType").unwrap_or_default(),
-            "entityId": row.try_get::<String,_>("entityId").unwrap_or_default(),
-            "details": row.try_get::<serde_json::Value,_>("details").unwrap_or(json!({})),
-            "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|date| date.to_rfc3339()).unwrap_or_default(),
-        })
-    }).collect();
-    let entity_types = types_query
-        .push(" ORDER BY a.\"entityType\" ASC")
-        .build()
-        .fetch_all(&state.db)
-        .await?
-        .into_iter()
-        .filter_map(|row| row.try_get::<String, _>("entityType").ok())
-        .collect::<Vec<_>>();
-    Ok(Json(json!({
-        "data": data,
-        "page": page,
-        "pageSize": page_size,
-        "total": total,
-        "totalPages": (total as f64 / page_size as f64).ceil() as i64,
-        "entityTypes": entity_types,
-    })))
+    let coordinator_scope = (auth.0.role == "ADMIN").then_some(auth.0.sub.as_str());
+    Ok(Json(
+        super::query_audit_logs(&state.db, &q, coordinator_scope).await?,
+    ))
 }
 
 fn apply_report_limit(
@@ -599,6 +491,11 @@ async fn students_patch(
 ) -> Result<Json<serde_json::Value>> {
     if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
+    }
+    if let Some(batch_id) = body.get("batchId") {
+        if !batch_id.is_null() && !matches!(batch_id.as_str(), Some(value) if !value.is_empty()) {
+            return Err(AppError::BadRequest("Invalid batchId.".into()));
+        }
     }
     if let Some(student_id) = body.get("studentId").and_then(serde_json::Value::as_str) {
         let row = sqlx::query("SELECT id,email,status::text,\"batchId\" FROM \"User\" WHERE id=$1 AND role::text='STUDENT'")

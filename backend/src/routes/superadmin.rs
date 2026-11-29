@@ -31,17 +31,6 @@ struct AdminsQ {
     status: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
-struct AuditQ {
-    page: Option<i64>,
-    #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
-    search: Option<String>,
-    #[serde(rename = "entityType")]
-    entity_type: Option<String>,
-    action: Option<String>,
-}
-
 fn require_sa(auth: &AuthUser) -> Result<()> {
     if auth.0.role != "SUPERADMIN" {
         return Err(AppError::Forbidden);
@@ -99,77 +88,10 @@ async fn overview(
 async fn audit(
     State(state): State<AppState>,
     auth: AuthUser,
-    Query(q): Query<AuditQ>,
+    Query(q): Query<super::AuditQuery>,
 ) -> Result<Json<serde_json::Value>> {
     require_sa(&auth)?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
-    let mut count_query = QueryBuilder::new("SELECT COUNT(*) AS c FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE");
-    let mut data_query = QueryBuilder::new("SELECT a.id,a.\"actorId\",a.action,a.\"entityType\",a.\"entityId\",a.details,a.\"createdAt\"::timestamptz,u.\"fullName\" AS \"actorFullName\",u.email AS \"actorEmail\",u.role::text AS \"actorRole\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE");
-    if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
-        for query in [&mut count_query, &mut data_query] {
-            query
-                .push(" AND (a.action ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityType\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityId\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.\"fullName\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.email ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!')");
-        }
-    }
-    if let Some(entity_type) = q.entity_type.as_deref().filter(|s| !s.is_empty()) {
-        count_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-        data_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-    }
-    if let Some(action) = q.action.as_deref().filter(|s| !s.is_empty()) {
-        count_query.push(" AND a.action=").push_bind(action);
-        data_query.push(" AND a.action=").push_bind(action);
-    }
-    let total: i64 = count_query
-        .build()
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")
-        .unwrap_or(0);
-    let rows = data_query
-        .push(" ORDER BY a.\"createdAt\" DESC LIMIT ")
-        .push_bind(ps)
-        .push(" OFFSET ")
-        .push_bind(skip)
-        .build()
-        .fetch_all(&state.db)
-        .await?;
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| {
-        let actor_id: Option<String> = r.try_get("actorId").unwrap_or(None);
-        let actor = actor_id.as_ref().map(|id| json!({"id": id, "fullName": r.try_get::<Option<String>,_>("actorFullName").unwrap_or(None), "email": r.try_get::<Option<String>,_>("actorEmail").unwrap_or(None), "role": r.try_get::<Option<String>,_>("actorRole").unwrap_or(None)}));
-        json!({"id": r.try_get::<String,_>("id").unwrap_or_default(), "actorId": actor_id, "actor": actor, "action": r.try_get::<String,_>("action").unwrap_or_default(), "entityType": r.try_get::<String,_>("entityType").unwrap_or_default(), "entityId": r.try_get::<String,_>("entityId").unwrap_or_default(), "details": r.try_get::<serde_json::Value,_>("details").unwrap_or(json!({})), "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default()})
-    }).collect();
-    let types =
-        sqlx::query("SELECT DISTINCT \"entityType\" FROM \"AuditLog\" ORDER BY \"entityType\" ASC")
-            .fetch_all(&state.db)
-            .await?;
-    let entity_types: Vec<String> = types
-        .into_iter()
-        .filter_map(|r| r.try_get("entityType").ok())
-        .collect();
-    Ok(Json(
-        json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil() as i64, "entityTypes": entity_types}),
-    ))
+    Ok(Json(super::query_audit_logs(&state.db, &q, None).await?))
 }
 
 async fn rooms_list(

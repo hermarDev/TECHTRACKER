@@ -149,6 +149,7 @@ pub async fn students_import(
     let mut mime: Option<String> = None;
     let mut resolution = "skip".to_string();
     let mut batch_id: Option<String> = None;
+    let mut preview_only = false;
 
     while let Some(field) = multipart
         .next_field()
@@ -177,6 +178,8 @@ pub async fn students_import(
                     batch_id = Some(t);
                 }
             }
+        } else if fname == "previewOnly" {
+            preview_only = field.text().await.is_ok_and(|value| value == "true");
         }
     }
 
@@ -192,7 +195,7 @@ pub async fn students_import(
     }
     let mime = mime.unwrap_or_default();
 
-    if auth.0.role == "ADMIN" {
+    if auth.0.role == "ADMIN" && !preview_only {
         let bid = batch_id.as_deref().ok_or(AppError::Forbidden)?;
         let row = sqlx::query("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
             .bind(bid)
@@ -206,6 +209,9 @@ pub async fn students_import(
 
     let mut rows = parse_file(&name, &mime, &bytes)?;
     rows.retain(|r| r.email.is_some() || r.student_id_no.is_some() || r.full_name.is_some());
+    if preview_only {
+        return Ok(Json(json!({"rows": rows})));
+    }
 
     let required_hours: f64 = sqlx::query_scalar(
         "SELECT \"requiredPreOjtHours\" FROM \"SystemConfig\" WHERE id='singleton'",

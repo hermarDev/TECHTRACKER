@@ -20,7 +20,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::json;
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{PgPool, QueryBuilder, Row};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -46,6 +49,139 @@ pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) ->
     }
     let skip = (page - 1) * ps;
     (page, ps, skip)
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct AuditQuery {
+    page: Option<i64>,
+    #[serde(rename = "pageSize")]
+    page_size: Option<i64>,
+    search: Option<String>,
+    #[serde(rename = "entityType")]
+    entity_type: Option<String>,
+    action: Option<String>,
+}
+
+pub(crate) async fn query_audit_logs(
+    db: &PgPool,
+    params: &AuditQuery,
+    coordinator_scope: Option<&str>,
+) -> crate::error::Result<Value> {
+    let (page, page_size, skip) = normalize_pagination(params.page, params.page_size);
+    let mut count_query = QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT COUNT(*) AS c FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
+    );
+    let mut data_query = QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT a.id,a.\"actorId\",a.action,a.\"entityType\",a.\"entityId\",a.details,a.\"createdAt\"::timestamptz,u.\"fullName\" AS \"actorFullName\",u.email AS \"actorEmail\",u.role::text AS \"actorRole\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
+    );
+    let mut types_query = QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT DISTINCT a.\"entityType\" FROM \"AuditLog\" a WHERE TRUE",
+    );
+    if let Some(coordinator_id) = coordinator_scope {
+        for query in [&mut count_query, &mut data_query, &mut types_query] {
+            query
+                .push(" AND (a.\"actorId\"=")
+                .push_bind(coordinator_id)
+                .push(" OR EXISTS (SELECT 1 FROM \"User\" s JOIN \"Batch\" b ON b.id=s.\"batchId\" WHERE s.id=a.\"actorId\" AND s.role::text='STUDENT' AND b.\"coordinatorId\"=")
+                .push_bind(coordinator_id)
+                .push("))");
+        }
+    }
+    if let Some(search) = params.search.as_deref().filter(|value| !value.is_empty()) {
+        let pattern = format!(
+            "%{}%",
+            search
+                .replace('!', "!!")
+                .replace('%', "!%")
+                .replace('_', "!_")
+        );
+        for query in [&mut count_query, &mut data_query] {
+            query
+                .push(" AND (a.action ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR a.\"entityType\" ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR a.\"entityId\" ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR u.\"fullName\" ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR u.email ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR u.section ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!')");
+        }
+    }
+    if let Some(entity_type) = params
+        .entity_type
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        count_query
+            .push(" AND a.\"entityType\"=")
+            .push_bind(entity_type);
+        data_query
+            .push(" AND a.\"entityType\"=")
+            .push_bind(entity_type);
+    }
+    if let Some(action) = params.action.as_deref().filter(|value| !value.is_empty()) {
+        count_query.push(" AND a.action=").push_bind(action);
+        data_query.push(" AND a.action=").push_bind(action);
+    }
+    let total: i64 = count_query
+        .build()
+        .fetch_one(db)
+        .await?
+        .try_get("c")
+        .unwrap_or(0);
+    let rows = data_query
+        .push(" ORDER BY a.\"createdAt\" DESC LIMIT ")
+        .push_bind(page_size)
+        .push(" OFFSET ")
+        .push_bind(skip)
+        .build()
+        .fetch_all(db)
+        .await?;
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let actor_id: Option<String> = row.try_get("actorId").unwrap_or(None);
+            let actor = actor_id.as_ref().map(|id| {
+                json!({
+                    "id": id,
+                    "fullName": row.try_get::<Option<String>,_>("actorFullName").unwrap_or(None),
+                    "email": row.try_get::<Option<String>,_>("actorEmail").unwrap_or(None),
+                    "role": row.try_get::<Option<String>,_>("actorRole").unwrap_or(None),
+                })
+            });
+            json!({
+                "id": row.try_get::<String,_>("id").unwrap_or_default(),
+                "actorId": actor_id,
+                "actor": actor,
+                "action": row.try_get::<String,_>("action").unwrap_or_default(),
+                "entityType": row.try_get::<String,_>("entityType").unwrap_or_default(),
+                "entityId": row.try_get::<String,_>("entityId").unwrap_or_default(),
+                "details": row.try_get::<Value,_>("details").unwrap_or(json!({})),
+                "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|date| date.to_rfc3339()).unwrap_or_default(),
+            })
+        })
+        .collect();
+    let entity_types = types_query
+        .push(" ORDER BY a.\"entityType\" ASC")
+        .build()
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| row.try_get::<String, _>("entityType").ok())
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "data": data,
+        "page": page,
+        "pageSize": page_size,
+        "total": total,
+        "totalPages": (total as f64 / page_size as f64).ceil() as i64,
+        "entityTypes": entity_types,
+    }))
 }
 
 pub(crate) fn csv_cell(value: &str) -> String {

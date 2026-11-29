@@ -30,6 +30,9 @@ in Asia/Manila (`YYYY-MM-DD`), calculated by the server.
       "batchId": "batch-id"
     }
   ],
+  "creditedHours": 45.5,
+  "pendingHours": 3.25,
+  "allTasksAccepted": false,
   "canTimeIn": false,
   "canTimeOut": true,
   "warning": null
@@ -41,6 +44,9 @@ in Asia/Manila (`YYYY-MM-DD`), calculated by the server.
 - `schedules` contains active schedules for the student's assigned batch. The
   current schema has no weekday or date-range fields, so “valid” means active and
   batch-matched.
+- `creditedHours` totals approved credited hours; `pendingHours` totals recorded
+  hours in pending or escalated attendance records. `allTasksAccepted` is true
+  when every assigned task is accepted.
 - `canTimeIn` is false when an open session exists, no batch is assigned, or no
   active batch schedule exists. It remains true outside the schedule window;
   Time-In is allowed there and recorded as irregular under current policy.
@@ -62,6 +68,12 @@ and checks for any unclosed session before inserting a new attendance record.
   does not depend on the current page or `unreadOnly` filter.
 
 Both fields already exist in the Rust API and remain backward compatible.
+
+## Added: `previewOnly` for `POST /api/admin/students/import`
+
+The multipart form may include `previewOnly=true` to parse the uploaded roster
+and return `{ "rows": [...] }` without importing or changing any student
+records. Omitting the field keeps the existing import behavior unchanged.
 
 ## Implemented: `GET /api/messages?conversationId=...`
 
@@ -117,3 +129,49 @@ It counts all clean pending completed rows within the caller's scope, regardless
 of the current page or filters, and supports the review queue's batch action.
 `GET` and `PATCH /api/superadmin/config` add `autoApproveCleanAttendance`, a
 boolean that defaults to `false`.
+
+## Implemented: `GET /api/admin/live-duty`
+
+Returns currently open attendance shifts for Admin and SuperAdmin users.
+Admins see batches they coordinate; SuperAdmins see active batches. Students
+receive `403 Forbidden`. `serverTime` is RFC 3339 UTC, and `shiftDate` and each
+item's `shiftDate` use the server's Asia/Manila date.
+
+Optional query parameters:
+
+- `scheduleLabel` matches the schedule label, or `Unscheduled` when an open
+  shift has no matching schedule.
+- `idleOnly=true` returns only shifts without an active task.
+
+The summary describes all scoped open shifts; query filters apply to `items`.
+Open shifts are ordered by `timeIn` descending. Active work is the latest
+`IN_PROGRESS` assignment for each student or an `UNASSIGNED` task the student
+created today in Asia/Manila.
+
+```json
+{
+  "serverTime": "2026-11-29T03:00:00Z",
+  "shiftDate": "2026-11-29",
+  "summary": {
+    "onDutyTotal": 2,
+    "expectedActiveStudents": 28,
+    "priorDayOpenCount": 1,
+    "idleCount": 1,
+    "bySchedule": [{ "label": "Morning", "count": 2 }]
+  },
+  "items": [
+    {
+      "attendanceId": "attendance-id",
+      "student": { "id": "student-id", "fullName": "Student Name", "studentIdNo": "STU-001" },
+      "batch": { "id": "batch-id", "name": "BSIT Batch 2026-1", "section": "BSIT-4A" },
+      "schedule": { "id": "schedule-id", "label": "Morning", "startTime": "08:00", "endTime": "16:00", "graceMinutes": 15 },
+      "shiftDate": "2026-11-29",
+      "timeIn": "2026-11-29T01:00:00Z",
+      "isIrregular": false,
+      "isPriorDay": false,
+      "isOverdueTimeOut": false,
+      "activeTask": { "id": "task-id", "title": "Inspect workstation", "status": "IN_PROGRESS", "origin": "ASSIGNED", "targetLab": "Lab 1" }
+    }
+  ]
+}
+```
