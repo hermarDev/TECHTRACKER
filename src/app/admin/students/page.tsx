@@ -182,14 +182,12 @@ export default function AdminStudentsPage() {
 
   const [searchDraft, setSearchDraft] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
-  const [sectionFilter, setSectionFilter] = React.useState("");
 
   const loadStudents = React.useCallback(
     async (targetPage: number, targetSize: number) => {
       const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
       if (searchDraft.trim()) params.set("search", searchDraft.trim());
       if (statusFilter) params.set("status", statusFilter);
-      if (sectionFilter.trim()) params.set("section", sectionFilter.trim());
       const res = await fetch(`/api/admin/students?${params.toString()}`);
       if (!res.ok) {
         toast.error("The student directory could not be loaded.");
@@ -206,7 +204,7 @@ export default function AdminStudentsPage() {
       setPageSize(body.pageSize);
       setTotal(body.total);
     },
-    [searchDraft, statusFilter, sectionFilter],
+    [searchDraft, statusFilter],
   );
 
   React.useEffect(() => {
@@ -486,47 +484,38 @@ export default function AdminStudentsPage() {
           <DataTableToolbar
             search={searchDraft}
             onSearchChange={(value) => { setPage(1); setSearchDraft(value); }}
-            searchPlaceholder="Search name, ID, or email..."
-            searchLabel="Search students by name, ID, or email"
+            searchPlaceholder="Search name, ID, email, or section..."
+            searchLabel="Search students by name, ID, email, or section"
             filters={
-              <>
-                <Select
-                  items={[
-                    { value: "ALL", label: "All statuses" },
-                    { value: "PENDING_VERIFICATION", label: "Pending Verification" },
-                    { value: "ACTIVE", label: "Active" },
-                    { value: "SUSPENDED", label: "Suspended" },
-                    { value: "DEACTIVATED", label: "Deactivated" },
-                  ]}
-                  value={statusFilter || "ALL"}
-                  onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
-                >
-                  <SelectTrigger className="min-h-11 w-44" aria-label="Filter students by status">
-                    <SelectValue placeholder="All statuses" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ALL">All statuses</SelectItem>
-                    <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
-                    <SelectItem value="ACTIVE">Active</SelectItem>
-                    <SelectItem value="SUSPENDED">Suspended</SelectItem>
-                    <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
-                  </SelectContent>
-                </Select>
-                <input
-                  aria-label="Filter students by section"
-                  value={sectionFilter}
-                  onChange={(event) => { setPage(1); setSectionFilter(event.target.value); }}
-                  placeholder="Filter section..."
-                  className="min-h-11 w-44 rounded-lg border border-input bg-background px-2.5 text-sm"
-                />
-              </>
+              <Select
+                items={[
+                  { value: "ALL", label: "All statuses" },
+                  { value: "PENDING_VERIFICATION", label: "Pending Verification" },
+                  { value: "ACTIVE", label: "Active" },
+                  { value: "SUSPENDED", label: "Suspended" },
+                  { value: "DEACTIVATED", label: "Deactivated" },
+                ]}
+                value={statusFilter || "ALL"}
+                onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+              >
+                <SelectTrigger className="min-h-11 w-44" aria-label="Filter students by status">
+                  <SelectValue placeholder="All statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All statuses</SelectItem>
+                  <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
+                  <SelectItem value="ACTIVE">Active</SelectItem>
+                  <SelectItem value="SUSPENDED">Suspended</SelectItem>
+                  <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
+                </SelectContent>
+              </Select>
             }
           />
           {rows.length === 0 ? (
             <EmptyState
-              kind={searchDraft || statusFilter || sectionFilter ? "filtered" : "empty"}
-              title={searchDraft || statusFilter || sectionFilter ? "No students match these filters" : "No students in your directory yet"}
-              description={searchDraft || statusFilter || sectionFilter ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
+              kind={searchDraft || statusFilter ? "filtered" : "empty"}
+              title={searchDraft || statusFilter ? "No students match these filters" : "No students in your directory yet"}
+              description={searchDraft || statusFilter ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
             />
           ) : (
             <>

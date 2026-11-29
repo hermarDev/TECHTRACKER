@@ -115,6 +115,8 @@ async fn audit(
                 .push_bind(pattern.clone())
                 .push(" ESCAPE '!' OR u.email ILIKE ")
                 .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR u.section ILIKE ")
+                .push_bind(pattern.clone())
                 .push(" ESCAPE '!')");
         }
     }
@@ -514,6 +516,8 @@ async fn students_list(
                 .push(" ESCAPE '!' OR u.\"studentIdNo\" ILIKE ")
                 .push_bind(pattern.clone())
                 .push(" ESCAPE '!' OR u.email ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR u.section ILIKE ")
                 .push_bind(pattern.clone())
                 .push(" ESCAPE '!')");
         }
