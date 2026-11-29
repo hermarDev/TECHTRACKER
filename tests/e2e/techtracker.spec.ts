@@ -271,7 +271,7 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await visit(page, "/messages");
   await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
   await visit(page, "/notifications");
-  await expect(page.getByRole("heading", { name: "Notifications & System Alerts" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Notifications" })).toBeVisible();
   await visit(page, "/profile");
   await expect(page.getByText("Change Password", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Account Settings", exact: true })).toBeVisible();
