@@ -81,7 +81,18 @@ async fn current_duty(
             "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.with_timezone(&manila_tz()).date_naive().format("%Y-%m-%d").to_string()).unwrap_or_default(),
         })
     });
-    let can_time_in = open_row.is_none() && batch_id.is_some() && !schedules.is_empty();
+    let completed_schedule_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND \"timeOut\" IS NOT NULL AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
+    )
+    .bind(&auth.0.sub)
+    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+    .fetch_all(&state.db)
+    .await?;
+    let has_incomplete_schedule = schedules.iter().any(|row| {
+        let sid = row.try_get::<String, _>("id").unwrap_or_default();
+        !completed_schedule_ids.contains(&sid)
+    });
+    let can_time_in = open_row.is_none() && batch_id.is_some() && has_incomplete_schedule;
     let can_time_out = open_row.is_some();
     let current_minute = now_local.hour() as i32 * 60 + now_local.minute() as i32;
     let warning = if let Some(row) = open_row.as_ref() {
@@ -109,6 +120,8 @@ async fn current_duty(
         Some("A batch assignment is required before Time-In.".to_string())
     } else if schedules.is_empty() {
         Some("No active schedule is available for your batch.".to_string())
+    } else if !has_incomplete_schedule {
+        Some("Today's scheduled shift is already completed.".to_string())
     } else if !schedules.iter().any(|row| {
         let start = row.try_get::<String, _>("startTime").unwrap_or_default();
         let end = row.try_get::<String, _>("endTime").unwrap_or_default();
@@ -138,6 +151,7 @@ async fn current_duty(
         "shiftDate": shift_day.format("%Y-%m-%d").to_string(),
         "openSession": open_session,
         "schedules": schedules_json,
+        "completedScheduleIds": completed_schedule_ids,
         "canTimeIn": can_time_in,
         "canTimeOut": can_time_out,
         "warning": warning,
@@ -662,6 +676,19 @@ async fn create(
             ));
         }
         ensure_fresh_photo(&mut tx, &auth.0.sub, &photo_hash).await?;
+        let completed_exists = sqlx::query(
+            "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"scheduleId\"=$2 AND \"shiftDate\"=$3 AND status != 'REJECTED' LIMIT 1",
+        )
+        .bind(&auth.0.sub)
+        .bind(&sid)
+        .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if completed_exists.is_some() {
+            return Err(AppError::Conflict(
+                "Attendance for this shift today is already recorded.".into(),
+            ));
+        }
 
         let now = Utc::now();
         // evaluate schedule window in local (Asia/Manila) time

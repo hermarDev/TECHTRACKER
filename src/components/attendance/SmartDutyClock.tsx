@@ -44,6 +44,7 @@ type CurrentDuty = {
   shiftDate: string;
   openSession: OpenSession | null;
   schedules: Schedule[];
+  completedScheduleIds?: string[];
   canTimeIn: boolean;
   canTimeOut: boolean;
   warning: string | null;
@@ -380,10 +381,12 @@ export function SmartDutyClock({
   const activeSchedule = duty?.openSession
     ? duty.schedules.find((schedule) => schedule.id === duty.openSession?.scheduleId)
     : selectedSchedule;
+  const completedScheduleIds = new Set(duty?.completedScheduleIds ?? []);
+  const selectedCompleted = Boolean(selectedSchedule && completedScheduleIds.has(selectedSchedule.id));
   const canPunch = Boolean(
     dutyFresh &&
     duty &&
-    (duty.openSession ? duty.canTimeOut : duty.canTimeIn && selectedSchedule),
+    (duty.openSession ? duty.canTimeOut : duty.canTimeIn && selectedSchedule && !selectedCompleted),
   );
 
   const requestCamera = React.useCallback(async () => {
@@ -627,7 +630,11 @@ export function SmartDutyClock({
           ? "Session ended"
           : "Ready";
 
-  const actionLabel = isOnDuty ? "Time Out" : "Time In";
+  const actionLabel = isOnDuty
+    ? "Time Out"
+    : selectedCompleted || (!duty?.canTimeIn && sessionEnded)
+      ? "Shift completed"
+      : "Time In";
   const captureLabel = isOnDuty ? "Capture & Time Out" : "Capture & Time In";
   const uploadSubmitLabel = isOnDuty ? "Use Photo & Time Out" : "Use Photo & Time In";
   const lockReasons = [

@@ -389,6 +389,16 @@ describe("C1 attendance photo integrity", () => {
     const storedOut = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: attendanceId } });
     expect(storedOut.photoOutHash).toBe(createHash("sha256").update(PNG_ALT).digest("hex"));
     expect((await submit("TIME_IN", PNG_ALT)).status).toBe(400);
+
+    const dutyRes = await api("/api/attendance/current-duty", { method: "GET" }, cookie);
+    expect(dutyRes.status).toBe(200);
+    const dutyBody = await jsonBody(dutyRes);
+    expect(dutyBody.canTimeIn).toBe(false);
+    expect(dutyBody.completedScheduleIds).toContain(schedule.id);
+
+    const freshThirdPng = Buffer.concat([PNG, Buffer.from("00000000", "hex")]);
+    const repeatSameShift = await submit("TIME_IN", freshThirdPng);
+    expect(repeatSameShift.status).toBe(409);
   });
 
   it("auto-approves clean completed shifts on Time-Out when enabled", async () => {
