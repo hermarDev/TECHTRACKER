@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { KeyValue } from "@/components/shell/KeyValue";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { FloatingInput } from "@/components/shell/FloatingInput";
@@ -64,7 +65,7 @@ type WizardDraft = {
 const WIZARD_INITIAL: WizardDraft = {
   name: "",
   section: "",
-  academicYear: "",
+  academicYear: String(new Date().getFullYear()),
   isActive: true,
   scheduleLabel: "",
   startTime: "08:00",
@@ -72,6 +73,12 @@ const WIZARD_INITIAL: WizardDraft = {
   graceMinutes: "15",
   selectedStudentIds: [],
 };
+
+const SCHEDULE_PRESETS = [
+  { label: "Morning (08:00–12:00)", scheduleLabel: "Morning", startTime: "08:00", endTime: "12:00", graceMinutes: "15" },
+  { label: "Afternoon (13:00–17:00)", scheduleLabel: "Afternoon", startTime: "13:00", endTime: "17:00", graceMinutes: "15" },
+  { label: "Full Day (08:00–17:00)", scheduleLabel: "Full Day", startTime: "08:00", endTime: "17:00", graceMinutes: "15" },
+];
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -90,6 +97,7 @@ export default function AdminBatchesPage() {
   const [wizardOpen, setWizardOpen] = React.useState(false);
   const [wizardStep, setWizardStep] = React.useState(1);
   const [wizardStudents, setWizardStudents] = React.useState<DirectoryStudent[]>([]);
+  const [wizardStudentSearch, setWizardStudentSearch] = React.useState("");
   const [wizardError, setWizardError] = React.useState<string | null>(null);
   const [wizardFieldErrors, setWizardFieldErrors] = React.useState({
     name: "", section: "", academicYear: "", scheduleLabel: "", startTime: "", endTime: "", graceMinutes: "",
@@ -160,9 +168,9 @@ export default function AdminBatchesPage() {
     loadData();
   }, [loadBatches, page, pageSize, search]);
 
-  // ---- Wizard: step 3 loads verified students ----
+  // ---- Wizard: step 2 loads verified students ----
   React.useEffect(() => {
-    if (!wizardOpen || wizardStep !== 3) return;
+    if (!wizardOpen || wizardStep !== 2) return;
     void (async () => {
       const res = await fetch("/api/admin/students?page=1&pageSize=50&status=ACTIVE");
       if (!res.ok) {
@@ -178,40 +186,43 @@ export default function AdminBatchesPage() {
     setWizardStep(1);
     setWizardError(null);
     setWizardStudents([]);
+    setWizardStudentSearch("");
     setWizardOpen(true);
   };
 
-  const wizardValidateStep = (step: number): boolean => {
+  const wizardValidateStep = (): boolean => {
     const errors = { name: "", section: "", academicYear: "", scheduleLabel: "", startTime: "", endTime: "", graceMinutes: "" };
-    if (step === 1) {
-      errors.name = wizard.values.name.trim().length < 2 ? "Batch name must be at least 2 characters." : "";
-      errors.section = wizard.values.section.trim() ? "" : "Section is required.";
-      errors.academicYear = wizard.values.academicYear.trim() ? "" : "Academic year is required.";
-    }
-    if (step === 2) {
-      errors.scheduleLabel = wizard.values.scheduleLabel.trim() ? "" : "Schedule label is required.";
-      const missingTime = !wizard.values.startTime || !wizard.values.endTime;
-      errors.startTime = missingTime ? "Start and end times are required." : "";
-      errors.endTime = !missingTime && wizard.values.endTime <= wizard.values.startTime
-        ? "End time must be after the start time."
-        : "";
-      const grace = Number(wizard.values.graceMinutes);
-      errors.graceMinutes = !Number.isInteger(grace) || grace < 0
-        ? "Grace minutes must be a whole number of 0 or more."
-        : "";
-    }
+    errors.name = wizard.values.name.trim().length < 2 ? "Batch name must be at least 2 characters." : "";
+    errors.section = wizard.values.section.trim() ? "" : "Section is required.";
+    errors.academicYear = wizard.values.academicYear.trim() ? "" : "Academic year is required.";
+    errors.scheduleLabel = wizard.values.scheduleLabel.trim() ? "" : "Schedule label is required.";
+    const missingTime = !wizard.values.startTime || !wizard.values.endTime;
+    errors.startTime = missingTime ? "Start and end times are required." : "";
+    errors.endTime = !missingTime && wizard.values.endTime <= wizard.values.startTime
+      ? "End time must be after the start time."
+      : "";
+    const grace = Number(wizard.values.graceMinutes);
+    errors.graceMinutes = !Number.isInteger(grace) || grace < 0
+      ? "Grace minutes must be a whole number of 0 or more."
+      : "";
     setWizardFieldErrors(errors);
     return !Object.values(errors).some(Boolean);
   };
 
   const wizardNext = () => {
-    if (!wizardValidateStep(wizardStep)) return;
+    if (!wizardValidateStep()) return;
     setWizardError(null);
-    setWizardStep((s) => Math.min(3, s + 1));
+    setWizardStep(2);
   };
 
-  const wizardCreate = async () => {
-    const selected = wizardStudents.filter((s) => wizard.values.selectedStudentIds.includes(s.id));
+  const wizardCreate = async (enrollSelectedStudents = true) => {
+    if (!wizardValidateStep()) {
+      setWizardStep(1);
+      return;
+    }
+    const selected = enrollSelectedStudents
+      ? wizardStudents.filter((s) => wizard.values.selectedStudentIds.includes(s.id))
+      : [];
     setWizardBusy(true);
     try {
       const res = await fetch("/api/admin/batches", {
@@ -343,6 +354,14 @@ export default function AdminBatchesPage() {
   }
 
   const selectedCount = wizard.values.selectedStudentIds.length;
+  const normalizedWizardSearch = wizardStudentSearch.trim().toLowerCase();
+  const filteredWizardStudents = wizardStudents.filter((student) =>
+    !normalizedWizardSearch || [student.fullName, student.studentIdNo, student.section]
+      .some((value) => value?.toLowerCase().includes(normalizedWizardSearch))
+  );
+  const matchingSectionStudents = wizard.values.section.trim()
+    ? wizardStudents.filter((student) => student.section?.trim().toLowerCase() === wizard.values.section.trim().toLowerCase())
+    : [];
   const batchColumns: ResponsiveTableColumn<Batch>[] = [
     { key: "batch", header: "Batch", rowHeader: true, render: (batch) => batch.name },
     { key: "section", header: "Section", render: (batch) => batch.section },
@@ -429,15 +448,15 @@ export default function AdminBatchesPage() {
         </SectionCard>
       </div>
 
-      {/* 13W — 3-Step Batch Creation Wizard */}
+      {/* 13W — 2-Step Batch Creation Wizard */}
       <Dialog open={wizardOpen} onOpenChange={setWizardOpen}>
-        <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto">
+        <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto [&_[data-slot=dialog-close]]:min-h-[44px] [&_[data-slot=dialog-close]]:min-w-[44px]">
           <DialogHeader>
-            <DialogTitle>New Batch — Step {wizardStep} of 3</DialogTitle>
+            <DialogTitle>New Batch</DialogTitle>
             <DialogDescription>
-              {wizardStep === 1 && "Batch identity: name, section, and academic year."}
-              {wizardStep === 2 && "Duty shift schedule: label, shift window, and grace period."}
-              {wizardStep === 3 && "Review the batch details and select verified students to enroll."}
+              {wizardStep === 1
+                ? "Step 1 of 2: Batch & Schedule. Set the batch details and duty shift."
+                : "Step 2 of 2: Enroll Students — Optional. Choose verified students for this batch."}
             </DialogDescription>
           </DialogHeader>
 
@@ -464,147 +483,267 @@ export default function AdminBatchesPage() {
           )}
 
           {wizardStep === 1 && (
-            <div className="grid gap-3">
-              <FloatingInput
-                id="wizard-name"
-                label="Batch name"
-                value={wizard.values.name}
-                onChange={(e) => {
-                  wizard.setValues({ name: e.target.value });
-                  setWizardFieldErrors((old) => ({ ...old, name: "" }));
-                }}
-                error={wizardFieldErrors.name}
-              />
-              <FloatingInput
-                id="wizard-section"
-                label="Section"
-                value={wizard.values.section}
-                onChange={(e) => {
-                  wizard.setValues({ section: e.target.value });
-                  setWizardFieldErrors((old) => ({ ...old, section: "" }));
-                }}
-                error={wizardFieldErrors.section}
-              />
-              <FloatingInput
-                id="wizard-year"
-                label="Academic year"
-                value={wizard.values.academicYear}
-                onChange={(e) => {
-                  wizard.setValues({ academicYear: e.target.value });
-                  setWizardFieldErrors((old) => ({ ...old, academicYear: "" }));
-                }}
-                error={wizardFieldErrors.academicYear}
-              />
-              <label className="flex min-h-11 items-center gap-2 text-sm">
-                <Checkbox
-                  checked={wizard.values.isActive}
-                  onCheckedChange={(checked) => wizard.setValues({ isActive: checked === true })}
+            <div className="grid min-w-0 gap-4">
+              <fieldset className="grid min-w-0 gap-3">
+                <legend className="mb-1 text-sm font-semibold">Batch details</legend>
+                <FloatingInput
+                  id="wizard-name"
+                  label="Batch name"
+                  value={wizard.values.name}
+                  onChange={(e) => {
+                    wizard.setValues({ name: e.target.value });
+                    setWizardFieldErrors((old) => ({ ...old, name: "" }));
+                  }}
+                  error={wizardFieldErrors.name}
                 />
-                Batch is active for duty logging
-              </label>
+                <FloatingInput
+                  id="wizard-section"
+                  label="Section"
+                  value={wizard.values.section}
+                  onChange={(e) => {
+                    wizard.setValues({ section: e.target.value });
+                    setWizardFieldErrors((old) => ({ ...old, section: "" }));
+                  }}
+                  error={wizardFieldErrors.section}
+                />
+                <FloatingInput
+                  id="wizard-year"
+                  label="Academic year"
+                  value={wizard.values.academicYear}
+                  onChange={(e) => {
+                    wizard.setValues({ academicYear: e.target.value });
+                    setWizardFieldErrors((old) => ({ ...old, academicYear: "" }));
+                  }}
+                  error={wizardFieldErrors.academicYear}
+                />
+                <label className="flex min-h-[44px] items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={wizard.values.isActive}
+                    onCheckedChange={(checked) => wizard.setValues({ isActive: checked === true })}
+                  />
+                  Batch is active for duty logging
+                </label>
+              </fieldset>
+
+              <fieldset className="grid min-w-0 gap-3">
+                <legend className="mb-1 text-sm font-semibold">Duty schedule</legend>
+                <div className="grid gap-1.5">
+                  <Label>Schedule presets</Label>
+                  <div role="group" aria-label="Schedule presets" className="flex min-w-0 flex-wrap gap-2">
+                    {SCHEDULE_PRESETS.map((preset) => {
+                      const selected = wizard.values.scheduleLabel === preset.scheduleLabel
+                        && wizard.values.startTime === preset.startTime
+                        && wizard.values.endTime === preset.endTime
+                        && wizard.values.graceMinutes === preset.graceMinutes;
+                      return (
+                        <Button
+                          key={preset.label}
+                          type="button"
+                          variant={selected ? "secondary" : "outline"}
+                          aria-pressed={selected}
+                          className="min-h-[44px] max-w-full whitespace-normal text-left"
+                          onClick={() => {
+                            wizard.setValues({
+                              scheduleLabel: preset.scheduleLabel,
+                              startTime: preset.startTime,
+                              endTime: preset.endTime,
+                              graceMinutes: preset.graceMinutes,
+                            });
+                            setWizardFieldErrors((old) => ({
+                              ...old, scheduleLabel: "", startTime: "", endTime: "", graceMinutes: "",
+                            }));
+                          }}
+                        >
+                          {preset.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <FloatingInput
+                  id="wizard-schedule-label"
+                  label="Schedule label"
+                  value={wizard.values.scheduleLabel}
+                  onChange={(e) => {
+                    wizard.setValues({ scheduleLabel: e.target.value });
+                    setWizardFieldErrors((old) => ({ ...old, scheduleLabel: "" }));
+                  }}
+                  error={wizardFieldErrors.scheduleLabel}
+                />
+                <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                  <div className="grid min-w-0 gap-1.5">
+                    <Label htmlFor="wizard-start">Shift start</Label>
+                    <Input
+                      id="wizard-start"
+                      type="time"
+                      className="min-h-[44px]"
+                      value={wizard.values.startTime}
+                      onChange={(e) => {
+                        wizard.setValues({ startTime: e.target.value });
+                        setWizardFieldErrors((old) => ({ ...old, startTime: "", endTime: "" }));
+                      }}
+                      aria-invalid={Boolean(wizardFieldErrors.startTime)}
+                      aria-describedby={wizardFieldErrors.startTime ? "wizard-start-error" : undefined}
+                    />
+                    {wizardFieldErrors.startTime && (
+                      <InlineError message={wizardFieldErrors.startTime} id="wizard-start-error" />
+                    )}
+                  </div>
+                  <div className="grid min-w-0 gap-1.5">
+                    <Label htmlFor="wizard-end">Shift end</Label>
+                    <Input
+                      id="wizard-end"
+                      type="time"
+                      className="min-h-[44px]"
+                      value={wizard.values.endTime}
+                      onChange={(e) => {
+                        wizard.setValues({ endTime: e.target.value });
+                        setWizardFieldErrors((old) => ({ ...old, endTime: "" }));
+                      }}
+                      aria-invalid={Boolean(wizardFieldErrors.endTime)}
+                      aria-describedby={wizardFieldErrors.endTime ? "wizard-end-error" : undefined}
+                    />
+                    {wizardFieldErrors.endTime && (
+                      <InlineError message={wizardFieldErrors.endTime} id="wizard-end-error" />
+                    )}
+                  </div>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="wizard-grace">Grace minutes</Label>
+                  <Input
+                    id="wizard-grace"
+                    type="number"
+                    className="min-h-[44px]"
+                    min={0}
+                    value={wizard.values.graceMinutes}
+                    onChange={(e) => {
+                      wizard.setValues({ graceMinutes: e.target.value });
+                      setWizardFieldErrors((old) => ({ ...old, graceMinutes: "" }));
+                    }}
+                    aria-invalid={Boolean(wizardFieldErrors.graceMinutes)}
+                    aria-describedby={wizardFieldErrors.graceMinutes ? "wizard-grace-error" : undefined}
+                  />
+                  {wizardFieldErrors.graceMinutes && (
+                    <InlineError message={wizardFieldErrors.graceMinutes} id="wizard-grace-error" />
+                  )}
+                </div>
+              </fieldset>
             </div>
           )}
 
           {wizardStep === 2 && (
-            <div className="grid gap-3">
-              <FloatingInput
-                id="wizard-schedule-label"
-                label="Schedule label"
-                value={wizard.values.scheduleLabel}
-                onChange={(e) => {
-                  wizard.setValues({ scheduleLabel: e.target.value });
-                  setWizardFieldErrors((old) => ({ ...old, scheduleLabel: "" }));
-                }}
-                error={wizardFieldErrors.scheduleLabel}
-              />
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="wizard-start">Shift start</Label>
-                  <Input
-                    id="wizard-start"
-                    type="time"
-                    className="min-h-11"
-                    value={wizard.values.startTime}
-                    onChange={(e) => {
-                      wizard.setValues({ startTime: e.target.value });
-                      setWizardFieldErrors((old) => ({ ...old, startTime: "", endTime: "" }));
-                    }}
-                    aria-invalid={Boolean(wizardFieldErrors.startTime)}
-                    aria-describedby={wizardFieldErrors.startTime ? "wizard-start-error" : undefined}
-                  />
-                  {wizardFieldErrors.startTime && (
-                    <InlineError message={wizardFieldErrors.startTime} id="wizard-start-error" />
-                  )}
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="wizard-end">Shift end</Label>
-                  <Input
-                    id="wizard-end"
-                    type="time"
-                    className="min-h-11"
-                    value={wizard.values.endTime}
-                    onChange={(e) => {
-                      wizard.setValues({ endTime: e.target.value });
-                      setWizardFieldErrors((old) => ({ ...old, endTime: "" }));
-                    }}
-                    aria-invalid={Boolean(wizardFieldErrors.endTime)}
-                    aria-describedby={wizardFieldErrors.endTime ? "wizard-end-error" : undefined}
-                  />
-                  {wizardFieldErrors.endTime && (
-                    <InlineError message={wizardFieldErrors.endTime} id="wizard-end-error" />
-                  )}
-                </div>
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="wizard-grace">Grace minutes</Label>
-                <Input
-                  id="wizard-grace"
-                  type="number"
-                  className="min-h-11"
-                  min={0}
-                  value={wizard.values.graceMinutes}
-                  onChange={(e) => {
-                    wizard.setValues({ graceMinutes: e.target.value });
-                    setWizardFieldErrors((old) => ({ ...old, graceMinutes: "" }));
-                  }}
-                  aria-invalid={Boolean(wizardFieldErrors.graceMinutes)}
-                  aria-describedby={wizardFieldErrors.graceMinutes ? "wizard-grace-error" : undefined}
+            <div className="grid min-w-0 gap-3">
+              <dl className="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-2">
+                <KeyValue
+                  label="Batch"
+                  value={
+                    <>
+                      <span className="block break-words font-medium">{wizard.values.name.trim()}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {wizard.values.section.trim()} · AY {wizard.values.academicYear.trim()} · {wizard.values.isActive ? "Active" : "Inactive"}
+                      </span>
+                    </>
+                  }
                 />
-                {wizardFieldErrors.graceMinutes && (
-                  <InlineError message={wizardFieldErrors.graceMinutes} id="wizard-grace-error" />
+                <KeyValue
+                  label="Schedule"
+                  value={
+                    <>
+                      <span className="block break-words font-medium">{wizard.values.scheduleLabel.trim()}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {wizard.values.startTime}–{wizard.values.endTime} · {wizard.values.graceMinutes} min grace
+                      </span>
+                    </>
+                  }
+                />
+                <KeyValue
+                  label="Enrollment"
+                  value={<span aria-live="polite" className="tabular-ledger">{selectedCount} selected</span>}
+                />
+              </dl>
+
+              <div className="grid min-w-0 gap-1.5">
+                <Label htmlFor="wizard-student-search">Search verified students</Label>
+                <Input
+                  id="wizard-student-search"
+                  type="search"
+                  className="min-h-[44px]"
+                  value={wizardStudentSearch}
+                  onChange={(event) => setWizardStudentSearch(event.target.value)}
+                  placeholder="Name, student ID, or section"
+                />
+              </div>
+
+              <div role="group" aria-label="Student selection actions" className="flex min-w-0 flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-[44px] max-w-full whitespace-normal text-left"
+                  disabled={filteredWizardStudents.length === 0}
+                  onClick={() => wizard.setValues({
+                    selectedStudentIds: Array.from(new Set([
+                      ...wizard.values.selectedStudentIds,
+                      ...filteredWizardStudents.map((student) => student.id),
+                    ])),
+                  })}
+                >
+                  Select all
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-[44px] max-w-full whitespace-normal text-left"
+                  disabled={selectedCount === 0}
+                  onClick={() => wizard.setValues({ selectedStudentIds: [] })}
+                >
+                  Clear
+                </Button>
+                {matchingSectionStudents.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-[44px] min-w-0 max-w-full whitespace-normal break-all text-left"
+                    onClick={() => wizard.setValues({
+                      selectedStudentIds: Array.from(new Set([
+                        ...wizard.values.selectedStudentIds,
+                        ...matchingSectionStudents.map((student) => student.id),
+                      ])),
+                    })}
+                  >
+                    Select {wizard.values.section.trim()}
+                  </Button>
                 )}
               </div>
-            </div>
-          )}
 
-          {wizardStep === 3 && (
-            <div className="grid gap-3">
-                <div className="grid gap-2 rounded-lg border border-border bg-muted/30 p-3 text-sm">
-                  <p><span className="text-muted-foreground">Batch:</span> {wizard.values.name.trim()} · {wizard.values.section.trim()} · {wizard.values.academicYear.trim()} · {wizard.values.isActive ? "Active" : "Inactive"}</p>
-                  <p><span className="text-muted-foreground">Schedule:</span> {wizard.values.scheduleLabel.trim()} · {wizard.values.startTime}–{wizard.values.endTime} · {wizard.values.graceMinutes} min grace</p>
-                  <p><span className="text-muted-foreground">Roster:</span> <span className="tabular-ledger">{selectedCount}</span> selected; enrollment is optional.</p>
-                </div>
-              <fieldset className="grid max-h-64 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
+              <fieldset className="grid max-h-64 min-w-0 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
                 <legend className="px-1 text-xs text-muted-foreground">Verified students (A–Z)</legend>
-                {wizardStudents.length === 0 && (
-                  <p className="p-2 text-sm text-muted-foreground">No verified students found in your scope.</p>
-                )}
-                {wizardStudents.map((student) => (
-                  <label key={student.id} className="flex min-h-11 items-center gap-2 text-sm">
+                {filteredWizardStudents.length === 0 ? (
+                  <EmptyState
+                    kind={wizardStudents.length === 0 ? "empty" : "filtered"}
+                    title={wizardStudents.length === 0 ? "No verified students found" : "No students match this search"}
+                    description={wizardStudents.length === 0
+                      ? "There are no verified students in your scope."
+                      : "Search by name, student ID, or section."}
+                    className="py-2"
+                  />
+                ) : filteredWizardStudents.map((student) => (
+                  <label key={student.id} className="flex min-h-[44px] min-w-0 items-center gap-2 text-sm">
                     <Checkbox
                       checked={wizard.values.selectedStudentIds.includes(student.id)}
                       onCheckedChange={(checked) =>
                         wizard.setValues({
                           selectedStudentIds: checked
-                            ? [...wizard.values.selectedStudentIds, student.id]
+                            ? Array.from(new Set([...wizard.values.selectedStudentIds, student.id]))
                             : wizard.values.selectedStudentIds.filter((id) => id !== student.id),
                         })
                       }
                     />
-                    <Users className="size-3.5 text-muted-foreground" />
-                    <span className="truncate">{student.fullName}</span>
-                    <span className="ml-auto truncate text-xs tabular-ledger text-muted-foreground">
-                      {student.studentIdNo ?? "—"}
+                    <Users className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{student.fullName}</span>
+                      <span className="block truncate text-xs tabular-ledger text-muted-foreground">
+                        {student.studentIdNo ?? "No student ID"}{student.section ? ` · ${student.section}` : ""}
+                      </span>
                     </span>
                   </label>
                 ))}
@@ -620,23 +759,46 @@ export default function AdminBatchesPage() {
             </Alert>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              onClick={() => setWizardStep((s) => Math.max(1, s - 1))}
-              disabled={wizardStep === 1 || wizardBusy}
-            >
-              Back
-            </Button>
-            <div className="flex gap-2">
-              {wizardStep < 3 ? (
-                <Button type="button" className="min-h-11" onClick={wizardNext}>
-                  Continue
-                </Button>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            {wizardStep === 2 ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-[44px] w-full sm:w-auto"
+                onClick={() => setWizardStep(1)}
+                disabled={wizardBusy}
+              >
+                Back
+              </Button>
+            ) : <span className="hidden sm:block" />}
+            <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
+              {wizardStep === 1 ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-[44px] min-w-0 flex-1 whitespace-normal sm:flex-none"
+                    onClick={() => void wizardCreate(false)}
+                    disabled={wizardBusy}
+                  >
+                    {wizardBusy ? "Creating…" : "Create batch now"}
+                  </Button>
+                  <Button
+                    type="button"
+                    className="min-h-[44px] min-w-0 flex-1 whitespace-normal sm:flex-none"
+                    onClick={wizardNext}
+                    disabled={wizardBusy}
+                  >
+                    Next: Enroll students
+                  </Button>
+                </>
               ) : (
-                <Button type="button" className="min-h-11" onClick={() => void wizardCreate()} disabled={wizardBusy}>
+                <Button
+                  type="button"
+                  className="min-h-[44px] w-full whitespace-normal sm:w-auto"
+                  onClick={() => void wizardCreate()}
+                  disabled={wizardBusy}
+                >
                   <CheckCircle2 className="size-4" />
                   {wizardBusy ? "Creating…" : "Confirm & create batch"}
                 </Button>
