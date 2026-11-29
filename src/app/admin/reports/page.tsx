@@ -186,7 +186,7 @@ export default function AdminReportsPage() {
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>Operational reporting is limited to Pre-OJT coordinator accounts.</AlertDescription>
+          <AlertDescription>Operational reporting is limited to Admin accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );

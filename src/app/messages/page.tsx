@@ -8,16 +8,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
-  BellRing,
   CircleAlert,
-  CheckCircle2,
   Layers,
   Loader2,
   MessageSquarePlus,
   Paperclip,
   RefreshCw,
   Send,
-  ShieldOff,
   UserRound,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
@@ -25,10 +22,12 @@ import type { Role } from "@/lib/types";
 import { AppShell } from "@/components/shell/AppShell";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
+import { formatMandaueDateTime } from "@/lib/time";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { InlineError } from "@/components/shell/InlineError";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -68,10 +67,12 @@ type ThreadHistoryResponse = {
   nextCursor: string | null;
 };
 type AdminBatch = { id: string; name: string; section: string };
-type DirectoryStudent = { id: string; fullName: string; email: string };
+type MessageContact = { id: string; fullName: string; email: string; role: Role };
 
-function formatTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+function contactRoleLabel(role: Role): string {
+  if (role === "SUPERADMIN") return "SuperAdmin";
+  if (role === "ADMIN") return "Admin";
+  return "Student";
 }
 
 function initials(name: string): string {
@@ -132,9 +133,10 @@ export default function MessagesPage() {
   const [pickerMode, setPickerMode] = React.useState<"BATCH" | "DIRECT">("BATCH");
   const [pickerBody, setPickerBody] = React.useState("");
   const [pickerBatches, setPickerBatches] = React.useState<AdminBatch[]>([]);
-  const [pickerStudents, setPickerStudents] = React.useState<DirectoryStudent[]>([]);
+  const [pickerContacts, setPickerContacts] = React.useState<MessageContact[]>([]);
+  const [pickerContactSearch, setPickerContactSearch] = React.useState("");
   const [pickerBatchId, setPickerBatchId] = React.useState("");
-  const [pickerStudentIds, setPickerStudentIds] = React.useState<string[]>([]);
+  const [pickerRecipientIds, setPickerRecipientIds] = React.useState<string[]>([]);
   const [pickerError, setPickerError] = React.useState<string | null>(null);
   const [pickerFieldErrors, setPickerFieldErrors] = React.useState({
     body: "",
@@ -142,8 +144,11 @@ export default function MessagesPage() {
     recipients: "",
   });
   const [pickerSending, setPickerSending] = React.useState(false);
+  const handledStudentDeepLinkRef = React.useRef(false);
 
-  const isAdmin = me?.role === "ADMIN";
+  const role = me?.role;
+  const canAnnounceToBatches = role === "ADMIN" || role === "SUPERADMIN";
+  const effectivePickerMode = role === "STUDENT" ? "DIRECT" : pickerMode;
 
   const load = React.useCallback(async (targetPage = conversationPage) => {
     setError(null);
@@ -161,6 +166,7 @@ export default function MessagesPage() {
         return;
       }
       setMe(meBody.user);
+      if (meBody.user.role === "STUDENT") setPickerMode("DIRECT");
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
         if (notifRes.ok) {
@@ -170,7 +176,6 @@ export default function MessagesPage() {
       } catch {
         // Notification badge is best-effort in the local prototype.
       }
-      if (meBody.user.role === "SUPERADMIN") return; // Charter 160/199: no chat data for SuperAdmin.
       const params = new URLSearchParams({ page: String(targetPage), pageSize: "5" });
       const res = await fetch("/api/messages?" + params.toString());
       if (res.status === 401) {
@@ -186,10 +191,44 @@ export default function MessagesPage() {
         conversations: Conversation[];
         total?: number;
       };
-      setConversationTotal(body.total ?? body.conversations.length);
-      setConversations((current) => mergePageById(current, body.conversations, targetPage));
+      const conversationTotal = body.total ?? body.conversations.length;
+      let linkedConversation: Conversation | undefined;
+      if (!handledStudentDeepLinkRef.current) {
+        const studentId = new URLSearchParams(window.location.search).get("studentId");
+        if (!studentId || !["ADMIN", "SUPERADMIN"].includes(meBody.user.role)) {
+          handledStudentDeepLinkRef.current = true;
+        } else {
+          const findDirectConversation = (items: Conversation[]) =>
+            items.find((conversation) =>
+              conversation.type === "DIRECT" && conversation.members.some((member) => member.user?.id === studentId),
+            );
+          linkedConversation = findDirectConversation(body.conversations);
+          for (let page = 1; !linkedConversation && page <= Math.ceil(conversationTotal / 50); page += 1) {
+            const pageParams = new URLSearchParams({ page: String(page), pageSize: "50" });
+            const pageResponse = await fetch(`/api/messages?${pageParams}`);
+            if (!pageResponse.ok) throw new Error("Conversations could not be loaded.");
+            const pageBody = (await pageResponse.json()) as { conversations: Conversation[] };
+            linkedConversation = findDirectConversation(pageBody.conversations);
+          }
+          handledStudentDeepLinkRef.current = true;
+          if (linkedConversation) {
+            setSelectedId(linkedConversation.id);
+          } else {
+            setPickerMode("DIRECT");
+            setPickerRecipientIds([studentId]);
+            setPickerOpen(true);
+          }
+        }
+      }
+      setConversationTotal(conversationTotal);
+      setConversations((current) => {
+        const merged = mergePageById(current, body.conversations, targetPage);
+        return linkedConversation && !merged.some((item) => item.id === linkedConversation?.id)
+          ? [...merged, linkedConversation]
+          : merged;
+      });
       setThreadError(null);
-      setSelectedId((current) => current ?? body.conversations[0]?.id ?? null);
+      setSelectedId((current) => linkedConversation?.id ?? current ?? body.conversations[0]?.id ?? null);
     } catch {
       setError("TechTracker could not reach the server. Check your connection and retry.");
     } finally {
@@ -223,7 +262,7 @@ export default function MessagesPage() {
   );
 
   React.useEffect(() => {
-    if (!selectedId || !me || me.role === "SUPERADMIN") return;
+    if (!selectedId || !me) return;
     const controller = new AbortController();
     let active = true;
     void readThreadPage(selectedId, undefined, controller.signal)
@@ -295,25 +334,29 @@ export default function MessagesPage() {
     { body: "" },
   );
 
-  // ---- Load picker roster (ADMIN only; students have no directory scope) ----
+  // ---- Load role-scoped messaging contacts and staff batch options ----
   React.useEffect(() => {
-    if (!pickerOpen || !isAdmin) return;
+    if (!pickerOpen || !role || (effectivePickerMode === "BATCH" && !canAnnounceToBatches)) return;
+    let active = true;
     void (async () => {
-      if (pickerMode === "BATCH") {
-        const res = await fetch("/api/admin/batches?page=1&pageSize=50");
-        if (res.ok) {
+      try {
+        if (effectivePickerMode === "BATCH") {
+          const res = await fetch("/api/admin/batches?page=1&pageSize=50");
+          if (!res.ok) throw new Error("Batch directory could not be loaded.");
           const body = (await res.json()) as { data: AdminBatch[] };
-          setPickerBatches(body.data);
+          if (active) setPickerBatches(body.data);
+        } else {
+          const res = await fetch("/api/messages/contacts");
+          if (!res.ok) throw new Error("Contact directory could not be loaded.");
+          const body = (await res.json()) as { contacts: MessageContact[] };
+          if (active) setPickerContacts(body.contacts);
         }
-      } else {
-        const res = await fetch("/api/admin/students?page=1&pageSize=50");
-        if (res.ok) {
-          const body = (await res.json()) as { data: DirectoryStudent[] };
-          setPickerStudents(body.data);
-        }
+      } catch (cause) {
+        if (active) setPickerError(cause instanceof Error ? cause.message : "Recipient directory could not be loaded.");
       }
     })();
-  }, [pickerOpen, pickerMode, isAdmin]);
+    return () => { active = false; };
+  }, [canAnnounceToBatches, effectivePickerMode, pickerOpen, role]);
 
   const sendToExisting = async () => {
     if (!selected) return;
@@ -383,11 +426,12 @@ export default function MessagesPage() {
   // ---- New Conversation picker (forward-compatible with POST /api/messages) ----
   const sendNewConversation = async () => {
     const bodyText = pickerBody.trim();
+    const mode = me?.role === "STUDENT" ? "DIRECT" : pickerMode;
     const errors = {
       body: bodyText ? "" : "Write the first message before sending.",
-      batch: pickerMode === "BATCH" && !pickerBatchId ? "Select a batch to message." : "",
+      batch: mode === "BATCH" && !pickerBatchId ? "Select a batch to message." : "",
       recipients:
-        pickerMode === "DIRECT" && pickerStudentIds.length === 0
+        mode === "DIRECT" && pickerRecipientIds.length === 0
           ? "Select at least one recipient."
           : "",
     };
@@ -400,8 +444,8 @@ export default function MessagesPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          type: pickerMode,
-          ...(pickerMode === "BATCH" ? { batchId: pickerBatchId } : { recipientIds: pickerStudentIds }),
+          type: mode,
+          ...(mode === "BATCH" ? { batchId: pickerBatchId } : { recipientIds: pickerRecipientIds }),
           body: bodyText,
         }),
       });
@@ -418,7 +462,8 @@ export default function MessagesPage() {
       setPickerOpen(false);
       setPickerBody("");
       setPickerBatchId("");
-      setPickerStudentIds([]);
+      setPickerRecipientIds([]);
+      setPickerContactSearch("");
       if (payload.conversation?.id) {
         setThreadError(null);
         setSelectedId(payload.conversation.id);
@@ -459,32 +504,6 @@ export default function MessagesPage() {
     );
   }
 
-  // ---- Charter 160/199: SuperAdmin receives alerts only — strictly no chat access ----
-  if (me.role === "SUPERADMIN") {
-    return (
-      <AppShell user={me} unreadNotifications={unread} title="Messages">
-        <div className="mx-auto grid max-w-xl gap-4 rounded-xl border border-border bg-card p-6 text-center shadow-xs">
-          <ShieldOff className="mx-auto size-10 text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-lg font-semibold">Alerts Only — No Chat Access</h2>
-          <p className="text-sm text-muted-foreground">
-            Per the project Charter (Sections 160 and 199), the SuperAdmin account receives system alerts
-            and escalation rulings only. Individual and batch messaging is reserved for Pre-OJT
-            coordinators and students, so this console has no chat capabilities.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2">
-            <Link href="/notifications" className={buttonVariants()}>
-              <BellRing className="size-4" />
-              Open system alerts
-            </Link>
-            <Link href="/superadmin" className={buttonVariants({ variant: "outline" })}>
-              Back to console
-            </Link>
-          </div>
-        </div>
-      </AppShell>
-    );
-  }
-
   if (error) {
     return (
       <AppShell user={me} unreadNotifications={unread} title="Messages">
@@ -498,6 +517,11 @@ export default function MessagesPage() {
   }
 
   const selectedHistory = selected ? threadHistoryById[selected.id] : undefined;
+  const contactSearch = pickerContactSearch.trim().toLowerCase();
+  const filteredPickerContacts = pickerContacts.filter((contact) =>
+    [contact.fullName, contact.email, contact.role, contactRoleLabel(contact.role)]
+      .some((value) => value.toLowerCase().includes(contactSearch)),
+  );
   const isThreadLoading = isRefreshingThread || Boolean(selected && !selectedHistory && !threadError);
   const threadMessages = selected
     ? selectedHistory?.messages ?? [...selected.messages].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -542,13 +566,15 @@ export default function MessagesPage() {
       user={me}
       unreadNotifications={unread}
       title="Messages"
-      subtitle="Individual and batch coordination with Pre-OJT coordinators"
-      actions={me.role !== "STUDENT" ? (
+      subtitle={me.role === "STUDENT"
+        ? "Message your batch coordinator or any SuperAdmin directly."
+        : "Direct messages with students and staff, plus batch announcements."}
+      actions={(
         <Button type="button" size="sm" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
           <MessageSquarePlus className="size-4" />
           <span className="hidden sm:inline">New Conversation</span>
         </Button>
-      ) : null}
+      )}
     >
       <div className="grid gap-4 lg:h-[calc(100dvh-13rem)] lg:grid-cols-[minmax(280px,2fr)_minmax(0,3fr)]">
         {/* Conversation list */}
@@ -568,7 +594,7 @@ export default function MessagesPage() {
           {conversations.length === 0 ? (
             <p className="px-4 py-6 text-sm text-muted-foreground">
               {me.role === "STUDENT"
-                ? "No conversations yet. Your coordinator will start threads; check notifications for updates."
+                ? "No conversations yet. Start a direct message with your coordinator or a SuperAdmin."
                 : "No conversations yet. Use “New Conversation” to start one."}
             </p>
           ) : (
@@ -606,7 +632,7 @@ export default function MessagesPage() {
                       {conversationPreview(conversation)}
                     </p>
                     <p className="mt-0.5 text-[10px] tabular-ledger text-muted-foreground">
-                      {formatTime(conversation.updatedAt)}
+                      {formatMandaueDateTime(conversation.updatedAt)}
                     </p>
                   </button>
                 </li>
@@ -683,7 +709,7 @@ export default function MessagesPage() {
                           </Avatar>
                           <p className="text-xs font-medium text-muted-foreground">
                             {own ? "You" : (message.sender?.fullName ?? "Deleted user")}
-                            <span className="ml-2 tabular-ledger">{formatTime(message.createdAt)}</span>
+                            <span className="ml-2 tabular-ledger">{formatMandaueDateTime(message.createdAt)}</span>
                           </p>
                         </div>
                         <p className="mt-1 text-sm whitespace-pre-wrap">{message.body}</p>
@@ -790,37 +816,38 @@ export default function MessagesPage() {
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent className="sm:max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>New Conversation</DialogTitle>
+            <DialogTitle>{effectivePickerMode === "DIRECT" ? "New Direct Message" : "New Conversation"}</DialogTitle>
             <DialogDescription>
-              {isAdmin
-                ? "Message a whole duty batch or individual students. Threads appear in every recipient's conversation list."
-                : "New batch and coordinator threads are opened by your Pre-OJT coordinator; they appear here once created."}
+              {me.role === "STUDENT"
+                ? "Message your batch coordinator or any SuperAdmin directly."
+                : "Message eligible contacts directly or send a batch announcement."}
             </DialogDescription>
           </DialogHeader>
 
-          {isAdmin ? (
-            <div className="grid gap-4">
+          <div className="grid gap-4">
+              {canAnnounceToBatches && (
               <div className="grid gap-1.5">
                 <Label htmlFor="picker-mode">Recipients</Label>
                 <Select
                   items={[
                     { value: "BATCH", label: "Batch announcement" },
-                    { value: "DIRECT", label: "Individual students" },
+                    { value: "DIRECT", label: "Direct message" },
                   ]}
-                  value={pickerMode}
+                  value={effectivePickerMode}
                   onValueChange={(value) => setPickerMode(value === "BATCH" ? "BATCH" : "DIRECT")}
                 >
-                  <SelectTrigger id="picker-mode" className="w-full">
+                  <SelectTrigger id="picker-mode" className="min-h-11 w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="BATCH">Batch announcement</SelectItem>
-                    <SelectItem value="DIRECT">Individual students</SelectItem>
+                    <SelectItem value="DIRECT">Direct message</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              )}
 
-              {pickerMode === "BATCH" ? (
+              {effectivePickerMode === "BATCH" ? (
                 <div className="grid gap-1.5">
                   <Label htmlFor="picker-batch">Duty batch</Label>
                   <Select
@@ -839,7 +866,7 @@ export default function MessagesPage() {
                   >
                     <SelectTrigger
                       id="picker-batch"
-                      className="w-full"
+                      className="min-h-11 w-full"
                       aria-invalid={Boolean(pickerFieldErrors.batch)}
                       aria-describedby={pickerFieldErrors.batch ? "picker-batch-error" : undefined}
                     >
@@ -859,32 +886,57 @@ export default function MessagesPage() {
                   )}
                 </div>
               ) : (
-                <fieldset className="grid max-h-48 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
-                  <legend className="px-1 text-xs text-muted-foreground">Recipients</legend>
-                  {pickerStudents.length === 0 && (
-                    <p className="p-2 text-sm text-muted-foreground">No students in your directory scope.</p>
-                  )}
-                  {pickerStudents.map((student) => (
-                    <label key={student.id} className="flex min-h-11 items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={pickerStudentIds.includes(student.id)}
-                        onChange={(e) => {
-                          setPickerStudentIds((current) =>
-                            e.target.checked
-                              ? [...current, student.id]
-                              : current.filter((id) => id !== student.id),
-                          );
-                          setPickerFieldErrors((old) => ({ ...old, recipients: "" }));
-                        }}
-                        className="size-4 accent-[var(--primary)]"
-                      />
-                      <UserRound className="size-3.5 text-muted-foreground" />
-                      <span className="truncate">{student.fullName}</span>
-                      <span className="ml-auto truncate text-xs text-muted-foreground">{student.email}</span>
-                    </label>
-                  ))}
-                </fieldset>
+                <div className="grid gap-2">
+                  <search className="grid gap-1.5">
+                    <Label htmlFor="picker-contact-search">Search contacts</Label>
+                    <Input
+                      id="picker-contact-search"
+                      name="contactSearch"
+                      type="search"
+                      value={pickerContactSearch}
+                      onChange={(event) => setPickerContactSearch(event.target.value)}
+                      placeholder="Name, email, or role"
+                      className="min-h-11"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </search>
+                  <fieldset className="grid max-h-48 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
+                    <legend className="px-1 text-xs text-muted-foreground">Recipients</legend>
+                    {filteredPickerContacts.length === 0 && (
+                      <p className="p-2 text-sm text-muted-foreground">
+                        {contactSearch ? "No contacts match your search." : "No eligible contacts available."}
+                      </p>
+                    )}
+                    {filteredPickerContacts.map((contact) => (
+                      <label key={contact.id} className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          name="recipientIds"
+                          value={contact.id}
+                          checked={pickerRecipientIds.includes(contact.id)}
+                          onChange={(event) => {
+                            setPickerRecipientIds((current) =>
+                              event.target.checked
+                                ? [...current, contact.id]
+                                : current.filter((id) => id !== contact.id),
+                            );
+                            setPickerFieldErrors((old) => ({ ...old, recipients: "" }));
+                          }}
+                          className="size-4 shrink-0 accent-[var(--primary)]"
+                        />
+                        <UserRound className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{contact.fullName}</span>
+                          <span className="block truncate text-xs text-muted-foreground">{contact.email}</span>
+                        </span>
+                        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {contactRoleLabel(contact.role)}
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+                </div>
               )}
               {pickerFieldErrors.recipients && (
                 <InlineError message={pickerFieldErrors.recipients} id="picker-recipients-error" />
@@ -918,32 +970,15 @@ export default function MessagesPage() {
               )}
 
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setPickerOpen(false)}>
+                <Button type="button" variant="outline" className="min-h-11" onClick={() => setPickerOpen(false)}>
                   Cancel
                 </Button>
-                <Button type="button" onClick={() => void sendNewConversation()} disabled={pickerSending}>
+                <Button type="button" className="min-h-11" onClick={() => void sendNewConversation()} disabled={pickerSending}>
                   <Layers className="size-4" />
                   {pickerSending ? "Starting…" : "Start conversation"}
                 </Button>
               </div>
-            </div>
-          ) : (
-            <div className="grid gap-4">
-              <Alert className="border-success-surface/40 bg-success-surface/10 text-success">
-                <CheckCircle2 />
-                <AlertTitle>Waiting on coordinator threads</AlertTitle>
-                <AlertDescription>
-                  Students receive individual and batch threads from their Pre-OJT coordinator. Existing
-                  conversations are listed on the left.
-                </AlertDescription>
-              </Alert>
-              <div className="flex justify-end">
-                <Button type="button" variant="outline" onClick={() => setPickerOpen(false)}>
-                  Close
-                </Button>
-              </div>
-            </div>
-          )}
+          </div>
         </DialogContent>
       </Dialog>
     </AppShell>

@@ -414,7 +414,7 @@ export default function AdminStudentsPage() {
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>The student directory is limited to Pre-OJT coordinator accounts.</AlertDescription>
+          <AlertDescription>The student directory is limited to Admin accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );

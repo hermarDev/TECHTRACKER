@@ -68,6 +68,7 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
       { href: "/admin/logs", label: "Activity Logs", group: "Management", icon: Activity },
       { href: "/notifications", label: "Notifications", group: "Governance", icon: Bell },
+      { href: "/messages", label: "Messages", group: "Communication", icon: MessageSquare },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
   }
@@ -235,7 +236,7 @@ export function AppShell({
     user.role === "SUPERADMIN"
       ? "SuperAdmin"
       : user.role === "ADMIN"
-        ? "Pre-OJT Coordinator"
+        ? "Admin"
         : "BSIT Trainee";
 
   return (

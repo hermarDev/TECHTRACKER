@@ -14,6 +14,7 @@ import { SectionCard } from "@/components/shell/SectionCard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { formatMandaueDateTime } from "@/lib/time";
 import type { Role } from "@/lib/types";
 
 type User = { id: string; fullName: string; email: string; role: Role };
@@ -35,13 +36,6 @@ type AuditResponse = {
   entityTypes: string[];
   error?: string;
 };
-
-function formatDateTime(value: string): string {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp)
-    ? new Date(timestamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-    : "—";
-}
 
 function addFilters(
   params: URLSearchParams,
@@ -189,7 +183,7 @@ export default function AdminLogsPage() {
   }
 
   const logColumns: ResponsiveTableColumn<AuditRow>[] = [
-    { key: "when", header: "When", render: (row) => <span className="whitespace-nowrap tabular-ledger">{formatDateTime(row.createdAt)}</span> },
+    { key: "when", header: "When", render: (row) => <span className="whitespace-nowrap tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
     {
       key: "actor",
       header: "Actor",

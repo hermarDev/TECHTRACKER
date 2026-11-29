@@ -334,7 +334,7 @@ test("Admin task return requires student remarks and keeps staff notes separate"
 test("student and SuperAdmin management boundaries remain enforced", async ({ page }) => {
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/admin/students");
-  await expect(page.getByRole("alert").getByText("The student directory is limited to Pre-OJT coordinator accounts.")).toBeVisible();
+  await expect(page.getByRole("alert").getByText("The student directory is limited to Admin accounts.")).toBeVisible();
   const studentDirectoryStatus = await page.evaluate(async () => {
     const response = await fetch("/api/admin/students?page=1&pageSize=15");
     return response.status;
@@ -343,8 +343,8 @@ test("student and SuperAdmin management boundaries remain enforced", async ({ pa
 
   await login(page, SUPERADMIN_EMAIL, "/superadmin");
   await page.goto("/messages");
-  await expect(page.getByRole("heading", { name: "Alerts Only — No Chat Access" })).toBeVisible();
-  await expect(page.getByLabel("Message")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Messages", exact: true })).toBeVisible();
+  await expect(page.getByText("Alerts Only — No Chat Access", { exact: true })).toHaveCount(0);
 });
 
 test("Admin and SuperAdmin management views fit 320px and 430px and save screenshots", async ({ page }, testInfo) => {

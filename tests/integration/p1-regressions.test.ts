@@ -705,6 +705,148 @@ describe("C2 message-history cursor pagination", () => {
   });
 });
 
+describe("Message contacts and student-to-staff chat", () => {
+  it("returns a student's batch coordinator and active SuperAdmins, excluding students", async () => {
+    const student = await createVerifiedStudent("msg-contacts");
+    const otherStudent = await createVerifiedStudent("msg-contact-other");
+    const batch = await batchA();
+    await prisma.user.updateMany({
+      where: { id: { in: [student.id, otherStudent.id] } },
+      data: { batchId: batch.id },
+    });
+    const inactiveSuperadmin = await prisma.user.create({
+      data: {
+        email: `p1-msg-inactive-superadmin-${RUN}@test.aclc.edu.ph`,
+        passwordHash: "unused",
+        fullName: `P1 Inactive SuperAdmin ${RUN}`,
+        role: "SUPERADMIN",
+        status: "SUSPENDED",
+      },
+    });
+    const superadmins = await prisma.user.findMany({
+      where: { role: "SUPERADMIN", status: "ACTIVE", id: { not: student.id } },
+      select: { id: true },
+    });
+
+    const cookie = await login(student.email);
+    const response = await api("/api/messages/contacts", {}, cookie);
+    expect(response.status).toBe(200);
+    const contacts = (await jsonOf(response)).contacts as Array<{
+      id: string;
+      fullName: string;
+      email: string;
+      role: string;
+    }>;
+    const contactIds = contacts.map((contact) => contact.id);
+    expect(contactIds.sort()).toEqual([batch.coordinatorId, ...superadmins.map(({ id }) => id)].sort());
+    expect(contactIds).not.toContain(student.id);
+    expect(contactIds).not.toContain(otherStudent.id);
+    expect(contactIds).not.toContain(inactiveSuperadmin.id);
+    const priority: Record<string, number> = { SUPERADMIN: 0, ADMIN: 1, STUDENT: 2 };
+    const priorities = contacts.map(({ role }) => priority[role]);
+    expect(priorities).toEqual([...priorities].sort((a, b) => a - b));
+  });
+
+  it("sends to Admins and SuperAdmins with 201 and reuses each one-to-one thread", async () => {
+    const student = await createVerifiedStudent("msg-staff-send");
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const superadmin = await prisma.user.findUniqueOrThrow({
+      where: { email: "superadmin@aclc-mandaue.edu.ph" },
+    });
+    const cookie = await login(student.email);
+
+    for (const [index, recipient] of [admin, superadmin].entries()) {
+      const firstResponse = await api(
+        "/api/messages",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            type: "DIRECT",
+            recipientIds: [recipient.id, recipient.id],
+            body: `Message ${index + 1} to staff`,
+          }),
+        },
+        cookie,
+      );
+      expect(firstResponse.status).toBe(201);
+      const first = await jsonOf(firstResponse);
+      const firstConversation = first.conversation as { id: string; members: unknown[] };
+      expect(firstConversation.members).toHaveLength(2);
+
+      const secondResponse = await api(
+        "/api/messages",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            type: "DIRECT",
+            recipientIds: [recipient.id],
+            body: `Follow-up ${index + 1} to staff`,
+          }),
+        },
+        cookie,
+      );
+      expect(secondResponse.status).toBe(201);
+      const second = await jsonOf(secondResponse);
+      expect((second.conversation as { id: string }).id).toBe(firstConversation.id);
+      expect(await prisma.message.count({ where: { conversationId: firstConversation.id } })).toBe(2);
+    }
+  });
+
+  it("returns an Admin's coordinated students and other active staff", async () => {
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const superadmin = await prisma.user.findUniqueOrThrow({
+      where: { email: "superadmin@aclc-mandaue.edu.ph" },
+    });
+    const batch = await batchA();
+    const student = await createVerifiedStudent("msg-admin-contact");
+    await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+
+    const otherAdmin = await prisma.user.create({
+      data: {
+        email: `p1-msg-other-admin-${RUN}@test.aclc.edu.ph`,
+        passwordHash: "unused",
+        fullName: `P1 Other Admin ${RUN}`,
+        role: "ADMIN",
+        status: "ACTIVE",
+      },
+    });
+    const otherBatch = await prisma.batch.create({
+      data: {
+        name: `P1 Other Batch ${RUN}`,
+        section: `P1-${RUN}`,
+        academicYear: "2026-2027",
+        coordinatorId: otherAdmin.id,
+      },
+    });
+    const outsideStudent = await prisma.user.create({
+      data: {
+        email: `p1-msg-outside-student-${RUN}@test.aclc.edu.ph`,
+        passwordHash: "unused",
+        fullName: `P1 Outside Student ${RUN}`,
+        role: "STUDENT",
+        status: "ACTIVE",
+        studentIdNo: `P1-OUTSIDE-${RUN}`,
+        batchId: otherBatch.id,
+      },
+    });
+
+    const cookie = await login(admin.email, DEMO_PASSWORD);
+    const response = await api("/api/messages/contacts", {}, cookie);
+    expect(response.status).toBe(200);
+    const contacts = (await jsonOf(response)).contacts as Array<{ id: string; role: string }>;
+    const contactIds = contacts.map(({ id }) => id);
+    expect(contactIds).toContain(student.id);
+    expect(contactIds).toContain(otherAdmin.id);
+    expect(contactIds).toContain(superadmin.id);
+    expect(contactIds).not.toContain(admin.id);
+    expect(contactIds).not.toContain(outsideStudent.id);
+  });
+});
+
 describe("E2E S1 task resubmission version increment", () => {
   it("increments TaskSubmission.version from 1 to 2 on resubmission", async () => {
     const student = await createVerifiedStudent("resubmit-ver");

@@ -29,6 +29,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { formatShiftRange } from "@/lib/time";
 
 type Batch = {
   id: string;
@@ -39,6 +41,7 @@ type Batch = {
   createdAt: string;
   coordinator: { fullName: string };
   students: { id: string; fullName?: string; studentIdNo?: string | null }[];
+  schedules?: { id: string; label: string; startTime: string; endTime: string }[];
 };
 
 type DirectoryStudent = {
@@ -75,13 +78,103 @@ const WIZARD_INITIAL: WizardDraft = {
 };
 
 const SCHEDULE_PRESETS = [
-  { label: "Morning (08:00–12:00)", scheduleLabel: "Morning", startTime: "08:00", endTime: "12:00", graceMinutes: "15" },
-  { label: "Afternoon (13:00–17:00)", scheduleLabel: "Afternoon", startTime: "13:00", endTime: "17:00", graceMinutes: "15" },
-  { label: "Full Day (08:00–17:00)", scheduleLabel: "Full Day", startTime: "08:00", endTime: "17:00", graceMinutes: "15" },
+  { label: `Morning (${formatShiftRange("08:00", "12:00")})`, scheduleLabel: "Morning", startTime: "08:00", endTime: "12:00", graceMinutes: "15" },
+  { label: `Afternoon (${formatShiftRange("13:00", "17:00")})`, scheduleLabel: "Afternoon", startTime: "13:00", endTime: "17:00", graceMinutes: "15" },
+  { label: `Full Day (${formatShiftRange("08:00", "17:00")})`, scheduleLabel: "Full Day", startTime: "08:00", endTime: "17:00", graceMinutes: "15" },
 ];
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleDateString(undefined, { dateStyle: "medium" });
+}
+
+function ScheduleTimePicker({
+  id,
+  label,
+  value,
+  onChange,
+  invalid,
+  errorId,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  invalid: boolean;
+  errorId?: string;
+}) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  const hour24 = match ? Number(match[1]) : null;
+  const hour = hour24 === null ? "" : String(hour24 % 12 || 12);
+  const minute = match?.[2] ?? "";
+  const period = hour24 === null ? "" : hour24 < 12 ? "AM" : "PM";
+  const update = (nextHour = hour, nextMinute = minute, nextPeriod = period) => {
+    const selectedHour = Number(nextHour || "12");
+    const selectedMinute = nextMinute || "00";
+    const selectedPeriod = nextPeriod || "AM";
+    const nextHour24 = (selectedHour % 12) + (selectedPeriod === "PM" ? 12 : 0);
+    onChange(`${String(nextHour24).padStart(2, "0")}:${selectedMinute}`);
+  };
+
+  return (
+    <fieldset className="grid min-w-0 gap-2">
+      <legend className="text-sm font-medium">{label}</legend>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor={`${id}-hour`}>Hour</Label>
+          <Select value={hour} onValueChange={(nextHour) => update(nextHour ?? hour, minute, period)}>
+            <SelectTrigger
+              id={`${id}-hour`}
+              className="min-h-11"
+              aria-invalid={invalid || undefined}
+              aria-describedby={errorId}
+            >
+              <SelectValue placeholder="Hour" />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from({ length: 12 }, (_, index) => String(index + 1)).map((option) => (
+                <SelectItem key={option} value={option} className="min-h-11">{option}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor={`${id}-minute`}>Minute</Label>
+          <Select value={minute} onValueChange={(nextMinute) => update(hour, nextMinute ?? minute, period)}>
+            <SelectTrigger
+              id={`${id}-minute`}
+              className="min-h-11"
+              aria-invalid={invalid || undefined}
+              aria-describedby={errorId}
+            >
+              <SelectValue placeholder="Minute" />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from({ length: 60 }, (_, index) => String(index).padStart(2, "0")).map((option) => (
+                <SelectItem key={option} value={option} className="min-h-11">{option}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-1.5">
+          <span className="text-sm font-medium">AM/PM</span>
+          <div role="group" aria-label={`${label} AM or PM`} className="flex gap-1">
+            {(["AM", "PM"] as const).map((option) => (
+              <Button
+                key={option}
+                type="button"
+                variant={period === option ? "secondary" : "outline"}
+                className="min-h-11 min-w-11 px-2"
+                aria-pressed={period === option}
+                onClick={() => update(hour, minute, option)}
+              >
+                {option}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </fieldset>
+  );
 }
 
 export default function AdminBatchesPage() {
@@ -347,7 +440,7 @@ export default function AdminBatchesPage() {
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>Batch management is limited to Pre-OJT coordinator accounts.</AlertDescription>
+          <AlertDescription>Batch management is limited to Admin accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );
@@ -366,6 +459,20 @@ export default function AdminBatchesPage() {
     { key: "batch", header: "Batch", rowHeader: true, render: (batch) => batch.name },
     { key: "section", header: "Section", render: (batch) => batch.section },
     { key: "year", header: "Academic year", render: (batch) => <span className="tabular-ledger">{batch.academicYear}</span> },
+    {
+      key: "schedule",
+      header: "Schedule",
+      render: (batch) => batch.schedules?.length ? (
+        <div className="grid min-w-0 gap-1">
+          {batch.schedules.map((schedule) => (
+            <span key={schedule.id} className="break-words text-xs">
+              <span className="font-medium">{schedule.label}</span>
+              <span className="ml-1 text-muted-foreground">{formatShiftRange(schedule.startTime, schedule.endTime)}</span>
+            </span>
+          ))}
+        </div>
+      ) : "—",
+    },
     { key: "coordinator", header: "Coordinator", render: (batch) => batch.coordinator?.fullName ?? "—" },
     { key: "students", header: "Students", render: (batch) => <span className="tabular-ledger">{batch.students.length}</span> },
     { key: "created", header: "Created", render: (batch) => <span className="tabular-ledger">{formatDate(batch.createdAt)}</span> },
@@ -572,36 +679,32 @@ export default function AdminBatchesPage() {
                 />
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                   <div className="grid min-w-0 gap-1.5">
-                    <Label htmlFor="wizard-start">Shift start</Label>
-                    <Input
+                    <ScheduleTimePicker
                       id="wizard-start"
-                      type="time"
-                      className="min-h-[44px]"
+                      label="Shift start"
                       value={wizard.values.startTime}
-                      onChange={(e) => {
-                        wizard.setValues({ startTime: e.target.value });
+                      onChange={(startTime) => {
+                        wizard.setValues({ startTime });
                         setWizardFieldErrors((old) => ({ ...old, startTime: "", endTime: "" }));
                       }}
-                      aria-invalid={Boolean(wizardFieldErrors.startTime)}
-                      aria-describedby={wizardFieldErrors.startTime ? "wizard-start-error" : undefined}
+                      invalid={Boolean(wizardFieldErrors.startTime)}
+                      errorId={wizardFieldErrors.startTime ? "wizard-start-error" : undefined}
                     />
                     {wizardFieldErrors.startTime && (
                       <InlineError message={wizardFieldErrors.startTime} id="wizard-start-error" />
                     )}
                   </div>
                   <div className="grid min-w-0 gap-1.5">
-                    <Label htmlFor="wizard-end">Shift end</Label>
-                    <Input
+                    <ScheduleTimePicker
                       id="wizard-end"
-                      type="time"
-                      className="min-h-[44px]"
+                      label="Shift end"
                       value={wizard.values.endTime}
-                      onChange={(e) => {
-                        wizard.setValues({ endTime: e.target.value });
+                      onChange={(endTime) => {
+                        wizard.setValues({ endTime });
                         setWizardFieldErrors((old) => ({ ...old, endTime: "" }));
                       }}
-                      aria-invalid={Boolean(wizardFieldErrors.endTime)}
-                      aria-describedby={wizardFieldErrors.endTime ? "wizard-end-error" : undefined}
+                      invalid={Boolean(wizardFieldErrors.endTime)}
+                      errorId={wizardFieldErrors.endTime ? "wizard-end-error" : undefined}
                     />
                     {wizardFieldErrors.endTime && (
                       <InlineError message={wizardFieldErrors.endTime} id="wizard-end-error" />
@@ -651,7 +754,7 @@ export default function AdminBatchesPage() {
                     <>
                       <span className="block break-words font-medium">{wizard.values.scheduleLabel.trim()}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {wizard.values.startTime}–{wizard.values.endTime} · {wizard.values.graceMinutes} min grace
+                        {formatShiftRange(wizard.values.startTime, wizard.values.endTime)} · {wizard.values.graceMinutes} min grace
                       </span>
                     </>
                   }

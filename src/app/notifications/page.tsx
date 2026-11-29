@@ -13,6 +13,7 @@ import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
+import { formatMandaueDateTime } from "@/lib/time";
 
 type Notification = {
   id: string;
@@ -33,10 +34,6 @@ const TYPE_LABELS: Record<string, string> = {
   ESCALATION: "Escalation",
   SYSTEM_ALERT: "System Alert",
 };
-
-function formatDateTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 export default function NotificationsPage() {
   const router = useRouter();
@@ -253,7 +250,7 @@ export default function NotificationsPage() {
                   )}
                   <StatusBadge status={notification.type} label={TYPE_LABELS[notification.type] ?? notification.type} />
                   <span className="text-xs tabular-ledger text-muted-foreground">
-                    {formatDateTime(notification.createdAt)}
+                    {formatMandaueDateTime(notification.createdAt)}
                   </span>
                 </div>
                 <p className={`text-sm ${notification.isRead ? "font-medium" : "font-semibold"}`}>

@@ -22,7 +22,7 @@ const QUICK_LINKS = [
   { href: "/attendance", label: "Time In / Time Out", icon: CalendarClock, description: "Photo-assisted attendance punch" },
   { href: "/tasks", label: "My Tasks", icon: ClipboardCheck, description: "Start, document and resubmit assigned tasks" },
   { href: "/inspections", label: "Lab Audit", icon: Laptop, description: "Room-by-unit condition checklist" },
-  { href: "/messages", label: "Messages", icon: MessageSquare, description: "Coordinate with your Pre-OJT coordinator" },
+  { href: "/messages", label: "Messages", icon: MessageSquare, description: "Coordinate with your Admin" },
 ] as const;
 
 const OPEN_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED"];

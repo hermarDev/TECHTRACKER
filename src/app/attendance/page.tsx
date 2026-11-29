@@ -7,6 +7,7 @@ import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
+import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 import { toast } from "sonner";
 
 type User = {
@@ -31,16 +32,6 @@ type Attendance = {
   schedule?: { label: string } | null;
 };
 type AttendancePageData = { user: User; items: Attendance[]; total: number };
-
-function formatManilaDateTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-PH", {
-    timeZone: "Asia/Manila",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
 
 export default function AttendancePage() {
   const router = useRouter();
@@ -171,11 +162,11 @@ export default function AttendancePage() {
                 {items.map((item) => (
                   <article key={item.id} className="grid min-w-0 gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{formatManilaDateTime(item.shiftDate)}</p>
+                      <p className="truncate text-sm font-medium">{formatMandaueDate(item.shiftDate)}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
                         {item.schedule?.label ? item.schedule.label + " · " : ""}
-                        {formatManilaDateTime(item.timeIn)}
-                        {item.timeOut ? " – " + formatManilaDateTime(item.timeOut) : " · Awaiting Time-Out"}
+                        {formatMandaueDateTime(item.timeIn)}
+                        {item.timeOut ? " – " + formatMandaueDateTime(item.timeOut) : " · Awaiting Time-Out"}
                       </p>
                     </div>
                     <p className="text-sm tabular-ledger text-muted-foreground">

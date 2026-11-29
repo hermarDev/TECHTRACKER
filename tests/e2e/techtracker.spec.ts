@@ -365,7 +365,7 @@ test("coordinator administrative controls expose pagination, filters and exports
 
 test("coordinator screenshot", async ({ page }, testInfo) => {
   await loginAs(page, ADMIN_EMAIL, "/admin");
-  await expect(page.getByRole("heading", { name: "Pre-OJT Coordinator Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Admin Dashboard" })).toBeVisible();
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, `${testInfo.project.name}-admin.png`),
@@ -373,7 +373,7 @@ test("coordinator screenshot", async ({ page }, testInfo) => {
   });
 });
 
-test("SuperAdmin tabs render and chat remains forbidden", async ({ page }) => {
+test("SuperAdmin tabs render and Messages is available", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
   await expect(page.getByRole("heading", { name: "SuperAdmin Console" })).toBeVisible();
   for (const tabName of ["Admins", "100-Hr Config", "Batches", "Rulings", "Audit Log", "Lab Rooms", "Alerts"]) {
@@ -384,12 +384,8 @@ test("SuperAdmin tabs render and chat remains forbidden", async ({ page }) => {
   }
 
   await visit(page, "/messages");
-  await expect(page.getByText("Alerts Only — No Chat Access", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Message")).toHaveCount(0);
-  const forbiddenResponse = await page.request.post(new URL("/api/messages", page.url()).toString(), {
-    data: { body: "QA boundary probe" },
-  });
-  expect(forbiddenResponse.status()).toBe(403);
+  await expect(page.getByRole("heading", { name: "Messages", exact: true })).toBeVisible();
+  await expect(page.getByText("Alerts Only — No Chat Access", { exact: true })).toHaveCount(0);
   await assertNoHorizontalOverflow(page, "/messages");
 });
 

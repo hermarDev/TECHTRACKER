@@ -1,6 +1,8 @@
+import { formatMandaueDateTime } from "@/lib/time";
+
 export function formatDateTime(value: string | null): string {
   if (!value) return "—";
-  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return formatMandaueDateTime(value);
 }
 
 export async function jsonFetch<T>(url: string, init?: RequestInit): Promise<{ ok: boolean; body: T & { error?: string } }> {

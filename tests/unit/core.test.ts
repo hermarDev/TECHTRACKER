@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { roleDashboardPath } from "@/lib/rbac-policies";
 import { computeHoursProgress } from "@/lib/hours";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments } from "@/lib/task-format";
+import { formatShiftRange, formatTime24To12 } from "@/lib/time";
 
 describe("RBAC & Charter Delimitations (04S, 09S, 11W)", () => {
   it("maps roles to dedicated dashboards", () => {
@@ -58,5 +59,19 @@ describe("Task Attachment Normalization & Safe Date Formatting", () => {
     expect(formatSafeDateTime("")).toBe("—");
     expect(formatSafeDateTime("bad-date")).toBe("—");
     expect(formatSafeDateTime("2026-11-22T17:00:00.000Z")).not.toBe("Invalid Date");
+  });
+});
+
+describe("12-hour schedule formatting", () => {
+  it("formats canonical 24-hour values, including midnight and noon", () => {
+    expect(formatTime24To12("08:00")).toBe("8:00 AM");
+    expect(formatTime24To12("00:00")).toBe("12:00 AM");
+    expect(formatTime24To12("12:00")).toBe("12:00 PM");
+    expect(formatTime24To12("13:00")).toBe("1:00 PM");
+  });
+
+  it("formats a shift range with an en dash", () => {
+    expect(formatShiftRange("08:00", "17:00")).toBe("8:00 AM – 5:00 PM");
+    expect(formatShiftRange("00:00", "13:00")).toBe("12:00 AM – 1:00 PM");
   });
 });

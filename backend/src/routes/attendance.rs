@@ -294,7 +294,7 @@ async fn current_duty(
             .flatten()
             .unwrap_or(0);
         if prior_shift {
-            Some("An open shift is from an earlier Manila date. Complete Time-Out and ask your coordinator to review its hours.".to_string())
+            Some("An open shift is from an earlier Mandaue date. Complete Time-Out and ask your coordinator to review its hours.".to_string())
         } else if let (Some(start), Some(end)) = (start_time, end_time) {
             (!schedule_window_contains(current_minute, &start, &end, grace)).then(|| {
                 "Time-Out is outside the schedule window; hours may be capped.".to_string()

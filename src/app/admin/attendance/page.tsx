@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 
 type User = { id: string; fullName: string; email: string; role: "ADMIN" | "SUPERADMIN" };
 type Item = { 
@@ -258,7 +259,7 @@ export default function AdminAttendancePage() {
     {
       key: "shift-date",
       header: "Shift date",
-      render: (item) => new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "Asia/Manila" }).format(new Date(item.shiftDate)),
+      render: (item) => formatMandaueDate(item.shiftDate),
     },
     { key: "hours", header: "Recorded hours", render: (item) => <span className="tabular-ledger">{item.recordedHours.toFixed(2)} h</span> },
     { key: "status", header: "Status", render: (item) => <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} /> },
@@ -515,7 +516,7 @@ export default function AdminAttendancePage() {
                 <DialogTitle>Attendance evidence</DialogTitle>
                 <DialogDescription>
                   {reviewItem?.student.fullName} ·{" "}
-                  {reviewItem ? new Date(reviewItem.shiftDate).toLocaleDateString() : ""}
+                  {reviewItem ? formatMandaueDate(reviewItem.shiftDate) : ""}
                 </DialogDescription>
               </DialogHeader>
               {reviewItem && (
@@ -524,13 +525,13 @@ export default function AdminAttendancePage() {
                     <div>
                       <p className="text-xs text-muted-foreground">Recorded Time In</p>
                       <p className="font-mono text-xs font-medium tabular-ledger">
-                        {new Date(reviewItem.timeIn).toLocaleString()}
+                        {formatMandaueDateTime(reviewItem.timeIn)}
                       </p>
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">Recorded Time Out</p>
                       <p className="font-mono text-xs font-medium tabular-ledger">
-                        {reviewItem.timeOut ? new Date(reviewItem.timeOut).toLocaleString() : "Open shift"}
+                        {reviewItem.timeOut ? formatMandaueDateTime(reviewItem.timeOut) : "Open shift"}
                       </p>
                     </div>
                     <div>
@@ -613,8 +614,8 @@ export default function AdminAttendancePage() {
                     <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
                       <p className="font-medium text-foreground">{target.student.fullName}</p>
                       <p className="mt-1 font-mono text-muted-foreground tabular-ledger">
-                        Original In: {new Date(target.timeIn).toLocaleString()}
-                        {target.timeOut ? ` · Out: ${new Date(target.timeOut).toLocaleString()}` : ""}
+                        Original In: {formatMandaueDateTime(target.timeIn)}
+                        {target.timeOut ? ` · Out: ${formatMandaueDateTime(target.timeOut)}` : ""}
                       </p>
                     </div>
                   );

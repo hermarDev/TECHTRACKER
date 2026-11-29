@@ -15,7 +15,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 fn can_msg(role: &str) -> bool {
-    role == "STUDENT" || role == "ADMIN"
+    role == "STUDENT" || role == "ADMIN" || role == "SUPERADMIN"
 }
 
 /// An attachment must be an upload owned by the caller. This stops a user
@@ -58,8 +58,38 @@ struct MsgQuery {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/messages/contacts", get(contacts))
         .route("/api/messages", get(list).post(create_or_send))
         .route("/api/messages/:conversation_id", post(send_to_conv))
+}
+
+async fn contacts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>> {
+    if !can_msg(&auth.0.role) {
+        return Err(AppError::Forbidden);
+    }
+    let rows = sqlx::query(
+        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)))) OR ($1='ADMIN' AND (u.role::text IN ('ADMIN','SUPERADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('ADMIN','STUDENT','SUPERADMIN'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
+    )
+    .bind(&auth.0.role)
+    .bind(&auth.0.sub)
+    .bind(auth.0.batch_id.as_deref())
+    .fetch_all(&state.db)
+    .await?;
+    let contacts = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.try_get::<String, _>("id").unwrap_or_default(),
+                "fullName": row.try_get::<String, _>("fullName").unwrap_or_default(),
+                "email": row.try_get::<String, _>("email").unwrap_or_default(),
+                "role": row.try_get::<String, _>("role").unwrap_or_default(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "contacts": contacts })))
 }
 
 async fn list(
@@ -394,7 +424,7 @@ async fn create_or_send(
             "type (DIRECT | BATCH) is required when conversationId is omitted".into(),
         )
     })?;
-    let conv_id = Uuid::new_v4().to_string();
+    let mut conv_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     if ctype == "BATCH" {
         let bid = input
@@ -440,19 +470,36 @@ async fn create_or_send(
         }
         // validate recipients
         for rid in &rids {
-            let r = sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text IN ('ADMIN','STUDENT') AND status::text='ACTIVE'")
+            let r = sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text IN ('SUPERADMIN','ADMIN','STUDENT') AND status::text='ACTIVE'")
                 .bind(rid).fetch_optional(&state.db).await?;
             if r.is_none() {
                 return Err(AppError::NotFound);
             }
         }
-        sqlx::query("INSERT INTO \"Conversation\" (id,type,\"createdAt\",\"updatedAt\") VALUES ($1,'DIRECT',NOW(),NOW())")
-            .bind(&conv_id).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
-        for rid in &rids {
-            sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
-                .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(rid).execute(&mut *tx).await?;
+        let existing_conversation = if rids.iter().all(|rid| rid == &rids[0])
+            && rids[0].as_str() != auth.0.sub.as_str()
+        {
+            sqlx::query("SELECT c.id FROM \"Conversation\" c WHERE c.type::text='DIRECT' AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$1) AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$2) AND (SELECT COUNT(*) FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id)=2 ORDER BY c.\"updatedAt\" DESC,c.id ASC LIMIT 1")
+                .bind(&auth.0.sub)
+                .bind(&rids[0])
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|row| row.try_get::<String, _>("id"))
+                .transpose()?
+        } else {
+            None
+        };
+        if let Some(existing_id) = existing_conversation {
+            conv_id = existing_id;
+        } else {
+            sqlx::query("INSERT INTO \"Conversation\" (id,type,\"createdAt\",\"updatedAt\") VALUES ($1,'DIRECT',NOW(),NOW())")
+                .bind(&conv_id).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
+                .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
+            for rid in &rids {
+                sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
+                    .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(rid).execute(&mut *tx).await?;
+            }
         }
     } else {
         return Err(AppError::BadRequest("Invalid type".into()));

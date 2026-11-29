@@ -197,12 +197,12 @@ export default function AdminDashboardPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Pre-OJT Coordinator Dashboard">
+      <AppShell user={user} unreadNotifications={unread} title="Admin Dashboard">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Coordinator area</AlertTitle>
           <AlertDescription>
-            This dashboard is for Pre-OJT coordinators. Your student home is at /student.
+            This dashboard is for Admin accounts. Your student home is at /student.
           </AlertDescription>
         </Alert>
       </AppShell>
@@ -215,7 +215,7 @@ export default function AdminDashboardPage() {
     <AppShell
       user={user}
       unreadNotifications={unread}
-      title="Pre-OJT Coordinator Dashboard"
+      title="Admin Dashboard"
       subtitle="100-hour duty accounting and laboratory condition oversight"
     >
       <div className="grid gap-5">

@@ -11,6 +11,7 @@ import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
+import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -44,13 +45,6 @@ type InspectionRow = {
   inspector: { fullName: string };
   items: { condition: string; remarks: string | null; photoKey: string | null }[];
 };
-
-function formatDateTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
 
 function withPhotoCount(rows: InspectionRow[]): number {
   return rows.filter((row) => row.items.some((i) => Boolean(i.photoKey))).length;
@@ -455,7 +449,7 @@ export default function InspectionsPage() {
                           <span className="text-muted-foreground"> of </span>
                           <span className="tabular-ledger">{row.items.length}</span>
                         </TableCell>
-                        <TableCell className="tabular-ledger">{formatDateTime(row.createdAt)}</TableCell>
+                        <TableCell className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</TableCell>
                         <TableCell>
                           <StatusBadge status={row.status} />
                         </TableCell>

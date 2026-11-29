@@ -175,3 +175,22 @@ created today in Asia/Manila.
   ]
 }
 ```
+
+## Added: `GET /api/messages/contacts` and one-to-one DIRECT reuse
+
+Returns `{ "contacts": [{ "id", "fullName", "email", "role" }] }` for active
+message recipients, excluding the caller. Contacts are ordered by role priority
+(`SUPERADMIN`, `ADMIN`, `STUDENT`) and then `fullName` ascending. The caller must
+be a `STUDENT`, `ADMIN`, or `SUPERADMIN`.
+
+- `STUDENT`: the coordinator of the caller's batch and all active `SUPERADMIN`
+  users. Other students are never listed.
+- `ADMIN`: active students in batches coordinated by the caller, all other
+  active `ADMIN` users, and all active `SUPERADMIN` users.
+- `SUPERADMIN`: all active `ADMIN`, `STUDENT`, and other `SUPERADMIN` users.
+
+`POST /api/messages` still returns `201` for a new direct conversation request.
+When `type` is `DIRECT` and `recipientIds` has one distinct ID other than the
+caller, the API reuses an existing `DIRECT` conversation whose only members are
+the caller and that recipient, adds the message, and updates `updatedAt`. Other
+requests keep the existing conversation-creation behavior.

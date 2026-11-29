@@ -12,6 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import { computeHoursProgress } from "@/lib/hours";
+import { formatMandaueDate, formatMandaueDateTime, formatMandaueTime, formatShiftRange } from "@/lib/time";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -150,37 +151,12 @@ async function reencodePhoto(file: File) {
   }
 }
 
-function formatServerTime(timestamp: number) {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Manila",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(timestamp));
-}
-
 function formatDuration(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainder = seconds % 60;
   return [hours, minutes, remainder].map((value) => String(value).padStart(2, "0")).join(":");
-}
-
-function formatManilaDateTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-PH", {
-    timeZone: "Asia/Manila",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
-
-function formatManilaDate(value: string) {
-  const parseValue = value.length === 10 ? value + "T12:00:00+08:00" : value;
-  const date = new Date(parseValue);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", dateStyle: "full" }).format(date);
 }
 
 function manilaDateKey(value: string) {
@@ -190,10 +166,6 @@ function manilaDateKey(value: string) {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(value));
-}
-
-function ManilaDate({ value }: { value: string }) {
-  return <>{formatManilaDate(value)}</>;
 }
 
 export function SmartDutyClock({
@@ -340,7 +312,7 @@ export function SmartDutyClock({
     allAssignedTasksAccepted,
   });
   const isAccreditationUnlocked = progressReady && (preOjtCompleted || progress.preOjtEligibleForCompletion);
-  const serverClockLabel = serverNow === null ? "" : formatServerTime(serverNow);
+  const serverClockLabel = serverNow === null ? "" : formatMandaueTime(new Date(serverNow).toISOString());
   const activeElapsed = duty?.openSession && serverNow !== null
     ? formatDuration(serverNow - Date.parse(duty.openSession.timeIn))
     : null;
@@ -620,7 +592,7 @@ export function SmartDutyClock({
             <div>
               <h2 className="text-base font-semibold">Today’s duty</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                {duty ? formatManilaDate(duty.shiftDate) : "Server-aligned shift status"}
+                {duty ? formatMandaueDate(duty.shiftDate) : "Server-aligned shift status"}
               </p>
             </div>
             <span
@@ -665,7 +637,7 @@ export function SmartDutyClock({
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">Elapsed duty time</p>
                     <p className="mt-3 text-xs text-muted-foreground">
-                      Time-In recorded {formatManilaDateTime(duty.openSession.timeIn)}
+                      Time-In recorded {formatMandaueDateTime(duty.openSession.timeIn)}
                     </p>
                   </div>
                 )}
@@ -679,7 +651,7 @@ export function SmartDutyClock({
                     </p>
                     {activeSchedule && (
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        {activeSchedule.startTime.slice(0, 5)}–{activeSchedule.endTime.slice(0, 5)}
+                        {formatShiftRange(activeSchedule.startTime, activeSchedule.endTime)}
                       </p>
                     )}
                   </div>
@@ -778,7 +750,7 @@ export function SmartDutyClock({
                     {receipt.action === "TIME_IN" ? "Time-In recorded" : "Time-Out recorded"}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Server confirmed at {formatManilaDateTime(receipt.confirmedAt)} · Receipt {receipt.id}
+                    Server confirmed at {formatMandaueDateTime(receipt.confirmedAt)} · Receipt {receipt.id}
                   </p>
                 </div>
               )}
@@ -857,7 +829,7 @@ export function SmartDutyClock({
                   <li key={record.id} className="flex min-w-0 items-center justify-between gap-3 py-3 first:pt-2">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">
-                        <ManilaDate value={record.shiftDate} />
+                        {formatMandaueDate(record.shiftDate)}
                         {record.schedule?.label ? " · " + record.schedule.label : ""}
                       </p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1003,7 +975,7 @@ export function SmartDutyClock({
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{schedule.label}</span>
                     <span className="mt-0.5 block text-xs text-muted-foreground">
-                      {schedule.startTime.slice(0, 5)}–{schedule.endTime.slice(0, 5)}
+                      {formatShiftRange(schedule.startTime, schedule.endTime)}
                       {isWithinSchedule(eligibilityTime ?? duty.serverTime, schedule) ? " · In schedule" : " · Outside window"}
                     </span>
                   </span>

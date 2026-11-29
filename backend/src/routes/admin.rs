@@ -732,6 +732,23 @@ async fn batches_list(
             }));
         }
     }
+    let mut schedules_by_batch: std::collections::HashMap<String, Vec<serde_json::Value>> =
+        std::collections::HashMap::new();
+    if !batch_ids.is_empty() {
+        for schedule in sqlx::query("SELECT id,\"batchId\",label,\"startTime\",\"endTime\" FROM \"Schedule\" WHERE \"batchId\" = ANY($1) ORDER BY \"startTime\" ASC")
+            .bind(&batch_ids)
+            .fetch_all(&state.db)
+            .await?
+        {
+            let batch_id: String = schedule.try_get("batchId").unwrap_or_default();
+            schedules_by_batch.entry(batch_id).or_default().push(json!({
+                "id": schedule.try_get::<String,_>("id").unwrap_or_default(),
+                "label": schedule.try_get::<String,_>("label").unwrap_or_default(),
+                "startTime": schedule.try_get::<String,_>("startTime").unwrap_or_default(),
+                "endTime": schedule.try_get::<String,_>("endTime").unwrap_or_default(),
+            }));
+        }
+    }
     let mut items = Vec::with_capacity(rows.len());
     for r in rows {
         let batch_id: String = r.try_get("id")?;
@@ -749,6 +766,7 @@ async fn batches_list(
             "updatedAt": r.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
             "coordinator": coordinator,
             "students": students,
+            "schedules": schedules_by_batch.remove(&batch_id).unwrap_or_default(),
         }));
     }
     Ok(Json(
