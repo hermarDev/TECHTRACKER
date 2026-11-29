@@ -306,7 +306,7 @@ export default function AdminTaskDetailPage() {
         ))}
 
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
-          <DialogContent className="max-w-2xl max-h-[90dvh]">
+      <DialogContent className="max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Attachment Preview</DialogTitle>
             </DialogHeader>

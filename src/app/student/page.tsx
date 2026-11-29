@@ -42,7 +42,7 @@ type User = {
 type TaskAssignment = {
   id: string;
   status: string;
-  task: { title: string; category: string; deadline: string };
+  task: { id: string; title: string; category: string; deadline: string };
 };
 
 type TaskPageItem = {
@@ -103,7 +103,7 @@ export default function StudentDashboardPage() {
               allAssignments.push({
                 id: assignment.id,
                 status: assignment.status,
-                task: { title: task.title, category: task.category, deadline: task.deadline },
+                task: { id: task.id, title: task.title, category: task.category, deadline: task.deadline },
               });
             }
           }
@@ -212,14 +212,19 @@ export default function StudentDashboardPage() {
           ) : (
             <ul className="divide-y divide-border">
               {activeTasks.slice(0, 5).map((assignment) => (
-                <li key={assignment.id} className="flex min-w-0 flex-col items-start gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:justify-between">
-                  <div className="min-w-0 w-full sm:w-auto sm:flex-1">
-                    <p className="truncate text-sm font-medium">{assignment.task.title}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {assignment.task.category} · Due {formatSafeDate(assignment.task.deadline)}
-                    </p>
-                  </div>
-                  <StatusBadge status={assignment.status} />
+                <li key={assignment.id} className="min-w-0 py-3 first:pt-0 last:pb-0">
+                  <Link
+                    href={`/tasks/${assignment.task.id}`}
+                    className="flex min-h-11 min-w-0 flex-col items-start justify-between gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0 w-full sm:w-auto sm:flex-1">
+                      <p className="truncate text-sm font-medium">{assignment.task.title}</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {assignment.task.category} · Due {formatSafeDate(assignment.task.deadline)}
+                      </p>
+                    </div>
+                    <StatusBadge status={assignment.status} />
+                  </Link>
                 </li>
               ))}
             </ul>

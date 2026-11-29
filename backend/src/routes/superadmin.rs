@@ -37,6 +37,15 @@ fn require_sa(auth: &AuthUser) -> Result<()> {
     }
     Ok(())
 }
+
+fn escalation_notification_link(role: &str) -> &'static str {
+    match role {
+        "SUPERADMIN" => "/superadmin?tab=escalations",
+        "ADMIN" => "/admin/attendance",
+        _ => "/notifications",
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/superadmin/overview", get(overview))
@@ -567,7 +576,7 @@ async fn esc_patch(
     }
     let rule = crate::routes::attendance::credit_rounding_rule(&state).await;
     let mut tx = state.db.begin().await?;
-    let escalation = sqlx::query("SELECT id,\"sourceType\"::text,\"sourceId\",\"raisedById\",\"studentId\",status::text FROM \"EscalationCase\" WHERE id=$1 FOR UPDATE").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let escalation = sqlx::query("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.id=e.\"raisedById\" WHERE e.id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let previous_status: String = escalation.try_get("status")?;
     if previous_status != "OPEN" {
         return Err(AppError::Conflict(format!(
@@ -578,6 +587,7 @@ async fn esc_patch(
     let source_id: String = escalation.try_get("sourceId")?;
     let student_id: String = escalation.try_get("studentId")?;
     let raised_by_id: String = escalation.try_get("raisedById")?;
+    let raised_by_role: String = escalation.try_get("raisedByRole")?;
     let ruled_at = Utc::now();
     let in_students_favour = status == "APPROVED" || status == "UPHELD";
     if source_type == "ATTENDANCE" {
@@ -641,8 +651,8 @@ async fn esc_patch(
         status.to_lowercase(),
         ruling_note
     );
-    sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,'/notifications',false,NOW())")
-        .bind(Uuid::new_v4().to_string()).bind(&student_id).bind(&subject).bind(student_body).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
+        .bind(Uuid::new_v4().to_string()).bind(&student_id).bind(&subject).bind(student_body).bind(escalation_notification_link("STUDENT")).execute(&mut *tx).await?;
     if raised_by_id != student_id {
         let raised_body = format!(
             "Escalation for {} ({}) was ruled {}.",
@@ -650,8 +660,8 @@ async fn esc_patch(
             student_number.as_deref().unwrap_or("student"),
             status.to_lowercase()
         );
-        sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,'/notifications',false,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&raised_by_id).bind(&subject).bind(raised_body).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
+            .bind(Uuid::new_v4().to_string()).bind(&raised_by_id).bind(&subject).bind(raised_body).bind(escalation_notification_link(&raised_by_role)).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "ESCALATION_RULED", "EscalationCase", escalation_id, json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id})).await?;
@@ -681,6 +691,21 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "ruledAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("ruledAt").ok().flatten().map(|d| d.to_rfc3339()),
         "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escalation_notification_link;
+
+    #[test]
+    fn escalation_notification_links_respect_recipient_roles() {
+        assert_eq!(
+            escalation_notification_link("SUPERADMIN"),
+            "/superadmin?tab=escalations"
+        );
+        assert_eq!(escalation_notification_link("ADMIN"), "/admin/attendance");
+        assert_eq!(escalation_notification_link("STUDENT"), "/notifications");
+    }
 }
 
 async fn config_get(

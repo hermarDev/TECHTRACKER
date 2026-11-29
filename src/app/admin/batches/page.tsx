@@ -29,7 +29,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatShiftRange } from "@/lib/time";
 
 type Batch = {
@@ -102,78 +101,20 @@ function ScheduleTimePicker({
   invalid: boolean;
   errorId?: string;
 }) {
-  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
-  const hour24 = match ? Number(match[1]) : null;
-  const hour = hour24 === null ? "" : String(hour24 % 12 || 12);
-  const minute = match?.[2] ?? "";
-  const period = hour24 === null ? "" : hour24 < 12 ? "AM" : "PM";
-  const update = (nextHour = hour, nextMinute = minute, nextPeriod = period) => {
-    const selectedHour = Number(nextHour || "12");
-    const selectedMinute = nextMinute || "00";
-    const selectedPeriod = nextPeriod || "AM";
-    const nextHour24 = (selectedHour % 12) + (selectedPeriod === "PM" ? 12 : 0);
-    onChange(`${String(nextHour24).padStart(2, "0")}:${selectedMinute}`);
-  };
-
   return (
-    <fieldset className="grid min-w-0 gap-2">
-      <legend className="text-sm font-medium">{label}</legend>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor={`${id}-hour`}>Hour</Label>
-          <Select value={hour} onValueChange={(nextHour) => update(nextHour ?? hour, minute, period)}>
-            <SelectTrigger
-              id={`${id}-hour`}
-              className="min-h-11"
-              aria-invalid={invalid || undefined}
-              aria-describedby={errorId}
-            >
-              <SelectValue placeholder="Hour" />
-            </SelectTrigger>
-            <SelectContent>
-              {Array.from({ length: 12 }, (_, index) => String(index + 1)).map((option) => (
-                <SelectItem key={option} value={option} className="min-h-11">{option}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor={`${id}-minute`}>Minute</Label>
-          <Select value={minute} onValueChange={(nextMinute) => update(hour, nextMinute ?? minute, period)}>
-            <SelectTrigger
-              id={`${id}-minute`}
-              className="min-h-11"
-              aria-invalid={invalid || undefined}
-              aria-describedby={errorId}
-            >
-              <SelectValue placeholder="Minute" />
-            </SelectTrigger>
-            <SelectContent>
-              {Array.from({ length: 60 }, (_, index) => String(index).padStart(2, "0")).map((option) => (
-                <SelectItem key={option} value={option} className="min-h-11">{option}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid gap-1.5">
-          <span className="text-sm font-medium">AM/PM</span>
-          <div role="group" aria-label={`${label} AM or PM`} className="flex gap-1">
-            {(["AM", "PM"] as const).map((option) => (
-              <Button
-                key={option}
-                type="button"
-                variant={period === option ? "secondary" : "outline"}
-                className="min-h-11 min-w-11 px-2"
-                aria-pressed={period === option}
-                onClick={() => update(hour, minute, option)}
-              >
-                {option}
-              </Button>
-            ))}
-          </div>
-        </div>
-      </div>
-    </fieldset>
+    <div className="grid min-w-0 gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="time"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="min-h-11"
+        aria-invalid={invalid || undefined}
+        aria-describedby={errorId}
+        step="60"
+      />
+    </div>
   );
 }
 

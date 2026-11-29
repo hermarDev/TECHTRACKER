@@ -71,7 +71,7 @@ async fn contacts(
         return Err(AppError::Forbidden);
     }
     let rows = sqlx::query(
-        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)))) OR ($1='ADMIN' AND (u.role::text IN ('ADMIN','SUPERADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('ADMIN','STUDENT','SUPERADMIN'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
+        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('ADMIN','SUPERADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('ADMIN','STUDENT','SUPERADMIN'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
     )
     .bind(&auth.0.role)
     .bind(&auth.0.sub)

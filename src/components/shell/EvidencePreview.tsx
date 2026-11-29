@@ -5,6 +5,7 @@
 import * as React from "react";
 import { AlertCircle, ExternalLink, FileText, ImageOff, RefreshCw } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /**
  * Shared evidence/attachment preview with explicit loading, error, missing,
@@ -35,6 +36,7 @@ export function EvidencePreview({
 function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: string }) {
   const [retryCount, setRetryCount] = React.useState(0);
   const [status, setStatus] = React.useState<"loading" | "loaded" | "error">("loading");
+  const [lightboxOpen, setLightboxOpen] = React.useState(false);
 
   const baseUrl = cleanKey.startsWith("/api/files/") ? cleanKey : `/api/files/${cleanKey}`;
   const isPdf = /\.pdf($|\?)/i.test(cleanKey);
@@ -100,13 +102,20 @@ function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: stri
             </div>
           </div>
         ) : (
-          <img
-            src={src}
-            alt={alt}
-            onLoad={() => setStatus("loaded")}
-            onError={() => setStatus("error")}
-            className="max-h-[55vh] w-full rounded-lg object-contain"
-          />
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(true)}
+            aria-label={`Preview ${alt}`}
+            className="block w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <img
+              src={src}
+              alt={alt}
+              onLoad={() => setStatus("loaded")}
+              onError={() => setStatus("error")}
+              className="max-h-[55vh] w-full rounded-lg object-contain"
+            />
+          </button>
         )}
       </div>
       {status === "loaded" && (
@@ -122,6 +131,23 @@ function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: stri
           </a>
         </div>
       )}
+      <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
+        <DialogContent className="sm:max-w-3xl max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="truncate">{alt}</DialogTitle>
+          </DialogHeader>
+          <img
+            src={src}
+            alt={alt}
+            className="max-h-[70dvh] w-full rounded-lg border border-border bg-muted/30 object-contain"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setLightboxOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

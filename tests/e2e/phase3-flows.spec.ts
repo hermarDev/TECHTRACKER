@@ -354,21 +354,23 @@ test("Reset session asks for confirmation before discarding unit data", async ({
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/inspections/room-1");
   const unitCard = page.locator("article").filter({ hasText: "BENCH-01" });
-  const condition = unitCard.getByLabel("Condition for unit BENCH-01");
+  const condition = unitCard.getByRole("group", { name: "Condition for unit BENCH-01" });
+  const maintenanceButton = condition.getByRole("button", { name: "Maint.", exact: true });
   const remarks = unitCard.getByRole("textbox");
   await expect(condition).toBeVisible();
-  await condition.selectOption("NEEDS_MAINTENANCE");
+  await maintenanceButton.click();
+  await expect(maintenanceButton).toHaveAttribute("aria-pressed", "true");
   await remarks.fill("Loose terminal block.");
 
   await page.getByRole("button", { name: "Reset session" }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "Keep editing" }).click();
-  await expect(condition).toHaveValue("NEEDS_MAINTENANCE");
+  await expect(maintenanceButton).toHaveAttribute("aria-pressed", "true");
   await expect(remarks).toHaveValue("Loose terminal block.");
 
   await page.getByRole("button", { name: "Reset session" }).click();
   await page.getByRole("button", { name: "Discard checklist draft" }).click();
-  await expect(condition).toHaveValue("FUNCTIONING");
+  await expect(condition.getByRole("button", { name: "Functioning", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(remarks).toHaveValue("");
 });
 

@@ -332,7 +332,11 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
         return (StatusCode::FORBIDDEN, Json(json!({"error": "Verify your email address first. Check your inbox for the verification link."}))).into_response();
     }
     if status != "ACTIVE" {
-        return (StatusCode::FORBIDDEN, Json(json!({"error": "This account is suspended or deactivated. Contact your Admin."}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "This account is suspended or deactivated. Contact your Admin."})),
+        )
+            .into_response();
     }
 
     let _ =

@@ -44,7 +44,7 @@ async fn upload(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let base_name = name.unwrap_or_else(|| format!("upload{}", ext));
-    Ok(Json(
-        json!({"key": key, "name": base_name, "mime": mime, "size": bytes.len()}),
-    ))
+    Ok(Json(json!({
+        "file": { "key": key, "name": base_name, "mime": mime, "size": bytes.len() }
+    })))
 }

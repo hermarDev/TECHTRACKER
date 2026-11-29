@@ -910,20 +910,19 @@ export function SmartDutyClock({
                 </Button>
               )}
             </div>
-            {cameraError && !photoFile && (
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11"
-                onClick={() => photoInputRef.current?.click()}
-              >
-                <Upload className="size-4" aria-hidden="true" />
-                Upload instead (max 5 MB)
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={isSubmitting}
+            >
+              <Upload className="size-4" aria-hidden="true" />
+              {photoFile ? "Choose a different photo (max 5 MB)" : "Upload instead (max 5 MB)"}
+            </Button>
           </div>
 
-          <DialogFooter className="-mx-4 -mb-4 mt-auto border-t-0 bg-transparent p-0 sm:mx-0 sm:mb-0 sm:mt-0 sm:bg-transparent sm:p-0">
+          <DialogFooter className="sticky bottom-0 z-10 -mx-4 -mb-4 mt-auto border-t border-border bg-card px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:mx-0 sm:mb-0 sm:mt-0 sm:border-0 sm:bg-transparent sm:p-0">
             <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => closeCapture(false)} disabled={isSubmitting}>
               Cancel
             </Button>

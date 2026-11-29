@@ -53,6 +53,30 @@ function buildQuery(
   return params.toString();
 }
 
+type DatePreset = "today" | "week" | "month";
+
+function manilaDateKey(date: Date): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function getDatePreset(preset: DatePreset, now = new Date()) {
+  const today = manilaDateKey(now);
+  if (preset === "today") return { dateFrom: today, dateTo: today };
+  const [year, month, day] = today.split("-").map(Number);
+  const currentDay = Date.UTC(year, month - 1, day);
+  const dateFrom = preset === "week"
+    ? new Date(currentDay - ((new Date(currentDay).getUTCDay() + 6) % 7) * 86_400_000)
+    : new Date(Date.UTC(year, month - 1, 1));
+  return { dateFrom: manilaDateKey(dateFrom), dateTo: today };
+}
+
 export default function AdminReportsPage() {
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
   const [unread, setUnread] = React.useState(0);
@@ -170,7 +194,7 @@ export default function AdminReportsPage() {
   };
 
   const exportUrl = (format: "csv" | "pdf") =>
-    `/api/admin/reports?${buildQuery(appliedFilters, { format })}`;
+    `/api/admin/reports?${buildQuery(filters.values, { format })}`;
 
   if (!user) {
     return (
@@ -345,6 +369,20 @@ export default function AdminReportsPage() {
               </>
             )}
           </div>
+          {showBatchFilters && (
+            <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Choose report date range">
+              <span className="text-xs text-muted-foreground">Date range</span>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => { setPage(1); filters.setValues(getDatePreset("today")); }}>
+                Today
+              </Button>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => { setPage(1); filters.setValues(getDatePreset("week")); }}>
+                This Week
+              </Button>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => { setPage(1); filters.setValues(getDatePreset("month")); }}>
+                This Month
+              </Button>
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-2 [&_button]:max-w-full [&_button]:whitespace-normal">
             <Button type="button" className="min-h-11" onClick={runReport} disabled={isGenerating}>
               {isGenerating ? "Generating…" : "Generate report"}

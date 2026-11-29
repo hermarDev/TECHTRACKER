@@ -34,6 +34,7 @@ import { SectionCard } from "@/components/shell/SectionCard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const TAB_META = [
   { value: "admins", label: "Admins", icon: UserCog },
@@ -172,6 +173,11 @@ function SuperAdminContent() {
     }
   };
 
+  const selectTab = (value: string) => {
+    const next = value as TabValue;
+    router.replace(next === "admins" ? "/superadmin" : `/superadmin?tab=${next}`, { scroll: false });
+  };
+
   return (
     <AppShell
       user={user}
@@ -187,6 +193,21 @@ function SuperAdminContent() {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
+
+        <div className="lg:hidden">
+          <Select
+            items={TAB_META.map((meta) => ({ value: meta.value, label: meta.label }))}
+            value={tab}
+            onValueChange={(value) => { if (value) selectTab(value); }}
+          >
+            <SelectTrigger className="min-h-11 w-full" aria-label="Choose SuperAdmin panel">
+              <SelectValue placeholder="Choose a panel" />
+            </SelectTrigger>
+            <SelectContent>
+              {TAB_META.map((meta) => <SelectItem key={meta.value} value={meta.value}>{meta.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
 
         <SectionCard
           title="Executive summary"
@@ -205,12 +226,9 @@ function SuperAdminContent() {
 
         <Tabs
           value={tab}
-          onValueChange={(value) => {
-            const next = value as TabValue;
-            router.replace(next === "admins" ? "/superadmin" : `/superadmin?tab=${next}`, { scroll: false });
-          }}
+          onValueChange={selectTab}
         >
-          <TabsList className="flex w-full max-w-full justify-start overflow-x-auto whitespace-nowrap">
+          <TabsList className="hidden w-full max-w-full justify-start overflow-x-auto whitespace-nowrap lg:flex">
             {TAB_META.map((meta) => {
               const Icon = meta.icon;
               return (

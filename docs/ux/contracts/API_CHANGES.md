@@ -183,8 +183,9 @@ message recipients, excluding the caller. Contacts are ordered by role priority
 (`SUPERADMIN`, `ADMIN`, `STUDENT`) and then `fullName` ascending. The caller must
 be a `STUDENT`, `ADMIN`, or `SUPERADMIN`.
 
-- `STUDENT`: the coordinator of the caller's batch and all active `SUPERADMIN`
-  users. Other students are never listed.
+- `STUDENT`: the coordinator of the caller's batch, active batchmates in the
+  same batch, and all active `SUPERADMIN` users. Students outside the caller's
+  batch are not listed.
 - `ADMIN`: active students in batches coordinated by the caller, all other
   active `ADMIN` users, and all active `SUPERADMIN` users.
 - `SUPERADMIN`: all active `ADMIN`, `STUDENT`, and other `SUPERADMIN` users.

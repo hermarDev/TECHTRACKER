@@ -18,6 +18,7 @@ import {
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { StickyActionBar } from "@/components/shell/StickyActionBar";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -65,6 +66,7 @@ export default function RoomChecklistPage() {
   const [uploadingUnits, setUploadingUnits] = React.useState<Set<string>>(() => new Set());
   const uploadingUnitsRef = React.useRef<Set<string>>(new Set());
   const submittingRef = React.useRef(false);
+  const remarksRefs = React.useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   const setUnitUploading = (unitId: string, uploading: boolean) => {
     const next = new Set(uploadingUnitsRef.current);
@@ -215,6 +217,9 @@ export default function RoomChecklistPage() {
       const message = `Defect remarks are required for all flagged units (${missingRemarks.map((unit) => unit.unitCode).join(", ")}).`;
       setSubmitError(message);
       toast.error(message);
+      const firstMissing = missingRemarks[0];
+      remarksRefs.current[firstMissing.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      remarksRefs.current[firstMissing.id]?.focus();
       return;
     }
 
@@ -320,12 +325,12 @@ export default function RoomChecklistPage() {
       title={`Checklist — ${room.name}`}
       subtitle={`${room.building} · unit-by-unit condition audit (A–Z)`}
       actions={
-        <Link href="/inspections" className={buttonVariants({ variant: "outline", size: "sm" })}>
+        <Link href="/inspections" className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11`}>
           Room selection
         </Link>
       }
     >
-      <div className="grid gap-6">
+      <div className="grid gap-6 pb-28 lg:pb-0">
         {submitted ? (
           <div className="grid gap-4 rounded-xl border border-border bg-card p-6 shadow-xs">
             <Alert className="border-success-surface/40 bg-success-surface/10 text-success">
@@ -438,9 +443,24 @@ export default function RoomChecklistPage() {
                       <p className="text-xs text-muted-foreground">Workstation unit</p>
                     </div>
                   </div>
-                  <select aria-label={`Condition for unit ${unit.unitCode}`} value={item.condition} onChange={(event) => updateItem(unit.id, { condition: event.target.value as Condition })} className="min-h-11 w-48 max-w-full rounded-lg border border-input/70 bg-background px-3 text-sm">
-                    {CONDITIONS.map((condition) => <option key={condition} value={condition}>{condition === "FUNCTIONING" ? "Functioning" : condition === "NEEDS_MAINTENANCE" ? "Needs Maintenance" : "Needs Repair"}</option>)}
-                  </select>
+                </div>
+
+                <div role="group" aria-label={`Condition for unit ${unit.unitCode}`} className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/50 p-1">
+                  {CONDITIONS.map((condition) => {
+                    const selected = item.condition === condition;
+                    const label = condition === "FUNCTIONING" ? "Functioning" : condition === "NEEDS_MAINTENANCE" ? "Maint." : "Repair";
+                    return (
+                      <button
+                        key={condition}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => updateItem(unit.id, { condition })}
+                        className={`min-h-11 min-w-0 rounded-md px-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm ${selected ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-card"}`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="grid gap-1.5">
@@ -454,6 +474,7 @@ export default function RoomChecklistPage() {
                   </Label>
                   <Textarea
                     id={`remarks-${unit.id}`}
+                    ref={(element) => { remarksRefs.current[unit.id] = element; }}
                     aria-invalid={remarksInvalid}
                     placeholder={
                       needsRemarks ? "Describe the observed defect —" : "Only needed when the unit is flagged —"
@@ -472,7 +493,7 @@ export default function RoomChecklistPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted">
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted focus-within:outline-none focus-within:ring-2 focus-within:ring-ring">
                     <ImageUp className="size-4" />
                     {uploadingUnits.has(unit.id) ? "Uploading…" : item.photoKey ? "Replace photo (≤ 5 MB)" : "Add photo proof (≤ 5 MB)"}
                     <input
@@ -534,7 +555,7 @@ export default function RoomChecklistPage() {
           </Alert>
         )}
 
-        <section className="sticky bottom-20 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/95 p-4 shadow-md backdrop-blur-xs lg:bottom-4">
+        <StickyActionBar className="shadow-md" contentClassName="sm:items-center sm:justify-between">
           <div className="text-sm text-muted-foreground">
             <span className="tabular-ledger">{room.units.length}</span> units ·{" "}
             <span className="tabular-ledger">{flaggedCount}</span> flagged ·{" "}
@@ -544,18 +565,19 @@ export default function RoomChecklistPage() {
             <Button
               type="button"
               variant="outline"
+              className="min-h-11"
               disabled={submitting || uploadingUnits.size > 0}
               onClick={() => setResetConfirmOpen(true)}
             >
               <RotateCcw className="size-4" />
               Reset session
             </Button>
-            <Button type="button" onClick={() => void submit()} disabled={submitting || uploadingUnits.size > 0}>
+            <Button type="button" className="min-h-11" onClick={() => void submit()} disabled={submitting || uploadingUnits.size > 0 || room.units.length === 0}>
               <Save className="size-4" />
               {submitting ? "Submitting…" : uploadingUnits.size > 0 ? "Waiting for uploads…" : "Submit room inspection"}
             </Button>
           </div>
-        </section>
+        </StickyActionBar>
           </>
         )}
       </div>

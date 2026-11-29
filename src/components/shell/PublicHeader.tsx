@@ -24,7 +24,7 @@ export function PublicHeader({
   showSignIn?: boolean;
 }) {
   return (
-    <header className="border-b border-border bg-card/90 backdrop-blur-xs">
+    <header className="border-b border-border bg-card">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 lg:px-8">
         <Link href="/" className="flex min-h-11 min-w-11 items-center gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <BrandLogo />

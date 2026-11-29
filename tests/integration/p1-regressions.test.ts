@@ -507,6 +507,82 @@ describe("A5 attachment ownership", () => {
   });
 });
 
+describe("upload response contract", () => {
+  it("sends an uploaded attachment in a message and serves the file", async () => {
+    const student = await createVerifiedStudent("upload-message");
+    const cookie = await login(student.email);
+    const recipient = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+      select: { id: true, email: true },
+    });
+    const conversation = await prisma.conversation.create({
+      data: { type: "DIRECT", title: `Upload message ${RUN}` },
+    });
+    await prisma.conversationMember.createMany({
+      data: [student.id, recipient.id].map((userId) => ({
+        conversationId: conversation.id,
+        userId,
+      })),
+    });
+    const recipientCookie = await login(recipient.email, DEMO_PASSWORD);
+
+    let uploadedKey: string | undefined;
+    try {
+      const form = new FormData();
+      form.set("file", new Blob([new Uint8Array(PNG)], { type: "image/png" }), "message.png");
+      const upload = await api("/api/uploads", { method: "POST", body: form }, cookie);
+      expect(upload.status).toBe(200);
+      const uploadBody = await jsonOf(upload);
+      const file = uploadBody.file as
+        | { key: string; name: string; mime: string; size: number }
+        | undefined;
+      uploadedKey = file?.key ?? (uploadBody.key as string | undefined);
+      expect(file).toMatchObject({
+        key: expect.stringMatching(new RegExp(`^uploads/${student.id}/[^/]+\\.png$`)),
+        name: "message.png",
+        mime: "image/png",
+        size: PNG.length,
+      });
+      if (!file) return;
+
+      const message = await api(
+        "/api/messages",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            conversationId: conversation.id,
+            body: "Photo attached",
+            attachmentKey: file.key,
+            attachmentName: file.name,
+            attachmentMime: file.mime,
+            attachmentSize: file.size,
+          }),
+        },
+        cookie
+      );
+      expect(message.status).toBe(201);
+      expect((await jsonOf(message)).message).toMatchObject({
+        attachmentKey: file.key,
+        attachmentName: file.name,
+        attachmentMime: file.mime,
+        attachmentSize: file.size,
+      });
+
+      const downloaded = await api(`/api/files/${file.key}`, {}, recipientCookie);
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(PNG);
+    } finally {
+      if (uploadedKey) {
+        await fs.rm(
+          path.join(process.cwd(), ".storage", "uploads", student.id, path.basename(uploadedKey)),
+          { force: true }
+        );
+      }
+    }
+  });
+});
+
 describe("P1 F14 transactional registration", () => {
   it("commits user, verification outbox entry and audit log together", async () => {
     const email = `p1-tx-${nextRun()}@test.aclc.edu.ph`;
@@ -706,9 +782,10 @@ describe("C2 message-history cursor pagination", () => {
 });
 
 describe("Message contacts and student-to-staff chat", () => {
-  it("returns a student's batch coordinator and active SuperAdmins, excluding students", async () => {
+  it("returns a student's batch coordinator, same-batch peers, and active SuperAdmins", async () => {
     const student = await createVerifiedStudent("msg-contacts");
     const otherStudent = await createVerifiedStudent("msg-contact-other");
+    const outsideStudent = await createVerifiedStudent("msg-contact-outside");
     const batch = await batchA();
     await prisma.user.updateMany({
       where: { id: { in: [student.id, otherStudent.id] } },
@@ -738,9 +815,13 @@ describe("Message contacts and student-to-staff chat", () => {
       role: string;
     }>;
     const contactIds = contacts.map((contact) => contact.id);
-    expect(contactIds.sort()).toEqual([batch.coordinatorId, ...superadmins.map(({ id }) => id)].sort());
+    expect(contactIds).toContain(batch.coordinatorId);
+    expect(contactIds).toContain(otherStudent.id);
+    for (const { id } of superadmins) {
+      expect(contactIds).toContain(id);
+    }
     expect(contactIds).not.toContain(student.id);
-    expect(contactIds).not.toContain(otherStudent.id);
+    expect(contactIds).not.toContain(outsideStudent.id);
     expect(contactIds).not.toContain(inactiveSuperadmin.id);
     const priority: Record<string, number> = { SUPERADMIN: 0, ADMIN: 1, STUDENT: 2 };
     const priorities = contacts.map(({ role }) => priority[role]);

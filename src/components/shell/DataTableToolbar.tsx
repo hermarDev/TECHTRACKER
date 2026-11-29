@@ -4,6 +4,7 @@ import * as React from "react";
 import { Search } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 
 interface DataTableToolbarProps {
@@ -13,6 +14,8 @@ interface DataTableToolbarProps {
   searchLabel?: string;
   filters?: React.ReactNode;
   actions?: React.ReactNode;
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
   className?: string;
 }
 
@@ -23,6 +26,8 @@ export function DataTableToolbar({
   searchLabel,
   filters,
   actions,
+  hasActiveFilters = false,
+  onClearFilters,
   className,
 }: DataTableToolbarProps) {
   return (
@@ -44,6 +49,11 @@ export function DataTableToolbar({
           />
         </div>
         {filters}
+        {hasActiveFilters && onClearFilters && (
+          <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={onClearFilters}>
+            Clear filters
+          </Button>
+        )}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
     </div>

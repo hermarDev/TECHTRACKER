@@ -20,6 +20,8 @@ struct PageQ {
     page_size: Option<i64>,
     search: Option<String>,
     status: Option<String>,
+    #[serde(rename = "batchId")]
+    batch_id: Option<String>,
     program: Option<String>,
     section: Option<String>,
     #[serde(rename = "isActive")]
@@ -429,6 +431,10 @@ async fn students_list(
     if let Some(section) = q.section.as_deref().filter(|s| !s.is_empty()) {
         count_query.push(" AND u.section=").push_bind(section);
         data_query.push(" AND u.section=").push_bind(section);
+    }
+    if let Some(batch_id) = q.batch_id.as_deref().filter(|s| !s.is_empty()) {
+        count_query.push(" AND u.\"batchId\"=").push_bind(batch_id);
+        data_query.push(" AND u.\"batchId\"=").push_bind(batch_id);
     }
     if auth.0.role == "ADMIN" {
         for query in [&mut count_query, &mut data_query] {

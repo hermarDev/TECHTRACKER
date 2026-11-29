@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Search, Wrench } from "lucide-react";
 import type { Role } from "@/lib/types";
@@ -13,6 +13,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -24,14 +25,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
 type RoomUnit = { id: string; unitCode: string; condition: string };
 type Room = { id: string; name: string; building: string; isAssigned?: boolean; units: RoomUnit[] };
@@ -50,8 +43,9 @@ function withPhotoCount(rows: InspectionRow[]): number {
   return rows.filter((row) => row.items.some((i) => Boolean(i.photoKey))).length;
 }
 
-export default function InspectionsPage() {
+function InspectionsContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [rooms, setRooms] = React.useState<Room[]>([]);
@@ -60,7 +54,10 @@ export default function InspectionsPage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
-  const [statusFilter, setStatusFilter] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState(() => {
+    const status = searchParams.get("status") ?? "";
+    return ["SUBMITTED", "REVIEWED"].includes(status) ? status : "";
+  });
   const [error, setError] = React.useState<string | null>(null);
   const [queueError, setQueueError] = React.useState<string | null>(null);
   const [isLoadingInspections, setIsLoadingInspections] = React.useState(true);
@@ -69,6 +66,15 @@ export default function InspectionsPage() {
   const [roomSearch, setRoomSearch] = React.useState("");
   const [roomScope, setRoomScope] = React.useState<"ALL" | "ASSIGNED" | "OPEN">("ALL");
   const [showAllRooms, setShowAllRooms] = React.useState(false);
+  const [inspectionSearch, setInspectionSearch] = React.useState("");
+
+  const visibleInspections = React.useMemo(() => {
+    const query = inspectionSearch.trim().toLowerCase();
+    if (!query) return rows;
+    return rows.filter((row) =>
+      [row.room.name, row.room.building, row.inspector.fullName].some((value) => value.toLowerCase().includes(query)),
+    );
+  }, [inspectionSearch, rows]);
 
   const filteredRooms = React.useMemo(() => {
     const query = roomSearch.trim().toLowerCase();
@@ -281,7 +287,7 @@ export default function InspectionsPage() {
                       size="sm"
                       variant={roomScope === scope ? "secondary" : "ghost"}
                       aria-pressed={roomScope === scope}
-                      className="h-7 px-2.5 text-xs"
+                      className="min-h-11 px-3 text-xs"
                       onClick={() => {
                         setRoomScope(scope);
                         setShowAllRooms(false);
@@ -348,7 +354,7 @@ export default function InspectionsPage() {
                       </span>
                     </div>
                     <div className="flex justify-end border-t border-border pt-3">
-                      <Link href={`/inspections/${room.id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                      <Link href={`/inspections/${room.id}`} className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11`}>
                         <Wrench className="size-4" />
                         Open unit checklist
                       </Link>
@@ -363,6 +369,7 @@ export default function InspectionsPage() {
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="min-h-11"
                     onClick={() => setShowAllRooms((prev) => !prev)}
                   >
                     {showAllRooms ? "Show fewer rooms" : `Show all ${filteredRooms.length} rooms`}
@@ -379,8 +386,18 @@ export default function InspectionsPage() {
             <h2 id="recent-heading" className="text-base font-semibold">
               Recent inspections
             </h2>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              Status
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input
+                  value={inspectionSearch}
+                  onChange={(event) => setInspectionSearch(event.target.value)}
+                  placeholder="Search this page by room or inspector"
+                  aria-label="Search inspections on this page by room or inspector"
+                  className="min-h-11 pl-9"
+                />
+              </div>
+              <span className="text-xs text-muted-foreground">Status</span>
               <Select
                 items={[
                   { value: "ALL", label: "All statuses" },
@@ -393,7 +410,7 @@ export default function InspectionsPage() {
                   setStatusFilter(value === "ALL" ? "" : (value ?? ""));
                 }}
               >
-                <SelectTrigger size="sm" className="w-32" aria-label="Filter by status">
+                <SelectTrigger className="min-h-11 w-36" aria-label="Filter by status">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -424,63 +441,44 @@ export default function InspectionsPage() {
                   : "Open a room checklist above to submit the first audit."}
               </p>
             </div>
+          ) : visibleInspections.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground" role="status">
+              No inspections on this page match “{inspectionSearch}”.
+            </p>
           ) : (
-            <div className="mt-4 min-w-0 overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Room</TableHead>
-                    <TableHead>Inspector</TableHead>
-                    <TableHead>Units flagged</TableHead>
-                    <TableHead>Submitted</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row) => {
-                    const flagged = row.items.filter((i) => i.condition !== "FUNCTIONING").length;
-                    return (
-                      <TableRow key={row.id}>
-                        <TableCell className="font-medium">{row.room.name}</TableCell>
-                        <TableCell>{row.inspector.fullName}</TableCell>
-                        <TableCell>
-                          <span className="tabular-ledger">{flagged}</span>
-                          <span className="text-muted-foreground"> of </span>
-                          <span className="tabular-ledger">{row.items.length}</span>
-                        </TableCell>
-                        <TableCell className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</TableCell>
-                        <TableCell>
-                          <StatusBadge status={row.status} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            <a href={`/api/inspections/${row.id}/export?format=csv`} download className={buttonVariants({ variant: "outline", size: "sm" })}>
-                              <FileDown className="size-4" />
-                              CSV
-                            </a>
-                            <a href={`/api/inspections/${row.id}/export?format=pdf`} download className={buttonVariants({ variant: "outline", size: "sm" })}>
-                              <FileText className="size-4" />
-                              PDF
-                            </a>
-                            {canReview && row.status === "SUBMITTED" && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={busyId === row.id}
-                                onClick={() => setReviewTarget(row)}
-                              >
-                                <CheckCircle2 className="size-4" />
-                                {busyId === row.id ? "Marking…" : "Admin Review"}
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+            <div className="mt-4 min-w-0 space-y-3">
+              <ResponsiveTable
+                caption="Recent inspections"
+                rows={visibleInspections}
+                getRowKey={(row) => row.id}
+                columns={[
+                  { key: "room", header: "Room", rowHeader: true, render: (row) => <span className="font-medium">{row.room.name}<span className="block text-xs font-normal text-muted-foreground">{row.room.building}</span></span> },
+                  { key: "inspector", header: "Inspector", render: (row) => row.inspector.fullName },
+                  { key: "units", header: "Units flagged", render: (row) => {
+                    const flagged = row.items.filter((item) => item.condition !== "FUNCTIONING").length;
+                    return <><span className="tabular-ledger">{flagged}</span><span className="text-muted-foreground"> of </span><span className="tabular-ledger">{row.items.length}</span></>;
+                  } },
+                  { key: "submitted", header: "Submitted", render: (row) => <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
+                  { key: "status", header: "Status", render: (row) => <StatusBadge status={row.status} /> },
+                  { key: "actions", header: "Actions", render: (row) => (
+                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+                      <a href={`/api/inspections/${row.id}/export?format=csv`} download className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11` }>
+                        <FileDown className="size-4" /> CSV
+                      </a>
+                      <a href={`/api/inspections/${row.id}/export?format=pdf`} download className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11` }>
+                        <FileText className="size-4" /> PDF
+                      </a>
+                      {canReview && row.status === "SUBMITTED" && (
+                        <Button type="button" size="sm" className="min-h-11" disabled={busyId === row.id} onClick={() => setReviewTarget(row)}>
+                          <CheckCircle2 className="size-4" />
+                          {busyId === row.id ? "Marking…" : "Admin Review"}
+                        </Button>
+                      )}
+                    </div>
+                  ) },
+                ] satisfies ResponsiveTableColumn<InspectionRow>[]}
+                emptyState={<p className="py-8 text-center text-sm text-muted-foreground">No inspections match this page search.</p>}
+              />
 
               <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
@@ -496,9 +494,9 @@ export default function InspectionsPage() {
               </div>
             </div>
           )}
-          {rows.length > 0 && withPhotoCount(rows) > 0 && (
+          {visibleInspections.length > 0 && withPhotoCount(visibleInspections) > 0 && (
             <p className="mt-2 text-xs text-muted-foreground">
-              {withPhotoCount(rows)} submission{withPhotoCount(rows) === 1 ? "" : "s"} on this page include photo evidence.
+              {withPhotoCount(visibleInspections)} submission{withPhotoCount(visibleInspections) === 1 ? "" : "s"} on this page include photo evidence.
             </p>
           )}
         </section>
@@ -524,5 +522,13 @@ export default function InspectionsPage() {
         }}
       />
     </AppShell>
+  );
+}
+
+export default function InspectionsPage() {
+  return (
+    <React.Suspense fallback={<main className="p-6 text-sm text-muted-foreground">Loading lab inspections…</main>}>
+      <InspectionsContent />
+    </React.Suspense>
   );
 }

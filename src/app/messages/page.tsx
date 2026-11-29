@@ -117,6 +117,7 @@ export default function MessagesPage() {
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [conversationPage, setConversationPage] = React.useState(1);
   const [conversationRefreshKey, setConversationRefreshKey] = React.useState(0);
+  const [mobileInboxCollapsed, setMobileInboxCollapsed] = React.useState(false);
   const threadRef = React.useRef<HTMLElement>(null);
   const threadScrollRef = React.useRef<HTMLOListElement>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -144,6 +145,7 @@ export default function MessagesPage() {
     recipients: "",
   });
   const [pickerSending, setPickerSending] = React.useState(false);
+  const [previewImage, setPreviewImage] = React.useState<{ src: string; name: string } | null>(null);
   const handledStudentDeepLinkRef = React.useRef(false);
 
   const role = me?.role;
@@ -567,7 +569,7 @@ export default function MessagesPage() {
       unreadNotifications={unread}
       title="Messages"
       subtitle={me.role === "STUDENT"
-        ? "Message your batch coordinator or any SuperAdmin directly."
+        ? "Message your batchmates, Admin, or any SuperAdmin directly."
         : "Direct messages with students and staff, plus batch announcements."}
       actions={(
         <Button type="button" size="sm" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
@@ -579,77 +581,99 @@ export default function MessagesPage() {
       <div className="grid gap-4 lg:h-[calc(100dvh-13rem)] lg:grid-cols-[minmax(280px,2fr)_minmax(0,3fr)]">
         {/* Conversation list */}
         <section aria-label="Conversations" className="flex min-h-0 w-full min-w-0 flex-col rounded-xl border border-border bg-card shadow-xs">
-          <div className="border-b border-border px-4 py-3">
-            <div className="flex items-center justify-between gap-3">
+          {mobileInboxCollapsed && (
+            <div className="flex min-h-14 items-center justify-between gap-3 px-4 lg:hidden">
               <h2 className="text-sm font-semibold">Conversations</h2>
-              <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={isRefreshing || isConversationLoading} onClick={() => void refreshInbox()}>
-                <RefreshCw className={isRefreshing ? "size-4 animate-spin" : "size-4"} />
-                {isRefreshing ? "Refreshing…" : "Refresh"}
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                aria-controls="conversations-panel"
+                aria-expanded={false}
+                onClick={() => setMobileInboxCollapsed(false)}
+              >
+                Show
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground tabular-ledger">
-              {conversations.length} thread{conversations.length === 1 ? "" : "s"}
-            </p>
-          </div>
-          {conversations.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-muted-foreground">
-              {me.role === "STUDENT"
-                ? "No conversations yet. Start a direct message with your coordinator or a SuperAdmin."
-                : "No conversations yet. Use “New Conversation” to start one."}
-            </p>
-          ) : (
-            <ul className="max-h-[20rem] flex-1 divide-y divide-border overflow-y-auto lg:max-h-none">
-              {conversations.map((conversation) => (
-                <li key={conversation.id}>
-                  <button
-                    type="button"
-                    aria-current={selectedId === conversation.id ? "true" : undefined}
-                    onClick={() => {
-                      setThreadError(null);
-                      setSelectedId(conversation.id);
-                      if (window.matchMedia("(max-width: 1023px)").matches) threadRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }}
-                    className={`w-full px-4 py-3 text-left transition-colors hover:bg-muted ${
-                      selectedId === conversation.id ? "bg-muted" : ""
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Avatar className="size-8">
-                          <AvatarFallback>
-                            {initials(conversationLabel(conversation, me.id))}
-                          </AvatarFallback>
-                        </Avatar>
-                        <p className="truncate text-sm font-medium">
-                          {conversationLabel(conversation, me.id)}
-                        </p>
-                      </div>
-                      <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {conversation.type === "BATCH" ? "Batch" : "Direct"}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {conversationPreview(conversation)}
-                    </p>
-                    <p className="mt-0.5 text-[10px] tabular-ledger text-muted-foreground">
-                      {formatMandaueDateTime(conversation.updatedAt)}
-                    </p>
-                  </button>
-                </li>
-              ))}
-              {conversations.length > 0 && conversations.length < conversationTotal && (
-                <li key="load-older">
-                  <button
-                    type="button"
-                    disabled={isConversationLoading}
-                    onClick={() => setConversationPage((prev) => prev + 1)}
-                    className="min-h-11 w-full px-4 py-3 text-left text-xs text-muted-foreground hover:underline disabled:opacity-60">
-                    Load older conversations
-                  </button>
-                </li>
-              )}
-            </ul>
           )}
+          <div
+            id="conversations-panel"
+            className={mobileInboxCollapsed ? "hidden min-h-0 flex-1 flex-col lg:flex" : "flex min-h-0 flex-1 flex-col"}
+          >
+            <div className="border-b border-border px-4 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold">Conversations</h2>
+                <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={isRefreshing || isConversationLoading} onClick={() => void refreshInbox()}>
+                  <RefreshCw className={isRefreshing ? "size-4 animate-spin" : "size-4"} />
+                  {isRefreshing ? "Refreshing…" : "Refresh"}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground tabular-ledger">
+                {conversations.length} thread{conversations.length === 1 ? "" : "s"}
+              </p>
+            </div>
+            {conversations.length === 0 ? (
+              <p className="px-4 py-6 text-sm text-muted-foreground">
+                {me.role === "STUDENT"
+                  ? "No conversations yet. Start a direct message with your coordinator or a SuperAdmin."
+                  : "No conversations yet. Use “New Conversation” to start one."}
+              </p>
+            ) : (
+              <ul className="max-h-48 flex-1 divide-y divide-border overflow-y-auto lg:max-h-none">
+                {conversations.map((conversation) => (
+                  <li key={conversation.id}>
+                    <button
+                      type="button"
+                      aria-current={selectedId === conversation.id ? "true" : undefined}
+                      onClick={() => {
+                        setThreadError(null);
+                        setSelectedId(conversation.id);
+                        if (window.matchMedia("(max-width: 1023px)").matches) {
+                          setMobileInboxCollapsed(true);
+                          threadRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }
+                      }}
+                      className={`w-full px-4 py-3 text-left transition-colors hover:bg-muted ${
+                        selectedId === conversation.id ? "bg-muted" : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Avatar className="size-8">
+                            <AvatarFallback>
+                              {initials(conversationLabel(conversation, me.id))}
+                            </AvatarFallback>
+                          </Avatar>
+                          <p className="truncate text-sm font-medium">
+                            {conversationLabel(conversation, me.id)}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {conversation.type === "BATCH" ? "Batch" : "Direct"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {conversationPreview(conversation)}
+                      </p>
+                      <p className="mt-0.5 text-[10px] tabular-ledger text-muted-foreground">
+                        {formatMandaueDateTime(conversation.updatedAt)}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {conversations.length > 0 && conversations.length < conversationTotal && (
+              <button
+                type="button"
+                disabled={isConversationLoading}
+                onClick={() => setConversationPage((prev) => prev + 1)}
+                className="min-h-11 w-full shrink-0 border-t border-border px-4 py-3 text-left text-xs text-muted-foreground hover:underline disabled:opacity-60"
+              >
+                Load older conversations
+              </button>
+            )}
+          </div>
         </section>
 
         {/* Thread */}
@@ -661,12 +685,28 @@ export default function MessagesPage() {
           ) : (
             <>
               <div className="shrink-0 border-b border-border px-4 py-3">
-                <h2 className="text-sm font-semibold">{conversationLabel(selected, me.id)}</h2>
-                <p className="text-xs text-muted-foreground">
-                  {selected.type === "BATCH" && selected.batch
-                    ? `Batch thread · ${selected.batch.name} (${selected.batch.section})`
-                    : `${selected.members.length} participant${selected.members.length === 1 ? "" : "s"}`}
-                </p>
+                <div className="flex items-start gap-3">
+                  {mobileInboxCollapsed && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11 shrink-0 px-3 lg:hidden"
+                      aria-controls="conversations-panel"
+                      aria-expanded={false}
+                      onClick={() => setMobileInboxCollapsed(false)}
+                    >
+                      Conversations
+                    </Button>
+                  )}
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-semibold">{conversationLabel(selected, me.id)}</h2>
+                    <p className="text-xs text-muted-foreground">
+                      {selected.type === "BATCH" && selected.batch
+                        ? `Batch thread · ${selected.batch.name} (${selected.batch.section})`
+                        : `${selected.members.length} participant${selected.members.length === 1 ? "" : "s"}`}
+                    </p>
+                  </div>
+                </div>
               </div>
 
               <ol ref={threadScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
@@ -714,18 +754,23 @@ export default function MessagesPage() {
                         </div>
                         <p className="mt-1 text-sm whitespace-pre-wrap">{message.body}</p>
                         {message.attachmentKey && isImageAttachment(message.attachmentName) && (
-                          <a
-                            href={`/api/files/${message.attachmentKey}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-2 block w-fit"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewImage({
+                                src: `/api/files/${message.attachmentKey}`,
+                                name: message.attachmentName ?? "Image attachment",
+                              })
+                            }
+                            aria-label={`Preview ${message.attachmentName ?? "image attachment"}`}
+                            className="mt-2 block w-fit cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <img
                               src={`/api/files/${message.attachmentKey}`}
                               alt={message.attachmentName ?? "Image attachment"}
                               className="max-h-40 max-w-full rounded-lg border border-border object-cover"
                             />
-                          </a>
+                          </button>
                         )}
                         {message.attachmentKey && (
                           <a
@@ -819,7 +864,7 @@ export default function MessagesPage() {
             <DialogTitle>{effectivePickerMode === "DIRECT" ? "New Direct Message" : "New Conversation"}</DialogTitle>
             <DialogDescription>
               {me.role === "STUDENT"
-                ? "Message your batch coordinator or any SuperAdmin directly."
+                ? "Message your batchmates, Admin, or any SuperAdmin directly."
                 : "Message eligible contacts directly or send a batch announcement."}
             </DialogDescription>
           </DialogHeader>
@@ -978,6 +1023,26 @@ export default function MessagesPage() {
                   {pickerSending ? "Starting…" : "Start conversation"}
                 </Button>
               </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(previewImage)} onOpenChange={(open) => { if (!open) setPreviewImage(null); }}>
+        <DialogContent className="sm:max-w-3xl max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="truncate">{previewImage?.name ?? "Image preview"}</DialogTitle>
+          </DialogHeader>
+          {previewImage && (
+            <img
+              src={previewImage.src}
+              alt={previewImage.name}
+              className="max-h-[70dvh] w-full rounded-lg border border-border object-contain bg-muted/30"
+            />
+          )}
+          <div className="flex justify-end">
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setPreviewImage(null)}>
+              Close
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

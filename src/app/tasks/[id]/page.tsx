@@ -50,6 +50,7 @@ export default function TaskDetailPage() {
   const [isPreviewOpen, setIsPreviewOpen] = React.useState(false);
   const [message, setMessage] = React.useState("");
   const [messageType, setMessageType] = React.useState<"success" | "error">("success");
+  const summaryRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const draft = useDraftForm("techtracker-task-detail-" + params.id, { summary: "" });
 
@@ -105,14 +106,22 @@ export default function TaskDetailPage() {
       const response = await fetch(`/api/tasks/${params.id}/start`, { method: "POST" });
       const data = (await response.json().catch(() => ({}))) as {
         error?: string;
-        assignment?: { status?: string };
+        assignment?: { id?: string; status?: string; startedAt?: string | null };
       };
       if (!response.ok || data.assignment?.status !== "IN_PROGRESS") {
         toast.error(data.error ?? "Task could not be started.");
         return;
       }
       toast.success("Task started");
-      await load();
+      setTask((current) => current ? {
+        ...current,
+        assignments: current.assignments.map((assignment, index) =>
+          assignment.id === data.assignment?.id || (!data.assignment?.id && index === 0)
+            ? { ...assignment, status: data.assignment?.status ?? "IN_PROGRESS", startedAt: data.assignment?.startedAt ?? assignment.startedAt }
+            : assignment,
+        ),
+      } : current);
+      summaryRef.current?.focus();
     } catch {
       toast.error("Failed to start task");
     } finally {
@@ -257,6 +266,7 @@ export default function TaskDetailPage() {
                 <Label htmlFor="summary">Completion Summary</Label>
                 <Textarea
                   id="summary"
+                  ref={summaryRef}
                   className="min-h-36 rounded-lg"
                   value={draft.values.summary}
                   onChange={(e) => draft.setValues({ summary: e.target.value })}

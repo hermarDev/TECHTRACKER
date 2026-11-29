@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
@@ -38,13 +39,17 @@ type Student = { id: string; fullName: string; studentIdNo: string | null };
 type Batch = { id: string; name: string; section: string };
 type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
 
-export default function AdminTasksPage() {
+function AdminTasksContent() {
+  const searchParams = useSearchParams();
   const [user, setUser] = React.useState<User | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<string>("");
+  const [statusFilter, setStatusFilter] = React.useState<string>(() => {
+    const status = searchParams.get("status") ?? "";
+    return ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"].includes(status) ? status : "";
+  });
   const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
@@ -629,6 +634,13 @@ export default function AdminTasksPage() {
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
             searchPlaceholder="Search tasks..."
+            hasActiveFilters={Boolean(search || statusFilter) || originFilter !== "ALL"}
+            onClearFilters={() => {
+              setPage(1);
+              setSearch("");
+              setStatusFilter("");
+              setOriginFilter("ALL");
+            }}
             searchLabel="Search tasks by title or category"
             filters={(
               <>
@@ -703,5 +715,13 @@ export default function AdminTasksPage() {
           )}
       </SectionCard>
     </AppShell>
+  );
+}
+
+export default function AdminTasksPage() {
+  return (
+    <React.Suspense fallback={<main className="p-6 text-sm text-muted-foreground">Loading task queue…</main>}>
+      <AdminTasksContent />
+    </React.Suspense>
   );
 }

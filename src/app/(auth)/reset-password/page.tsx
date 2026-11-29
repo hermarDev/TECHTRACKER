@@ -79,7 +79,7 @@ function ResetPasswordForm() {
                     <p className="font-medium">Password updated successfully.</p>
                     <p>
                       You can now{" "}
-                      <Link href="/login" className="font-medium underline underline-offset-4">
+                      <Link href="/login" className="inline-flex min-h-11 items-center font-medium underline underline-offset-4">
                         sign in
                       </Link>{" "}
                       with your new password.
@@ -97,7 +97,7 @@ function ResetPasswordForm() {
                       <span>{error}</span>
                     </div>
                   )}
-                  {token === null && (
+                  {!token && (
                     <div
                       role="alert"
                       className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
@@ -125,7 +125,7 @@ function ResetPasswordForm() {
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       aria-invalid={Boolean(error)}
                     />
-                    <Button type="submit" className="h-11 w-full gap-2 text-sm font-semibold" disabled={submitting}>
+                    <Button type="submit" className="h-11 w-full gap-2 text-sm font-semibold" disabled={submitting || !token}>
                       <KeyRound className="size-4" aria-hidden="true" />
                       <span>{submitting ? "Updating..." : "Update password"}</span>
                     </Button>
@@ -138,12 +138,12 @@ function ResetPasswordForm() {
           <div className="space-y-2 text-center text-sm">
             <p className="text-muted-foreground">
               Link expired?{" "}
-              <Link href="/forgot-password" className="font-medium text-primary underline-offset-4 hover:underline">
+              <Link href="/forgot-password" className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-4 hover:underline">
                 Request a new reset link
               </Link>
             </p>
             <p>
-              <Link href="/" className="text-xs text-muted-foreground hover:text-foreground hover:underline">
+              <Link href="/" className="inline-flex min-h-11 items-center text-xs text-muted-foreground hover:text-foreground hover:underline">
                 Back to homepage
               </Link>
             </p>

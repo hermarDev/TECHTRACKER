@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
@@ -42,7 +43,8 @@ type Item = {
   timeOut?: string | null;
 };
 
-export default function AdminAttendancePage() {
+function AdminAttendanceContent() {
+  const searchParams = useSearchParams();
   const [user, setUser] = React.useState<User | null>(null);
   const [items, setItems] = React.useState<Item[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -52,7 +54,10 @@ export default function AdminAttendancePage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<string>("");
+  const [statusFilter, setStatusFilter] = React.useState<string>(() => {
+    const status = searchParams.get("status") ?? "";
+    return ["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(status) ? status : "";
+  });
   const [isLoading, setIsLoading] = React.useState(true);
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
   const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
@@ -417,6 +422,13 @@ export default function AdminAttendancePage() {
             onSearchChange={(value) => { setPage(1); setSelectedIds([]); setSearch(value); }}
             searchPlaceholder="Search by student name or ID"
             searchLabel="Search attendance by student name or ID"
+            hasActiveFilters={Boolean(search || statusFilter)}
+            onClearFilters={() => {
+              setPage(1);
+              setSelectedIds([]);
+              setSearch("");
+              setStatusFilter("");
+            }}
             filters={
               <Select
                 items={[
@@ -511,7 +523,7 @@ export default function AdminAttendancePage() {
 
           {/* Review evidence: photos + remarks */}
           <Dialog open={reviewItemId !== null} onOpenChange={(open) => !open && setReviewItemId(null)}>
-            <DialogContent className="sm:max-w-2xl max-h-[90dvh] overflow-y-auto">
+            <DialogContent className="sm:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Attendance evidence</DialogTitle>
                 <DialogDescription>
@@ -601,7 +613,7 @@ export default function AdminAttendancePage() {
           </Dialog>
 
           <Dialog open={correctDialogOpen !== null} onOpenChange={(open) => !open && setCorrectDialogOpen(null)}>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Correct Attendance Time</DialogTitle>
                 <DialogDescription>Provide corrected time-in/out and mandatory reason</DialogDescription>
@@ -667,7 +679,7 @@ export default function AdminAttendancePage() {
           </Dialog>
 
           <Dialog open={escalateDialogOpen !== null} onOpenChange={(open) => !open && setEscalateDialogOpen(null)}>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Escalate to SuperAdmin</DialogTitle>
                 <DialogDescription>Provide summary and policy details for escalation</DialogDescription>
@@ -751,5 +763,13 @@ export default function AdminAttendancePage() {
         onConfirm={approveSelected}
       />
     </AppShell>
+  );
+}
+
+export default function AdminAttendancePage() {
+  return (
+    <React.Suspense fallback={<main className="p-6 text-sm text-muted-foreground">Loading attendance queue…</main>}>
+      <AdminAttendanceContent />
+    </React.Suspense>
   );
 }

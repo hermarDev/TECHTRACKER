@@ -255,9 +255,9 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await roomLink.click();
   await expect(page).toHaveURL(/\/inspections\/[^/]+$/);
   await expect(page.getByRole("heading", { name: /Checklist —/ })).toBeVisible();
-  const conditionSelects = page.getByRole("combobox", { name: /Condition for unit/ });
-  await conditionSelects.nth(0).selectOption("NEEDS_REPAIR");
-  await conditionSelects.nth(3).selectOption("NEEDS_MAINTENANCE");
+  const unitConditions = page.getByRole("group", { name: /Condition for unit/ });
+  await unitConditions.nth(0).getByRole("button", { name: "Repair", exact: true }).click();
+  await unitConditions.nth(3).getByRole("button", { name: "Maint.", exact: true }).click();
   await page.getByRole("button", { name: "Submit room inspection", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Cannot submit yet" })).toContainText(/Defect remarks are required/i);
   const defectRemarks = page.getByLabel(/Defect remarks/);
@@ -376,11 +376,23 @@ test("coordinator screenshot", async ({ page }, testInfo) => {
 test("SuperAdmin tabs render and Messages is available", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
   await expect(page.getByRole("heading", { name: "SuperAdmin Console" })).toBeVisible();
-  for (const tabName of ["Admins", "100-Hr Config", "Batches", "Rulings", "Audit Log", "Lab Rooms", "Alerts"]) {
-    const tab = page.getByRole("tab", { name: new RegExp(tabName, "i") });
-    await expect(tab).toBeVisible();
-    await tab.click();
-    await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
+  const tabNames = ["Admins", "100-Hr Config", "Batches", "Rulings", "Audit Log", "Lab Rooms", "Alerts"];
+  if ((page.viewportSize()?.width ?? 1280) < 1024) {
+    const panelSelect = page.getByRole("combobox", { name: "Choose SuperAdmin panel" });
+    await expect(panelSelect).toBeVisible();
+    for (const tabName of tabNames) {
+      await panelSelect.click();
+      await page.getByRole("option", { name: new RegExp(tabName, "i") }).click();
+      await expect(panelSelect).toContainText(new RegExp(tabName, "i"));
+      await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
+    }
+  } else {
+    for (const tabName of tabNames) {
+      const tab = page.getByRole("tab", { name: new RegExp(tabName, "i") });
+      await expect(tab).toBeVisible();
+      await tab.click();
+      await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
+    }
   }
 
   await visit(page, "/messages");

@@ -52,6 +52,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/inspections", get(list).post(create))
         .route("/api/inspections/rooms", get(rooms))
+        .route("/api/inspections/rooms/:roomId", get(room_detail))
         .route("/api/inspections/:id/export", get(export))
         .route("/api/inspections/:id/review", post(review))
 }
@@ -316,12 +317,54 @@ async fn create(
     let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO \"Inspection\" (id,\"roomId\",\"inspectorId\",status,\"summaryNote\",\"createdAt\") VALUES ($1,$2,$3,'SUBMITTED',$4,NOW())")
         .bind(&iid).bind(&input.room_id).bind(&auth.0.sub).bind(input.summary_note.as_deref()).execute(&mut *tx).await?;
-    for it in &input.items {
-        sqlx::query("INSERT INTO \"InspectionItem\" (id,\"inspectionId\",\"unitId\",condition,remarks,\"photoKey\") VALUES ($1,$2,$3,$4::\"UnitCondition\",$5,$6)")
-            .bind(Uuid::new_v4().to_string()).bind(&iid).bind(&it.unit_id).bind(&it.condition)
-            .bind(it.remarks.as_deref()).bind(it.photo_key.as_deref()).execute(&mut *tx).await?;
-        sqlx::query("UPDATE \"ComputerUnit\" SET condition=$1::\"UnitCondition\", \"lastInspectedAt\"=NOW() WHERE id=$2")
-            .bind(&it.condition).bind(&it.unit_id).execute(&mut *tx).await?;
+    let item_ids: Vec<String> = input
+        .items
+        .iter()
+        .map(|_| Uuid::new_v4().to_string())
+        .collect();
+    let conditions: Vec<String> = input
+        .items
+        .iter()
+        .map(|item| item.condition.clone())
+        .collect();
+    let remarks: Vec<Option<String>> = input
+        .items
+        .iter()
+        .map(|item| item.remarks.clone())
+        .collect();
+    let photo_keys: Vec<Option<String>> = input
+        .items
+        .iter()
+        .map(|item| item.photo_key.clone())
+        .collect();
+    sqlx::query(
+        "INSERT INTO \"InspectionItem\" (id,\"inspectionId\",\"unitId\",condition,remarks,\"photoKey\") \
+         SELECT new_items.id,$6,new_items.unit_id,new_items.condition::\"UnitCondition\",new_items.remarks,new_items.photo_key \
+         FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) \
+         AS new_items(id,unit_id,condition,remarks,photo_key)",
+    )
+    .bind(&item_ids)
+    .bind(&unit_ids)
+    .bind(&conditions)
+    .bind(&remarks)
+    .bind(&photo_keys)
+    .bind(&iid)
+    .execute(&mut *tx)
+    .await?;
+    let updated_units = sqlx::query(
+        "UPDATE \"ComputerUnit\" AS u SET condition=unit_updates.condition::\"UnitCondition\", \"lastInspectedAt\"=NOW() \
+         FROM UNNEST($1::text[],$2::text[]) AS unit_updates(id,condition) \
+         WHERE u.id=unit_updates.id AND u.\"roomId\"=$3",
+    )
+    .bind(&unit_ids)
+    .bind(&conditions)
+    .bind(&input.room_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated_units.rows_affected() != unit_ids.len() as u64 {
+        return Err(AppError::Conflict(
+            "Room units changed while submitting the inspection.".into(),
+        ));
     }
     crate::audit::write_audit_log_tx(
         &mut tx,
@@ -430,6 +473,62 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
     Ok(Json(
         json!({"rooms": out, "allowOpenLabInspections": allow_open}),
     ))
+}
+
+async fn room_detail(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(room_id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
+        return Err(AppError::Forbidden);
+    }
+    let allow_open = allow_open_lab_inspections(&state).await?;
+    let room = sqlx::query(
+        "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" \
+         FROM \"LabRoom\" WHERE id=$1 AND \"isActive\"=true",
+    )
+    .bind(&room_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let assigned_admin: Option<String> = room.try_get("assignedAdminId")?;
+    let assigned_student: Option<String> = room.try_get("assignedStudentId")?;
+    let allowed = match auth.0.role.as_str() {
+        "SUPERADMIN" => true,
+        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
+        "STUDENT" => allow_open || assigned_student.as_deref() == Some(&auth.0.sub),
+        _ => false,
+    };
+    if !allowed {
+        return Err(AppError::Forbidden);
+    }
+    let units = sqlx::query(
+        "SELECT id,\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC",
+    )
+    .bind(&room_id)
+    .fetch_all(&state.db)
+    .await?;
+    let is_assigned = match auth.0.role.as_str() {
+        "SUPERADMIN" => true,
+        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
+        "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
+        _ => false,
+    };
+    Ok(Json(json!({
+        "room": {
+            "id": room.try_get::<String,_>("id")?,
+            "name": room.try_get::<String,_>("name")?,
+            "building": room.try_get::<String,_>("building")?,
+            "isAssigned": is_assigned,
+            "units": units.into_iter().map(|unit| json!({
+                "id": unit.try_get::<String,_>("id").unwrap_or_default(),
+                "unitCode": unit.try_get::<String,_>("unitCode").unwrap_or_default(),
+                "condition": unit.try_get::<String,_>("condition").unwrap_or_default(),
+            })).collect::<Vec<_>>(),
+        },
+        "allowOpenLabInspections": allow_open,
+    })))
 }
 
 async fn export(

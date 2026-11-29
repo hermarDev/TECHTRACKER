@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { Room, RoomUnit } from "./types";
@@ -30,6 +31,71 @@ function parseUnitLines(text: string): { unitCode: string; specs?: string }[] {
       const spec = rest.join("::").trim();
       return { unitCode: code.trim(), ...(spec ? { specs: spec } : {}) };
     });
+}
+
+function UnitRangeGenerator({
+  idPrefix,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [prefix, setPrefix] = React.useState("PC-");
+  const [start, setStart] = React.useState("1");
+  const [end, setEnd] = React.useState("30");
+  const [error, setError] = React.useState("");
+
+  const generate = () => {
+    const first = Number(start);
+    const last = Number(end);
+    if (!prefix.trim() || !/^\d+$/.test(start) || !/^\d+$/.test(end) || last < first) {
+      setError("Enter a prefix and a valid start-to-end range.");
+      return;
+    }
+    if (last - first + 1 > 500) {
+      setError("Generate no more than 500 units at a time.");
+      return;
+    }
+    const codes = Array.from({ length: last - first + 1 }, (_, index) => `${prefix.trim()}${first + index}`);
+    if (codes.some((code) => code.length > 40)) {
+      setError("Generated unit codes must be 40 characters or fewer.");
+      return;
+    }
+    const existingCodes = new Set(parseUnitLines(value).map((unit) => unit.unitCode.toLowerCase()));
+    const duplicate = codes.find((code) => existingCodes.has(code.toLowerCase()));
+    if (duplicate) {
+      setError(`${duplicate} already appears in the unit list.`);
+      return;
+    }
+    onChange([value.trimEnd(), ...codes].filter(Boolean).join("\n"));
+    setError("");
+  };
+
+  return (
+    <fieldset className="grid min-w-0 gap-2 rounded-lg border border-border p-3">
+      <legend className="px-1 text-xs font-medium">Generate a unit range</legend>
+      <div className="grid min-w-0 grid-cols-3 gap-2">
+        <div className="grid min-w-0 gap-1">
+          <Label htmlFor={`${idPrefix}-prefix`} className="text-xs">Prefix</Label>
+          <Input id={`${idPrefix}-prefix`} value={prefix} onChange={(event) => setPrefix(event.target.value)} maxLength={36} className="min-h-11 min-w-0 px-2" />
+        </div>
+        <div className="grid min-w-0 gap-1">
+          <Label htmlFor={`${idPrefix}-start`} className="text-xs">Start</Label>
+          <Input id={`${idPrefix}-start`} type="number" min={0} max={999999999} value={start} onChange={(event) => setStart(event.target.value)} className="min-h-11 min-w-0 px-2" />
+        </div>
+        <div className="grid min-w-0 gap-1">
+          <Label htmlFor={`${idPrefix}-end`} className="text-xs">End</Label>
+          <Input id={`${idPrefix}-end`} type="number" min={0} max={999999999} value={end} onChange={(event) => setEnd(event.target.value)} className="min-h-11 min-w-0 px-2" />
+        </div>
+      </div>
+      <Button type="button" variant="outline" className="min-h-11 w-full" onClick={generate}>
+        Generate range
+      </Button>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </fieldset>
+  );
 }
 
 export function RoomsPanel() {
@@ -304,6 +370,11 @@ export function RoomsPanel() {
                 className="min-h-28 font-mono text-xs"
                 placeholder={"PC-01 :: Core i5, 16GB\nPC-02"}
               />
+              <UnitRangeGenerator
+                idPrefix="create-unit-range"
+                value={createDraft.unitLines}
+                onChange={(unitLines) => setCreateDraft((draft) => ({ ...draft, unitLines }))}
+              />
             </div>
             {createError && (
               <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
@@ -369,6 +440,11 @@ export function RoomsPanel() {
                   onChange={(e) => setEditDraft((d) => ({ ...d, unitLines: e.target.value }))}
                   className="min-h-20 font-mono text-xs"
                   placeholder={"PC-41 :: Core i7, 16GB"}
+                />
+                <UnitRangeGenerator
+                  idPrefix="edit-unit-range"
+                  value={editDraft.unitLines}
+                  onChange={(unitLines) => setEditDraft((draft) => ({ ...draft, unitLines }))}
                 />
               </div>
               {editError && (

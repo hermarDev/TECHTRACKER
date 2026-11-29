@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { formatSafeDate } from "@/lib/task-format";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
+import { useDraftForm } from "@/hooks/useDraftForm";
 import type { Role } from "@/lib/types";
 
 type User = { id: string; fullName: string; email: string; role: Role; status?: string };
@@ -44,6 +45,18 @@ type Task = {
 
 type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
 const OTHER_ROOM = "__other_room__";
+const SELF_TASK_UPLOAD_LIMIT = 5 * 1024 * 1024;
+const SELF_TASK_UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+
+type SelfTaskDraft = {
+  title: string;
+  category: string;
+  summary: string;
+  roomSelection: string;
+  otherTargetLab: string;
+  targetUnits: string;
+  teammateIds: string[];
+};
 
 function OriginBadge({ origin }: { origin: Task["origin"] }) {
   const isUnassigned = origin === "UNASSIGNED";
@@ -82,16 +95,37 @@ export default function TasksPage() {
 
   const [isSelfTaskDialogOpen, setIsSelfTaskDialogOpen] = React.useState(false);
   const [selfTaskPreset, setSelfTaskPreset] = React.useState("");
-  const [selfTask, setSelfTask] = React.useState({ title: "", category: "", summary: "" });
-  const [roomSelection, setRoomSelection] = React.useState("");
-  const [otherTargetLab, setOtherTargetLab] = React.useState("");
-  const [targetUnits, setTargetUnits] = React.useState("");
-  const [teammateIds, setTeammateIds] = React.useState<string[]>([]);
+  const selfTaskDraft = useDraftForm<SelfTaskDraft>(`techtracker-self-task-${user?.id ?? "pending"}`, {
+    title: "",
+    category: taskCategories[0] ?? "",
+    summary: "",
+    roomSelection: "",
+    otherTargetLab: "",
+    targetUnits: "",
+    teammateIds: [],
+  });
+  const updateSelfTaskDraft = selfTaskDraft.setValues;
+  const selfTask = selfTaskDraft.values;
+  const roomSelection = selfTask.roomSelection;
+  const otherTargetLab = selfTask.otherTargetLab;
+  const targetUnits = selfTask.targetUnits;
+  const teammateIds = selfTask.teammateIds;
   const [attachments, setAttachments] = React.useState<File[]>([]);
+  const [attachmentError, setAttachmentError] = React.useState("");
   const [isSelfTaskSubmitting, setIsSelfTaskSubmitting] = React.useState(false);
   const [confirmingTaskId, setConfirmingTaskId] = React.useState<string | null>(null);
   const [declineTarget, setDeclineTarget] = React.useState<Task | null>(null);
   const selfTaskFormRef = React.useRef<HTMLFormElement>(null);
+
+  const setSelfTask = (patch: Partial<Pick<SelfTaskDraft, "title" | "category" | "summary">>) => {
+    selfTaskDraft.setValues(patch);
+  };
+  const setRoomSelection = (roomSelection: string) => selfTaskDraft.setValues({ roomSelection });
+  const setOtherTargetLab = (otherTargetLab: string) => selfTaskDraft.setValues({ otherTargetLab });
+  const setTargetUnits = (targetUnits: string) => selfTaskDraft.setValues({ targetUnits });
+  const updateTeammateIds = (updater: (current: string[]) => string[]) => {
+    selfTaskDraft.setValues((current) => ({ ...current, teammateIds: updater(current.teammateIds) }));
+  };
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -137,7 +171,7 @@ export default function TasksPage() {
         setTaskTemplates(options.taskTemplates ?? []);
         setAllowStudentSelfTasks(options.allowStudentSelfTasks === true);
         setRequireSelfTaskEvidence(options.requireSelfTaskEvidence === true);
-        setSelfTask((current) => ({ ...current, category: current.category || categories[0] || "" }));
+        updateSelfTaskDraft((current) => ({ ...current, category: current.category || categories[0] || "" }));
       })
       .catch(handleFailure("Task options could not be loaded."));
 
@@ -160,7 +194,7 @@ export default function TasksPage() {
       .catch(handleFailure("Lab rooms could not be loaded. You can enter a location manually."));
 
     return () => controller.abort();
-  }, [user]);
+  }, [updateSelfTaskDraft, user]);
 
   React.useEffect(() => {
     if (!user) return;
@@ -202,6 +236,15 @@ export default function TasksPage() {
       toast.error("Choose a task category.");
       return;
     }
+    const invalidAttachment = attachments.find((file) =>
+      file.size > SELF_TASK_UPLOAD_LIMIT || !SELF_TASK_UPLOAD_TYPES.includes(file.type),
+    );
+    if (invalidAttachment) {
+      toast.error(invalidAttachment.size > SELF_TASK_UPLOAD_LIMIT
+        ? `${invalidAttachment.name} is larger than 5 MB.`
+        : `${invalidAttachment.name} must be a JPEG, PNG, WebP, or PDF file.`);
+      return;
+    }
     if (requireSelfTaskEvidence && attachments.length === 0) {
       toast.error("Attach photo or file evidence before submitting.");
       return;
@@ -227,13 +270,7 @@ export default function TasksPage() {
       if (!response.ok) throw new Error(result.error ?? "Task could not be logged.");
       toast.success("Unassigned task logged.");
       setIsSelfTaskDialogOpen(false);
-      selfTaskFormRef.current?.reset();
-      setSelfTask({ title: "", category: taskCategories[0] ?? "", summary: "" });
-      setRoomSelection("");
-      setOtherTargetLab("");
-      setTargetUnits("");
-      setTeammateIds([]);
-      setAttachments([]);
+      resetSelfTaskDraft();
       setPage(1);
       setRefreshKey((current) => current + 1);
     } catch (error) {
@@ -263,13 +300,11 @@ export default function TasksPage() {
   };
 
   const resetSelfTaskDraft = () => {
-    setSelfTask({ title: "", category: taskCategories[0] ?? "", summary: "" });
-    setRoomSelection("");
-    setOtherTargetLab("");
-    setTargetUnits("");
-    setTeammateIds([]);
+    selfTaskDraft.clearDraft();
     setAttachments([]);
+    setAttachmentError("");
     setSelfTaskPreset("");
+    selfTaskFormRef.current?.reset();
   };
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
@@ -302,10 +337,13 @@ export default function TasksPage() {
               open={isSelfTaskDialogOpen}
               onOpenChange={(open) => {
                 setIsSelfTaskDialogOpen(open);
-                if (!open) resetSelfTaskDraft();
+                if (!open) {
+                  setAttachments([]);
+                  setAttachmentError("");
+                }
               }}
             >
-              <DialogTrigger render={<button type="button" className={buttonVariants()} />}>
+              <DialogTrigger render={<button type="button" className={buttonVariants({ className: "min-h-11" })} />}>
                 <Plus className="mr-2 size-4" aria-hidden="true" />
                 Log Unassigned Task
               </DialogTrigger>
@@ -332,7 +370,7 @@ export default function TasksPage() {
                           setSelfTaskPreset("");
                         }}
                       >
-                        <SelectTrigger id="self-task-preset" aria-label="Start from a task preset">
+                        <SelectTrigger id="self-task-preset" aria-label="Start from a task preset" className="min-h-11">
                           <SelectValue placeholder="Choose a preset to fill the form" />
                         </SelectTrigger>
                         <SelectContent>
@@ -353,8 +391,9 @@ export default function TasksPage() {
                       name="title"
                       required
                       maxLength={160}
+                      className="min-h-11"
                       value={selfTask.title}
-                      onChange={(event) => setSelfTask((current) => ({ ...current, title: event.target.value }))}
+                      onChange={(event) => setSelfTask({ title: event.target.value })}
                     />
                   </div>
                   <div className="grid gap-1.5">
@@ -362,10 +401,10 @@ export default function TasksPage() {
                     <Select
                       items={taskCategories.map((category) => ({ value: category, label: category }))}
                       value={selfTask.category || null}
-                      onValueChange={(value) => setSelfTask((current) => ({ ...current, category: value ?? "" }))}
+                      onValueChange={(value) => setSelfTask({ category: value ?? "" })}
                       disabled={taskCategories.length === 0}
                     >
-                      <SelectTrigger id="self-task-category" aria-label="Task category">
+                      <SelectTrigger id="self-task-category" aria-label="Task category" className="min-h-11">
                         <SelectValue placeholder={taskCategories.length ? "Choose a category" : "No categories configured"} />
                       </SelectTrigger>
                       <SelectContent>
@@ -384,7 +423,7 @@ export default function TasksPage() {
                       maxLength={4000}
                       rows={4}
                       value={selfTask.summary}
-                      onChange={(event) => setSelfTask((current) => ({ ...current, summary: event.target.value }))}
+                      onChange={(event) => setSelfTask({ summary: event.target.value })}
                       placeholder="Describe the work completed and its outcome."
                     />
                   </div>
@@ -401,7 +440,7 @@ export default function TasksPage() {
                           value={roomSelection || null}
                           onValueChange={(value) => setRoomSelection(value ?? "")}
                         >
-                          <SelectTrigger id="self-task-room" aria-label="Lab room or location">
+                          <SelectTrigger id="self-task-room" aria-label="Lab room or location" className="min-h-11">
                             <SelectValue placeholder="Choose a room or enter a location" />
                           </SelectTrigger>
                           <SelectContent>
@@ -415,6 +454,7 @@ export default function TasksPage() {
                           <Input
                             aria-label="Other lab location"
                             value={otherTargetLab}
+                            className="min-h-11"
                             onChange={(event) => setOtherTargetLab(event.target.value)}
                             maxLength={120}
                             placeholder="Enter lab or work location"
@@ -426,6 +466,7 @@ export default function TasksPage() {
                         id="self-task-room"
                         name="targetLab"
                         value={otherTargetLab}
+                        className="min-h-11"
                         onChange={(event) => setOtherTargetLab(event.target.value)}
                         maxLength={120}
                         placeholder="Enter lab or work location"
@@ -438,6 +479,7 @@ export default function TasksPage() {
                       id="self-task-units"
                       name="targetUnits"
                       value={targetUnits}
+                      className="min-h-11"
                       onChange={(event) => setTargetUnits(event.target.value)}
                       maxLength={500}
                       placeholder="For example, PC-12 or networking area"
@@ -458,7 +500,7 @@ export default function TasksPage() {
                               value={batchmate.id}
                               disabled={!batchmate.onDuty}
                               checked={teammateIds.includes(batchmate.id)}
-                              onChange={(event) => setTeammateIds((current) => event.target.checked
+                              onChange={(event) => updateTeammateIds((current) => event.target.checked
                                 ? [...current, batchmate.id]
                                 : current.filter((id) => id !== batchmate.id))}
                               className="size-4 accent-primary"
@@ -486,19 +528,34 @@ export default function TasksPage() {
                       multiple
                       required={requireSelfTaskEvidence}
                       aria-describedby="self-task-evidence-help"
-                      onChange={(event) => setAttachments(Array.from(event.target.files ?? []))}
+                      className="min-h-11"
+                      onChange={(event) => {
+                        const selected = Array.from(event.target.files ?? []);
+                        const invalid = selected.find((file) => file.size > SELF_TASK_UPLOAD_LIMIT || !SELF_TASK_UPLOAD_TYPES.includes(file.type));
+                        if (invalid) {
+                          setAttachments([]);
+                          setAttachmentError(invalid.size > SELF_TASK_UPLOAD_LIMIT
+                            ? `${invalid.name} is larger than 5 MB.`
+                            : `${invalid.name} must be a JPEG, PNG, WebP, or PDF file.`);
+                          event.currentTarget.value = "";
+                          return;
+                        }
+                        setAttachmentError("");
+                        setAttachments(selected);
+                      }}
                     />
                     <p id="self-task-evidence-help" className="text-xs text-muted-foreground">
                       {requireSelfTaskEvidence
-                        ? "Attach at least one photo or PDF before submitting."
-                        : "You can attach photos or a PDF as supporting evidence."}
+                        ? "Attach at least one photo or PDF, up to 5 MB each, before submitting."
+                        : "You can attach JPEG, PNG, WebP photos or a PDF, up to 5 MB each."}
                     </p>
+                    {attachmentError && <p className="text-sm text-destructive" role="alert">{attachmentError}</p>}
                   </div>
                   <DialogFooter>
-                    <Button type="button" variant="outline" onClick={() => setIsSelfTaskDialogOpen(false)}>
+                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsSelfTaskDialogOpen(false)}>
                       Cancel
                     </Button>
-                    <Button type="submit" disabled={isSelfTaskSubmitting || taskCategories.length === 0}>
+                    <Button type="submit" className="min-h-11" disabled={isSelfTaskSubmitting || taskCategories.length === 0}>
                       {isSelfTaskSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
                       {isSelfTaskSubmitting ? "Logging…" : "Log task"}
                     </Button>

@@ -230,25 +230,56 @@ async fn current_duty(
         return Err(AppError::Forbidden);
     }
 
+    Ok(Json(
+        current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?,
+    ))
+}
+
+async fn current_duty_payload(
+    state: &AppState,
+    student_id: &str,
+    batch_id: Option<&str>,
+) -> Result<serde_json::Value> {
     let now = Utc::now();
     let now_local = now.with_timezone(&manila_tz());
     let shift_day = now_local.date_naive();
-    let batch_id = auth.0.batch_id.clone();
-    let schedules = match batch_id.as_deref() {
+    let batch_id = batch_id.map(str::to_owned);
+    let schedules_query = async {
+        match batch_id.as_deref() {
         Some(batch_id) => {
             sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
                 .bind(batch_id)
                 .fetch_all(&state.db)
-                .await?
+                .await
         }
-        None => Vec::new(),
+        None => Ok(Vec::<sqlx::postgres::PgRow>::new()),
+        }
     };
-    let open_row = sqlx::query(
+    let open_session_query = sqlx::query(
         "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL ORDER BY a.\"timeIn\" DESC LIMIT 1",
     )
-    .bind(&auth.0.sub)
-    .fetch_optional(&state.db)
-    .await?;
+    .bind(student_id)
+    .fetch_optional(&state.db);
+    let completed_schedules_query = sqlx::query_scalar(
+        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND \"timeOut\" IS NOT NULL AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
+    )
+    .bind(student_id)
+    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+    .fetch_all(&state.db);
+    let progress_query = sqlx::query(
+        "SELECT COALESCE(SUM(\"creditedHours\") FILTER (WHERE status::text='APPROVED'),0) AS \"creditedHours\", \
+         COALESCE(SUM(\"recordedHours\") FILTER (WHERE status::text IN ('PENDING','ESCALATED')),0) AS \"pendingHours\", \
+         NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" WHERE \"studentId\"=$1 AND status::text<>'ACCEPTED') AS \"allTasksAccepted\" \
+         FROM \"AttendanceLog\" WHERE \"studentId\"=$1",
+    )
+    .bind(student_id)
+    .fetch_one(&state.db);
+    let (schedules, open_row, completed_schedule_ids, progress) = tokio::try_join!(
+        schedules_query,
+        open_session_query,
+        completed_schedules_query,
+        progress_query,
+    )?;
 
     let open_session = open_row.as_ref().map(|row| {
         json!({
@@ -258,22 +289,6 @@ async fn current_duty(
             "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.with_timezone(&manila_tz()).date_naive().format("%Y-%m-%d").to_string()).unwrap_or_default(),
         })
     });
-    let completed_schedule_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND \"timeOut\" IS NOT NULL AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
-    )
-    .bind(&auth.0.sub)
-    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
-    .fetch_all(&state.db)
-    .await?;
-    let progress = sqlx::query(
-        "SELECT COALESCE(SUM(\"creditedHours\") FILTER (WHERE status::text='APPROVED'),0) AS \"creditedHours\", \
-         COALESCE(SUM(\"recordedHours\") FILTER (WHERE status::text IN ('PENDING','ESCALATED')),0) AS \"pendingHours\", \
-         NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" WHERE \"studentId\"=$1 AND status::text<>'ACCEPTED') AS \"allTasksAccepted\" \
-         FROM \"AttendanceLog\" WHERE \"studentId\"=$1",
-    )
-    .bind(&auth.0.sub)
-    .fetch_one(&state.db)
-    .await?;
     let has_incomplete_schedule = schedules.iter().any(|row| {
         let sid = row.try_get::<String, _>("id").unwrap_or_default();
         !completed_schedule_ids.contains(&sid)
@@ -332,7 +347,7 @@ async fn current_duty(
         })
         .collect();
 
-    Ok(Json(json!({
+    Ok(json!({
         "serverTime": now.to_rfc3339(),
         "shiftDate": shift_day.format("%Y-%m-%d").to_string(),
         "openSession": open_session,
@@ -344,7 +359,7 @@ async fn current_duty(
         "canTimeIn": can_time_in,
         "canTimeOut": can_time_out,
         "warning": warning,
-    })))
+    }))
 }
 
 /// Philippines has no DST; a fixed UTC+8 offset is sufficient for local punch times.
@@ -957,9 +972,12 @@ async fn create(
         .ok();
         let attendance = attendance_row(&state, &record_id).await?;
         let created_at: chrono::DateTime<Utc> = attendance.try_get("createdAt")?;
+        let current_duty =
+            current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?;
         return Ok((StatusCode::CREATED, Json(json!({
             "receipt": {"id": record_id, "action": "TIME_IN", "confirmedAt": created_at.to_rfc3339()},
-            "attendance": attendance_json(&attendance)
+            "attendance": attendance_json(&attendance),
+            "currentDuty": current_duty
         }))).into_response());
     }
 
@@ -1077,9 +1095,12 @@ async fn create(
         .ok();
         let attendance = attendance_row(&state, &aid).await?;
         let updated_at: chrono::DateTime<Utc> = attendance.try_get("updatedAt")?;
+        let current_duty =
+            current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?;
         return Ok(Json(json!({
             "receipt": {"id": aid, "action": "TIME_OUT", "confirmedAt": updated_at.to_rfc3339()},
-            "attendance": attendance_json(&attendance)
+            "attendance": attendance_json(&attendance),
+            "currentDuty": current_duty
         }))
         .into_response());
     }
@@ -1282,6 +1303,7 @@ async fn approve_clean(
         .await?;
 
     let mut approved_ids = Vec::with_capacity(rows.len());
+    let mut approved_credits = Vec::with_capacity(rows.len());
     for row in rows {
         let id: String = row.try_get("id")?;
         let time_in: chrono::DateTime<Utc> = row.try_get("timeIn")?;
@@ -1289,18 +1311,35 @@ async fn approve_clean(
         let recorded_hours: f64 = row.try_get("recordedHours").unwrap_or(0.0);
         let credited =
             resolve_credited_hours(&rule, time_in, Some(time_out), recorded_hours, false);
-        let updated = sqlx::query("UPDATE \"AttendanceLog\" SET status='APPROVED',\"creditedHours\"=$1,\"reviewerId\"=$2,\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() WHERE id=$3 AND status='PENDING'")
-            .bind(credited)
-            .bind(&auth.0.sub)
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-        if updated.rows_affected() > 0 {
-            approved_ids.push(id);
-        }
+        approved_ids.push(id);
+        approved_credits.push(credited);
     }
 
-    let approved_count = approved_ids.len();
+    let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
+        "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedHours\"=approved.credited_hours,\"reviewerId\"=",
+    );
+    update_query
+        .push_bind(&auth.0.sub)
+        .push(",\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
+        .push_bind(&approved_ids)
+        .push("::text[],")
+        .push_bind(&approved_credits)
+        .push("::double precision[]) AS approved(id, credited_hours) WHERE a.id=ANY(")
+        .push_bind(&approved_ids)
+        .push(") AND a.id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
+    if auth.0.role == "ADMIN" {
+        update_query
+            .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=")
+            .push_bind(&auth.0.sub)
+            .push(")");
+    }
+    let updated_rows = update_query
+        .push(" RETURNING a.id")
+        .build()
+        .fetch_all(&mut *tx)
+        .await?;
+
+    let approved_count = updated_rows.len();
     let operation_id = Uuid::new_v4().to_string();
     crate::audit::write_audit_log_tx(
         &mut tx,
