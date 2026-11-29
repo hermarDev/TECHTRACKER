@@ -475,6 +475,48 @@ async fn list(
     })))
 }
 
+pub(super) fn evaluate_time_in_regularity(
+    punch_minutes: i32,
+    start_time: &str,
+    end_time: &str,
+    grace: i32,
+) -> (bool, Option<String>) {
+    let start_min = schedule_minutes(start_time);
+    let end_min = schedule_minutes(end_time);
+    let late_cutoff = if grace > 0 {
+        start_min + grace
+    } else {
+        start_min + 1
+    };
+    if punch_minutes < start_min - grace {
+        (
+            true,
+            Some(format!(
+                "Early Time-In outside {}–{} ({}m grace)",
+                start_time, end_time, grace
+            )),
+        )
+    } else if punch_minutes > end_min + grace {
+        (
+            true,
+            Some(format!(
+                "Late Time-In outside {}–{} ({}m grace)",
+                start_time, end_time, grace
+            )),
+        )
+    } else if punch_minutes >= late_cutoff {
+        (
+            true,
+            Some(format!(
+                "Late Time-In after {} (+{}m grace)",
+                start_time, grace
+            )),
+        )
+    } else {
+        (false, None)
+    }
+}
+
 async fn create(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -625,27 +667,8 @@ async fn create(
         // evaluate schedule window in local (Asia/Manila) time
         let now_local = now.with_timezone(&manila_tz());
         let punch_minutes = now_local.hour() as i32 * 60 + now_local.minute() as i32;
-        let start_min = schedule_minutes(&start_time);
-        let end_min = schedule_minutes(&end_time);
-        let (is_irregular, irregular_reason) = if punch_minutes < start_min - grace {
-            (
-                true,
-                Some(format!(
-                    "Early Time-In outside {}–{} ({}m grace)",
-                    start_time, end_time, grace
-                )),
-            )
-        } else if punch_minutes > end_min + grace {
-            (
-                true,
-                Some(format!(
-                    "Late Time-In outside {}–{} ({}m grace)",
-                    start_time, end_time, grace
-                )),
-            )
-        } else {
-            (false, None)
-        };
+        let (is_irregular, irregular_reason) =
+            evaluate_time_in_regularity(punch_minutes, &start_time, &end_time, grace);
 
         // save photo
         let key = format!("attendance/{}{}", Uuid::new_v4(), photo_ext);

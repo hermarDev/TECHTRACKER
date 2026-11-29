@@ -1,5 +1,6 @@
 use super::attendance::{
-    apply_credit_rounding, auto_approval_eligible, duplicate_photo_error, photo_sha256,
+    apply_credit_rounding, auto_approval_eligible, duplicate_photo_error,
+    evaluate_time_in_regularity, photo_sha256,
 };
 use axum::body::to_bytes;
 use axum::http::StatusCode;
@@ -59,4 +60,25 @@ fn auto_approval_uses_the_admin_credit_rounding_rule() {
     assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 1.19), 1.0);
     assert_eq!(apply_credit_rounding("ROUND_UP_15", 1.19), 1.25);
     assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 1.13), 1.25);
+}
+
+#[test]
+fn late_time_in_is_flagged_from_grace_cutoff_without_blocking() {
+    // 08:00-12:00 with 15m grace -> 08:00 and 08:14 clean; 08:15 onwards flagged late
+    assert_eq!(
+        evaluate_time_in_regularity(8 * 60, "08:00", "12:00", 15),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_time_in_regularity(8 * 60 + 14, "08:00", "12:00", 15),
+        (false, None)
+    );
+    let (late_at_cutoff, late_reason) =
+        evaluate_time_in_regularity(8 * 60 + 15, "08:00", "12:00", 15);
+    assert!(late_at_cutoff);
+    assert!(late_reason.unwrap().contains("Late Time-In after 08:00"));
+
+    let (early, early_reason) = evaluate_time_in_regularity(7 * 60 + 30, "08:00", "12:00", 15);
+    assert!(early);
+    assert!(early_reason.unwrap().contains("Early Time-In"));
 }

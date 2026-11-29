@@ -7,6 +7,7 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
+  FlipHorizontal2,
   Loader2,
   Upload,
 } from "lucide-react";
@@ -257,6 +258,7 @@ export function SmartDutyClock({
   const [captureAction, setCaptureAction] = React.useState<PunchAction>("TIME_IN");
   const [cameraStream, setCameraStream] = React.useState<MediaStream | null>(null);
   const [cameraReady, setCameraReady] = React.useState(false);
+  const [mirrorCamera, setMirrorCamera] = React.useState(false);
   const [photoFile, setPhotoFile] = React.useState<File | null>(null);
   const [receipt, setReceipt] = React.useState<PunchReceipt | null>(null);
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false);
@@ -578,6 +580,10 @@ export function SmartDutyClock({
       if (!context) {
         setCameraError("Camera capture failed. Retry or upload a photo instead.");
         return;
+      }
+      if (mirrorCamera) {
+        context.translate(canvas.width, 0);
+        context.scale(-1, 1);
       }
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
       let captured: Blob | null = null;
@@ -926,7 +932,7 @@ export function SmartDutyClock({
                 playsInline
                 muted
                 onLoadedData={() => setCameraReady(true)}
-                className="h-full max-h-[55dvh] w-full object-cover sm:max-h-72"
+                className={`h-full max-h-[55dvh] w-full object-cover sm:max-h-72 ${mirrorCamera ? "-scale-x-100" : ""}`}
                 aria-label="Live evidence camera preview"
               />
             ) : (
@@ -943,9 +949,24 @@ export function SmartDutyClock({
           {photoFile && <p className="truncate text-sm text-muted-foreground">Selected: {photoFile.name}</p>}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => void requestCamera()} disabled={isSubmitting || Boolean(cameraStream)}>
-              Retry camera
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => void requestCamera()} disabled={isSubmitting || Boolean(cameraStream)}>
+                Retry camera
+              </Button>
+              {cameraStream && (
+                <Button
+                  type="button"
+                  variant={mirrorCamera ? "secondary" : "outline"}
+                  className="min-h-11 sm:min-h-11"
+                  aria-pressed={mirrorCamera}
+                  onClick={() => setMirrorCamera((current) => !current)}
+                  disabled={isSubmitting}
+                >
+                  <FlipHorizontal2 className="size-4" aria-hidden="true" />
+                  Mirror
+                </Button>
+              )}
+            </div>
             {cameraError && !photoFile && (
               <Button
                 type="button"
