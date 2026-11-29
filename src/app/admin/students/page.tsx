@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   MoreHorizontal,
+  Pencil,
   UploadCloud,
   UserCheck,
 } from "lucide-react";
@@ -38,6 +39,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -129,6 +132,13 @@ export default function AdminStudentsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = React.useState<Student | null>(null);
+  const [manageTarget, setManageTarget] = React.useState<Student | null>(null);
+  const [manageStatus, setManageStatus] = React.useState<string>("ACTIVE");
+  const [manageProgram, setManageProgram] = React.useState<string>("");
+  const [manageSection, setManageSection] = React.useState<string>("");
+  const [manageBatchId, setManageBatchId] = React.useState<string>("");
+  const [manageBusy, setManageBusy] = React.useState(false);
+  const [manageError, setManageError] = React.useState<string | null>(null);
 
   const [wizardOpen, setWizardOpen] = React.useState(false);
   const [wizardStep, setWizardStep] = React.useState(1);
@@ -222,7 +232,48 @@ export default function AdminStudentsPage() {
         setBatches(body.data);
       }
     })();
-  }, [wizardOpen]);
+  }, [wizardOpen, manageTarget]);
+
+  const openManage = (student: Student) => {
+    setManageTarget(student);
+    setManageStatus(student.status);
+    setManageProgram(student.program ?? "");
+    setManageSection(student.section ?? "");
+    setManageBatchId(student.batch?.id ?? "");
+    setManageError(null);
+  };
+
+  const saveManage = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!manageTarget) return;
+    setManageBusy(true);
+    setManageError(null);
+    try {
+      const res = await fetch("/api/admin/students", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: manageTarget.id,
+          status: manageStatus,
+          program: manageProgram.trim() || undefined,
+          section: manageSection.trim() || undefined,
+          batchId: manageBatchId || null,
+        }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setManageError(body.error ?? "Student account could not be updated.");
+        return;
+      }
+      toast.success(`Updated ${manageTarget.fullName}.`);
+      setManageTarget(null);
+      await loadStudents(page, pageSize);
+    } catch {
+      setManageError("The server could not be reached. Check your connection and retry.");
+    } finally {
+      setManageBusy(false);
+    }
+  };
 
   const verifyStudent = async (student: Student) => {
     setVerifyingId(student.id);
@@ -391,6 +442,9 @@ export default function AdminStudentsPage() {
               <MoreHorizontal className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem className="min-h-11" onClick={() => openManage(student)}>
+                <Pencil className="size-4" />Manage account
+              </DropdownMenuItem>
               <DropdownMenuItem className="min-h-11" onClick={() => { void navigator.clipboard.writeText(student.email); toast.success("Email address copied."); }}>
                 <Copy className="size-4" />Copy email
               </DropdownMenuItem>
@@ -760,6 +814,60 @@ export default function AdminStudentsPage() {
               )}
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={manageTarget !== null} onOpenChange={(open) => { if (!open && !manageBusy) setManageTarget(null); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{manageTarget ? `Manage ${manageTarget.fullName}` : "Manage student"}</DialogTitle>
+            <DialogDescription>Update account status, batch assignment, program, or section.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void saveManage(e)} className="grid gap-3">
+            {manageError && <InlineError message={manageError} />}
+            <div className="grid gap-1.5">
+              <Label htmlFor="manage-status">Account status</Label>
+              <Select value={manageStatus} onValueChange={(value) => setManageStatus(value ?? "ACTIVE")}>
+                <SelectTrigger id="manage-status" className="min-h-11 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ACTIVE">Active</SelectItem>
+                  <SelectItem value="SUSPENDED">Suspended</SelectItem>
+                  <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
+                  <SelectItem value="PENDING_VERIFICATION">Pending verification</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="manage-batch">Batch</Label>
+              <Select value={manageBatchId || "NONE"} onValueChange={(value) => setManageBatchId(value === "NONE" ? "" : (value ?? ""))}>
+                <SelectTrigger id="manage-batch" className="min-h-11 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {user?.role === "SUPERADMIN" && <SelectItem value="NONE">Unassigned</SelectItem>}
+                  {batches.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>{b.name} ({b.section})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5 sm:grid-cols-2 sm:gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="manage-program">Program</Label>
+                <Input id="manage-program" value={manageProgram} onChange={(e) => setManageProgram(e.target.value)} className="min-h-11" />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="manage-section">Section</Label>
+                <Input id="manage-section" value={manageSection} onChange={(e) => setManageSection(e.target.value)} className="min-h-11" />
+              </div>
+            </div>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setManageTarget(null)} disabled={manageBusy}>Cancel</Button>
+              <Button type="submit" className="min-h-11" disabled={manageBusy}>{manageBusy ? "Saving…" : "Save changes"}</Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
 

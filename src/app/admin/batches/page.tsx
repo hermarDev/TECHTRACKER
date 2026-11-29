@@ -37,7 +37,7 @@ type Batch = {
   isActive: boolean;
   createdAt: string;
   coordinator: { fullName: string };
-  students: { id: string }[];
+  students: { id: string; fullName?: string; studentIdNo?: string | null }[];
 };
 
 type DirectoryStudent = {
@@ -99,6 +99,7 @@ export default function AdminBatchesPage() {
   const [editing, setEditing] = React.useState<Batch | null>(null);
   const [pendingToggle, setPendingToggle] = React.useState<Batch | null>(null);
   const [toggleBusy, setToggleBusy] = React.useState(false);
+  const [rosterBatch, setRosterBatch] = React.useState<Batch | null>(null);
   const [editDraft, setEditDraft] = React.useState({ name: "", section: "", academicYear: "" });
   const [editError, setEditError] = React.useState<string | null>(null);
   const [editFieldErrors, setEditFieldErrors] = React.useState({ name: "", section: "", academicYear: "" });
@@ -355,6 +356,9 @@ export default function AdminBatchesPage() {
       header: "Actions",
       render: (batch) => (
         <div className="flex flex-wrap items-center gap-1.5">
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setRosterBatch(batch)}>
+            <Users className="size-4" />Students ({batch.students.length})
+          </Button>
           <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => openEdit(batch)}>
             <Pencil className="size-4" />Edit
           </Button>
@@ -696,6 +700,29 @@ export default function AdminBatchesPage() {
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={rosterBatch !== null} onOpenChange={(open) => { if (!open) setRosterBatch(null); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{rosterBatch ? `${rosterBatch.name} — Enrolled Students` : "Enrolled Students"}</DialogTitle>
+            <DialogDescription>
+              {rosterBatch ? `${rosterBatch.section} · ${rosterBatch.academicYear} (${rosterBatch.students.length} enrolled)` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {rosterBatch && rosterBatch.students.length === 0 ? (
+            <p className="py-4 text-sm text-muted-foreground">No students enrolled in this batch yet.</p>
+          ) : (
+            <ul className="divide-y divide-border rounded-lg border border-border">
+              {rosterBatch?.students.map((student) => (
+                <li key={student.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm">
+                  <span className="font-medium">{student.fullName ?? "Unnamed student"}</span>
+                  <span className="font-mono text-xs text-muted-foreground tabular-ledger">{student.studentIdNo ?? "—"}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </DialogContent>
       </Dialog>
 
