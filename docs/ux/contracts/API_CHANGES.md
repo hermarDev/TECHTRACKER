@@ -98,3 +98,22 @@ is `null` when no older page remains. The caller must be an `ADMIN` or
 `STUDENT` and a member of the requested conversation; non-members receive
 `403`, missing conversations return `404`, and invalid page sizes/cursors
 return `400`.
+
+## Implemented: `POST /api/admin/attendance/approve-clean`
+
+Admin and SuperAdmin endpoint for one-action review of clean completed shifts.
+It approves only `PENDING` records with a Time-Out and `isIrregular = false`.
+Admins are scoped to batches they coordinate; SuperAdmins can review all
+batches. Credited hours use `SystemConfig.creditRoundingRule`. Each row records
+the caller as reviewer, the batch approval remark, and its review time. The
+operation writes an `APPROVE_CLEAN_BATCH` audit entry.
+
+```json
+{ "approvedCount": 3 }
+```
+
+`GET /api/attendance` adds `cleanPendingCount` for Admin and SuperAdmin callers.
+It counts all clean pending completed rows within the caller's scope, regardless
+of the current page or filters, and supports the review queue's batch action.
+`GET` and `PATCH /api/superadmin/config` add `autoApproveCleanAttendance`, a
+boolean that defaults to `false`.

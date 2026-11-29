@@ -16,6 +16,7 @@ export type Config = {
   taskCategories: string[];
   taskTemplates: TaskTemplate[];
   creditRoundingRule: string;
+  autoApproveCleanAttendance: boolean;
   allowSelfRegistration: boolean;
   allowStudentSelfTasks: boolean;
   autoAcceptSelfTasks: boolean;

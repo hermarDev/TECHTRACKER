@@ -174,6 +174,26 @@ test("SmartDutyClock records Time-In in two interactions using server duty state
   expect(submitted).toEqual(["TIME_IN"]);
 });
 
+test("SmartDutyClock shows photo upload only after camera failure inside the capture modal", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => { throw new Error("camera blocked"); } },
+    });
+  });
+  await installStudentClock(page);
+  await page.goto("/attendance");
+
+  const clock = page.getByTestId("smart-duty-clock");
+  await expect(clock.locator("#smart-duty-photo")).toHaveCount(1);
+  await expect(clock.getByText("Upload a photo instead (max 5 MB)")).toHaveCount(0);
+  await clock.getByTestId("smart-duty-primary").click();
+
+  const dialog = page.getByTestId("smart-duty-capture-dialog");
+  await expect(dialog.getByText("Show your duty area, lab workstation, or event setup in the frame.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Upload instead (max 5 MB)" })).toBeVisible();
+});
+
 test("SmartDutyClock records Time-Out against the open session", async ({ page }) => {
   const submitted = await installStudentClock(page, { openSession: true });
   await page.goto("/attendance");
@@ -239,6 +259,27 @@ test("Admin approval requires a remark and confirmation", async ({ page }) => {
   await expect(confirm).toBeVisible();
   await confirm.getByTestId("confirm-dialog-confirm").click();
   await expect.poll(() => review).toEqual({ status: "APPROVED", remarks: "Photo and shift details are verified." });
+});
+
+test("Admin can approve all clean pending attendance in one action", async ({ page }) => {
+  let cleanCount = 3;
+  let approvedRequest = false;
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: {
+    id: "qa-admin", fullName: "QA Coordinator", email: ADMIN_EMAIL, role: "ADMIN",
+  } } }));
+  await page.route("**/api/attendance?*", (route) => route.fulfill({ json: {
+    items: [], total: 0, cleanPendingCount: cleanCount,
+  } }));
+  await page.route("**/api/admin/attendance/approve-clean", async (route) => {
+    approvedRequest = route.request().method() === "POST";
+    cleanCount = 0;
+    await route.fulfill({ json: { approvedCount: 3 } });
+  });
+
+  await page.goto("/admin/attendance");
+  await page.getByRole("button", { name: "Approve All Clean (3)" }).click();
+  await expect(page.getByText("3 clean attendance records approved.", { exact: true })).toBeVisible();
+  expect(approvedRequest).toBe(true);
 });
 
 test("Admin task return requires student remarks and keeps staff notes separate", async ({ page }) => {

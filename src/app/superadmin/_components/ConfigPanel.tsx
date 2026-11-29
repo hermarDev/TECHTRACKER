@@ -28,6 +28,7 @@ export function ConfigPanel() {
   const [config, setConfig] = React.useState<Config | null>(null);
   const [hours, setHours] = React.useState("100");
   const [rounding, setRounding] = React.useState("EXACT_MINUTES");
+  const [autoApproveCleanAttendance, setAutoApproveCleanAttendance] = React.useState(false);
   const [selfReg, setSelfReg] = React.useState(true);
   const [allowStudentSelfTasks, setAllowStudentSelfTasks] = React.useState(false);
   const [autoAcceptSelfTasks, setAutoAcceptSelfTasks] = React.useState(false);
@@ -52,6 +53,7 @@ export function ConfigPanel() {
       setConfig(body.config);
       setHours(String(body.config.requiredPreOjtHours));
       setRounding(body.config.creditRoundingRule);
+      setAutoApproveCleanAttendance(body.config.autoApproveCleanAttendance);
       setSelfReg(body.config.allowSelfRegistration);
       setCategoriesText(body.config.taskCategories.join(", "));
       setTaskTemplates(body.config.taskTemplates ?? []);
@@ -91,6 +93,7 @@ export function ConfigPanel() {
       body: JSON.stringify({
         requiredPreOjtHours: parsedHours,
         creditRoundingRule: rounding,
+        autoApproveCleanAttendance,
         allowSelfRegistration: selfReg,
         taskCategories: categories,
         taskTemplates: taskTemplates.map((template) => ({
@@ -118,6 +121,7 @@ export function ConfigPanel() {
     setRequireSelfTaskEvidence(body.config.requireSelfTaskEvidence);
     setRequireActiveShiftForUnassigned(body.config.requireActiveShiftForUnassigned);
     setAllowOpenLabInspections(body.config.allowOpenLabInspections);
+    setAutoApproveCleanAttendance(body.config.autoApproveCleanAttendance);
     toast.success("System configuration saved and audited.");
   };
 
@@ -183,6 +187,10 @@ export function ConfigPanel() {
       <label className="flex min-h-11 max-w-xs items-center gap-2 text-sm">
         <Checkbox checked={selfReg} onCheckedChange={(checked) => setSelfReg(checked === true)} />
         Allow student self-registration
+      </label>
+      <label className="flex min-h-11 max-w-xs items-center gap-2 text-sm">
+        <Checkbox checked={autoApproveCleanAttendance} onCheckedChange={(checked) => setAutoApproveCleanAttendance(checked === true)} />
+        Auto-approve clean attendance shifts
       </label>
       <fieldset className="grid gap-2 rounded-xl border border-border p-4">
         <legend className="px-1 text-sm font-semibold">Task and inspection policies</legend>

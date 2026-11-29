@@ -264,6 +264,7 @@ export function SmartDutyClock({
   const [serverSnapshot, setServerSnapshot] = React.useState<{ timestamp: number; receivedAt: number } | null>(null);
   const [tick, setTick] = React.useState(0);
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
+  const photoInputRef = React.useRef<HTMLInputElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
   const cameraRequestRef = React.useRef(0);
   const captureOpenRef = React.useRef(false);
@@ -748,6 +749,19 @@ export function SmartDutyClock({
                 <p className="mt-3 text-sm text-destructive" role="alert">{photoError}</p>
               )}
 
+              <input
+                ref={photoInputRef}
+                id="smart-duty-photo"
+                name="photo"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                onChange={handlePhotoSelect}
+                className="sr-only"
+                aria-hidden="true"
+                tabIndex={-1}
+              />
+
               {photoFile ? (
                 <div className="mt-5 rounded-lg border border-border bg-muted/30 p-3.5" data-testid="smart-duty-photo-ready">
                   <p className="truncate text-sm font-medium">{photoFile.name}</p>
@@ -777,25 +791,6 @@ export function SmartDutyClock({
                     {actionLabel}
                   </Button>
                   <p className="text-center text-xs text-muted-foreground">Photo evidence required · no GPS</p>
-                  <label
-                    htmlFor="smart-duty-photo"
-                    className="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-primary underline-offset-4 hover:underline focus-within:outline-none focus-within:ring-3 focus-within:ring-ring/50"
-                    data-testid="smart-duty-upload"
-                  >
-                    <Upload className="size-4" aria-hidden="true" />
-                    Upload a photo instead (max 5 MB)
-                    <input
-                      id="smart-duty-photo"
-                      name="photo"
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      capture="environment"
-                      onChange={handlePhotoSelect}
-                      className="sr-only"
-                      aria-describedby="smart-duty-photo-help"
-                    />
-                  </label>
-                  <span id="smart-duty-photo-help" className="sr-only">JPEG, PNG, or WebP, no larger than 5 MB.</span>
                 </div>
               )}
 
@@ -919,6 +914,10 @@ export function SmartDutyClock({
             </DialogDescription>
           </DialogHeader>
 
+          <p className="text-xs text-muted-foreground">
+            Show your duty area, lab workstation, or event setup in the frame.
+          </p>
+
           <div className="relative flex min-h-48 flex-1 items-center justify-center overflow-hidden rounded-lg bg-slate-950 sm:aspect-video sm:flex-none">
             {cameraStream ? (
               <video
@@ -947,14 +946,16 @@ export function SmartDutyClock({
             <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => void requestCamera()} disabled={isSubmitting || Boolean(cameraStream)}>
               Retry camera
             </Button>
-            {!photoFile && (
-              <label
-                htmlFor="smart-duty-photo"
-                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-medium text-primary underline-offset-4 hover:underline focus-within:outline-none focus-within:ring-3 focus-within:ring-ring/50"
+            {cameraError && !photoFile && (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => photoInputRef.current?.click()}
               >
                 <Upload className="size-4" aria-hidden="true" />
-                Upload instead
-              </label>
+                Upload instead (max 5 MB)
+              </Button>
             )}
           </div>
 

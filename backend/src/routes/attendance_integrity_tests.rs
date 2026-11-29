@@ -1,0 +1,62 @@
+use super::attendance::{
+    apply_credit_rounding, auto_approval_eligible, duplicate_photo_error, photo_sha256,
+};
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+
+#[test]
+fn photo_hash_is_sha256_encoded_as_lowercase_hex() {
+    assert_eq!(
+        photo_sha256(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn auto_approval_requires_enabled_clean_shift_with_evidence_and_hours() {
+    assert!(auto_approval_eligible(
+        true,
+        false,
+        "attendance/in.png",
+        1.0
+    ));
+    assert!(!auto_approval_eligible(
+        false,
+        false,
+        "attendance/in.png",
+        1.0
+    ));
+    assert!(!auto_approval_eligible(
+        true,
+        true,
+        "attendance/in.png",
+        1.0
+    ));
+    assert!(!auto_approval_eligible(true, false, "  ", 1.0));
+    assert!(!auto_approval_eligible(
+        true,
+        false,
+        "attendance/in.png",
+        0.0
+    ));
+}
+
+#[tokio::test]
+async fn duplicate_photo_error_is_a_400_with_the_required_message() {
+    let response = duplicate_photo_error().into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["error"],
+        "This photo was already used for an earlier punch. Take a fresh photo."
+    );
+}
+
+#[test]
+fn auto_approval_uses_the_admin_credit_rounding_rule() {
+    assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 1.19), 1.0);
+    assert_eq!(apply_credit_rounding("ROUND_UP_15", 1.19), 1.25);
+    assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 1.13), 1.25);
+}

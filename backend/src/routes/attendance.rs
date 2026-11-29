@@ -11,8 +11,12 @@ use axum::{Json, Router};
 use chrono::{FixedOffset, NaiveDate, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, Row};
 use uuid::Uuid;
+
+const DUPLICATE_PHOTO_MESSAGE: &str =
+    "This photo was already used for an earlier punch. Take a fresh photo.";
 
 #[derive(Deserialize, Default)]
 struct AttendanceQuery {
@@ -38,6 +42,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/attendance/:id/correct", post(correct))
         .route("/api/attendance/:id/escalate", post(escalate))
         .route("/api/attendance/accreditation-pdf", get(accreditation_pdf))
+        .route("/api/admin/attendance/approve-clean", post(approve_clean))
 }
 
 async fn current_duty(
@@ -210,6 +215,41 @@ async fn attendance_row(state: &AppState, id: &str) -> Result<sqlx::postgres::Pg
         .bind(id).fetch_one(&state.db).await?)
 }
 
+pub(super) fn photo_sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub(super) fn auto_approval_eligible(
+    enabled: bool,
+    is_irregular: bool,
+    photo_in_key: &str,
+    recorded_hours: f64,
+) -> bool {
+    enabled && !is_irregular && !photo_in_key.trim().is_empty() && recorded_hours > 0.0
+}
+
+pub(super) fn duplicate_photo_error() -> AppError {
+    AppError::BadRequest(DUPLICATE_PHOTO_MESSAGE.into())
+}
+
+async fn ensure_fresh_photo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    student_id: &str,
+    photo_hash: &str,
+) -> Result<()> {
+    let already_used = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND (\"photoInHash\"=$2 OR \"photoOutHash\"=$2))",
+    )
+    .bind(student_id)
+    .bind(photo_hash)
+    .fetch_one(&mut **tx)
+    .await?;
+    if already_used {
+        return Err(duplicate_photo_error());
+    }
+    Ok(())
+}
+
 fn attendance_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     json!({
         "id": row.try_get::<String,_>("id").unwrap_or_default(),
@@ -346,6 +386,20 @@ async fn list(
         .await?
         .try_get("c")
         .unwrap_or(0);
+    let clean_pending_count: i64 = match auth.0.role.as_str() {
+        "ADMIN" => sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE b.\"coordinatorId\"=$1 AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
+        )
+        .bind(&auth.0.sub)
+        .fetch_one(&state.db)
+        .await?,
+        "SUPERADMIN" => sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE status='PENDING' AND \"timeOut\" IS NOT NULL AND \"isIrregular\"=false",
+        )
+        .fetch_one(&state.db)
+        .await?,
+        _ => 0,
+    };
     let rows = data_query
         .push(" ORDER BY a.\"shiftDate\" DESC, a.\"createdAt\" DESC LIMIT ")
         .push_bind(page_size)
@@ -415,6 +469,7 @@ async fn list(
         "items": items,
         "schedules": schedules_json,
         "total": total,
+        "cleanPendingCount": clean_pending_count,
         "page": page,
         "pageSize": page_size,
     })))
@@ -510,6 +565,7 @@ async fn create(
     })?;
     let (photo_bytes, photo_ext) =
         photo.ok_or_else(|| AppError::BadRequest("A photo is required.".into()))?;
+    let photo_hash = photo_sha256(&photo_bytes);
 
     let batch_id = auth
         .0
@@ -563,6 +619,7 @@ async fn create(
                 "An open attendance record already exists.".into(),
             ));
         }
+        ensure_fresh_photo(&mut tx, &auth.0.sub, &photo_hash).await?;
 
         let now = Utc::now();
         // evaluate schedule window in local (Asia/Manila) time
@@ -597,7 +654,7 @@ async fn create(
             .map_err(|e| AppError::Internal(e.to_string()))?;
 
         let record_id = Uuid::new_v4().to_string();
-        let insert = sqlx::query("INSERT INTO \"AttendanceLog\" (id,\"studentId\",\"batchId\",\"scheduleId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"isIrregular\",\"irregularReason\",\"status\",\"recordedHours\",\"creditedHours\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',0,0,NOW(),NOW())")
+        let insert = sqlx::query("INSERT INTO \"AttendanceLog\" (id,\"studentId\",\"batchId\",\"scheduleId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"photoInHash\",\"isIrregular\",\"irregularReason\",\"status\",\"recordedHours\",\"creditedHours\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PENDING',0,0,NOW(),NOW())")
             .bind(&record_id)
             .bind(&auth.0.sub)
             .bind(&batch_id)
@@ -605,6 +662,7 @@ async fn create(
             .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
             .bind(now)
             .bind(&key)
+            .bind(&photo_hash)
             .bind(is_irregular)
             .bind(irregular_reason.as_deref())
             .execute(&mut *tx).await;
@@ -647,7 +705,11 @@ async fn create(
         let aid = attendance_id
             .ok_or_else(|| AppError::BadRequest("Attendance record is required.".into()))?;
         let mut tx = state.db.begin().await?;
-        let existing = sqlx::query("SELECT id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\" FROM \"AttendanceLog\" WHERE id=$1 AND \"studentId\"=$2 FOR UPDATE")
+        sqlx::query("SELECT id FROM \"User\" WHERE id=$1 FOR UPDATE")
+            .bind(&auth.0.sub)
+            .fetch_one(&mut *tx)
+            .await?;
+        let existing = sqlx::query("SELECT id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",\"photoInKey\",\"isIrregular\" FROM \"AttendanceLog\" WHERE id=$1 AND \"studentId\"=$2 FOR UPDATE")
             .bind(&aid).bind(&auth.0.sub).fetch_optional(&mut *tx).await?
             .ok_or(AppError::NotFound)?;
         let time_out_existing: Option<chrono::DateTime<Utc>> = existing.try_get("timeOut").ok();
@@ -656,7 +718,10 @@ async fn create(
                 "This attendance record is already timed out.".into(),
             ));
         }
+        ensure_fresh_photo(&mut tx, &auth.0.sub, &photo_hash).await?;
         let time_in: chrono::DateTime<Utc> = existing.try_get("timeIn")?;
+        let photo_in_key: String = existing.try_get("photoInKey")?;
+        let was_irregular: bool = existing.try_get("isIrregular").unwrap_or(false);
         let key = format!("attendance/{}{}", Uuid::new_v4(), photo_ext);
         crate::storage::save_bytes(&key, &photo_bytes)
             .await
@@ -696,9 +761,45 @@ async fn create(
             (effective_ms as f64 / 3600000.0 * 100.0).round() / 100.0
         };
 
-        sqlx::query("UPDATE \"AttendanceLog\" SET \"timeOut\"=$1, \"photoOutKey\"=$2, \"recordedHours\"=$3, \"isIrregular\"=CASE WHEN $5::text IS NULL THEN \"isIrregular\" ELSE TRUE END, \"irregularReason\"=CASE WHEN $5::text IS NULL THEN \"irregularReason\" ELSE $5 END, \"updatedAt\"=NOW() WHERE id=$4")
-            .bind(now).bind(&key).bind(recorded).bind(&aid)
-            .bind(overlong_reason.as_deref()).execute(&mut *tx).await?;
+        let config = sqlx::query(
+            "SELECT \"autoApproveCleanAttendance\",\"creditRoundingRule\" FROM \"SystemConfig\" WHERE id='singleton'",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let auto_approve = auto_approval_eligible(
+            config
+                .as_ref()
+                .and_then(|row| row.try_get("autoApproveCleanAttendance").ok())
+                .unwrap_or(false),
+            was_irregular || overlong_reason.is_some(),
+            &photo_in_key,
+            recorded,
+        );
+        let credited = if auto_approve {
+            let rule = config
+                .as_ref()
+                .and_then(|row| row.try_get::<String, _>("creditRoundingRule").ok())
+                .unwrap_or_else(|| "EXACT_MINUTES".to_string());
+            resolve_credited_hours(&rule, time_in, Some(now), recorded)
+        } else {
+            0.0
+        };
+
+        sqlx::query("UPDATE \"AttendanceLog\" SET \"timeOut\"=$1, \"photoOutKey\"=$2, \"photoOutHash\"=$3, \"recordedHours\"=$4, \"isIrregular\"=CASE WHEN $5::text IS NULL THEN \"isIrregular\" ELSE TRUE END, \"irregularReason\"=CASE WHEN $5::text IS NULL THEN \"irregularReason\" ELSE $5 END, status=CASE WHEN $6 THEN 'APPROVED'::\"AttendanceStatus\" ELSE status END, \"creditedHours\"=CASE WHEN $6 THEN $7 ELSE \"creditedHours\" END, \"reviewedAt\"=CASE WHEN $6 THEN NOW() ELSE \"reviewedAt\" END, \"reviewerRemarks\"=CASE WHEN $6 THEN 'Auto-approved: clean scheduled shift' ELSE \"reviewerRemarks\" END, \"updatedAt\"=NOW() WHERE id=$8")
+            .bind(now).bind(&key).bind(&photo_hash).bind(recorded)
+            .bind(overlong_reason.as_deref()).bind(auto_approve).bind(credited).bind(&aid)
+            .execute(&mut *tx).await?;
+        if auto_approve {
+            crate::audit::write_audit_log_tx(
+                &mut tx,
+                Some(&auth.0.sub),
+                "AUTO_APPROVED_CLEAN",
+                "AttendanceLog",
+                &aid,
+                json!({"creditedHours": credited, "recordedHours": recorded}),
+            )
+            .await?;
+        }
         tx.commit().await?;
 
         crate::audit::write_audit_log(
@@ -875,6 +976,63 @@ async fn review(
     tx.commit().await?;
     let updated = attendance_row(&state, &id).await?;
     Ok(Json(json!({"attendance": attendance_json(&updated)})))
+}
+
+async fn approve_clean(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>> {
+    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
+        return Err(AppError::Forbidden);
+    }
+
+    let rule = credit_rounding_rule(&state).await;
+    let mut tx = state.db.begin().await?;
+    let mut query = QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT a.id,a.\"timeIn\"::timestamptz,a.\"timeOut\"::timestamptz,a.\"recordedHours\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
+    );
+    if auth.0.role == "ADMIN" {
+        query
+            .push(" AND b.\"coordinatorId\"=")
+            .push_bind(&auth.0.sub);
+    }
+    let rows = query
+        .push(" ORDER BY a.id FOR UPDATE OF a")
+        .build()
+        .fetch_all(&mut *tx)
+        .await?;
+
+    let mut approved_ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let time_in: chrono::DateTime<Utc> = row.try_get("timeIn")?;
+        let time_out: chrono::DateTime<Utc> = row.try_get("timeOut")?;
+        let recorded_hours: f64 = row.try_get("recordedHours").unwrap_or(0.0);
+        let credited = resolve_credited_hours(&rule, time_in, Some(time_out), recorded_hours);
+        let updated = sqlx::query("UPDATE \"AttendanceLog\" SET status='APPROVED',\"creditedHours\"=$1,\"reviewerId\"=$2,\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() WHERE id=$3 AND status='PENDING'")
+            .bind(credited)
+            .bind(&auth.0.sub)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        if updated.rows_affected() > 0 {
+            approved_ids.push(id);
+        }
+    }
+
+    let approved_count = approved_ids.len();
+    let operation_id = Uuid::new_v4().to_string();
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "APPROVE_CLEAN_BATCH",
+        "AttendanceLogBatch",
+        &operation_id,
+        json!({"approvedCount": approved_count}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"approvedCount": approved_count})))
 }
 
 async fn correct(

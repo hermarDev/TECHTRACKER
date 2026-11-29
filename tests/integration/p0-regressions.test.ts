@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
@@ -16,6 +17,10 @@ let caseNumber = 0;
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64"
+);
+const PNG_ALT = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64"
 );
 
@@ -337,12 +342,163 @@ describe("P0 F8 duplicate simultaneous time-ins", () => {
       const form = new FormData();
       form.set("action", "TIME_OUT");
       form.set("attendanceId", attendanceId);
-      form.set("photo", new Blob([PNG], { type: "image/png" }), "p0-time-out.png");
+      form.set("photo", new Blob([PNG_ALT], { type: "image/png" }), "p0-time-out.png");
       return api("/api/attendance", { method: "POST", body: form }, cookie);
     };
 
     expect((await timeOut()).status).toBe(200);
     expect((await timeOut()).status).toBe(409);
     expect(await prisma.attendanceLog.count({ where: { studentId: student.id, timeOut: null } })).toBe(0);
+  });
+});
+
+describe("C1 attendance photo integrity", () => {
+  it("stores SHA-256 hashes and rejects reused Time-In and Time-Out photos with 400", async () => {
+    const student = await createVerifiedStudent("photo-integrity");
+    const batch = await batchA();
+    await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+    const schedule = await prisma.schedule.findFirstOrThrow({ where: { batchId: batch.id } });
+    const cookie = await login(student.email);
+    const shiftDate = new Date().toISOString().slice(0, 10);
+    const submit = (action: "TIME_IN" | "TIME_OUT", photo: Buffer, attendanceId?: string) => {
+      const form = new FormData();
+      form.set("action", action);
+      form.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), `${action.toLowerCase()}.png`);
+      if (action === "TIME_IN") {
+        form.set("scheduleId", schedule.id);
+        form.set("shiftDate", shiftDate);
+      }
+      if (attendanceId) form.set("attendanceId", attendanceId);
+      return api("/api/attendance", { method: "POST", body: form }, cookie);
+    };
+
+    const timeIn = await submit("TIME_IN", PNG);
+    expect(timeIn.status).toBe(201);
+    const timeInBody = await jsonBody(timeIn);
+    const attendanceId = (timeInBody.receipt as { id: string }).id;
+    const storedIn = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: attendanceId } });
+    expect(storedIn.photoInHash).toBe(createHash("sha256").update(PNG).digest("hex"));
+
+    const reusedTimeInPhoto = await submit("TIME_OUT", PNG, attendanceId);
+    expect(reusedTimeInPhoto.status).toBe(400);
+    expect((await jsonBody(reusedTimeInPhoto)).error).toBe(
+      "This photo was already used for an earlier punch. Take a fresh photo."
+    );
+
+    expect((await submit("TIME_OUT", PNG_ALT, attendanceId)).status).toBe(200);
+    const storedOut = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: attendanceId } });
+    expect(storedOut.photoOutHash).toBe(createHash("sha256").update(PNG_ALT).digest("hex"));
+    expect((await submit("TIME_IN", PNG_ALT)).status).toBe(400);
+  });
+
+  it("auto-approves clean completed shifts on Time-Out when enabled", async () => {
+    const previousConfig = await prisma.systemConfig.upsert({
+      where: { id: "singleton" },
+      update: {},
+      create: { id: "singleton" },
+    });
+    const student = await createVerifiedStudent("auto-approve");
+    const batch = await batchA();
+    await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+    const now = Date.now();
+    const log = await prisma.attendanceLog.create({
+      data: {
+        studentId: student.id,
+        batchId: batch.id,
+        shiftDate: new Date(now - 60 * 60 * 1000),
+        timeIn: new Date(now - 60 * 60 * 1000),
+        photoInKey: "attendance/c1-auto-approve-in.png",
+        isIrregular: false,
+      },
+    });
+    await prisma.systemConfig.update({
+      where: { id: "singleton" },
+      data: { autoApproveCleanAttendance: true },
+    });
+
+    try {
+      const form = new FormData();
+      form.set("action", "TIME_OUT");
+      form.set("attendanceId", log.id);
+      form.set("photo", new Blob([PNG], { type: "image/png" }), "auto-approve-out.png");
+      const response = await api("/api/attendance", { method: "POST", body: form }, await login(student.email));
+      expect(response.status).toBe(200);
+
+      const stored = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: log.id } });
+      expect(stored.status).toBe("APPROVED");
+      expect(stored.recordedHours).toBeGreaterThan(0);
+      expect(stored.creditedHours).toBeGreaterThan(0);
+      expect(stored.reviewedAt).not.toBeNull();
+      expect(stored.reviewerRemarks).toBe("Auto-approved: clean scheduled shift");
+      expect(await prisma.auditLog.findFirst({
+        where: { action: "AUTO_APPROVED_CLEAN", entityType: "AttendanceLog", entityId: log.id },
+      })).not.toBeNull();
+    } finally {
+      await prisma.systemConfig.update({
+        where: { id: "singleton" },
+        data: { autoApproveCleanAttendance: previousConfig.autoApproveCleanAttendance },
+      });
+    }
+  });
+
+  it("batch-approves only clean completed attendance in the coordinator's batches", async () => {
+    const adminA = await prisma.user.findUniqueOrThrow({ where: { email: "coordinator@aclc-mandaue.edu.ph" } });
+    const adminB = await prisma.user.findUniqueOrThrow({ where: { email: "techstaff@aclc-mandaue.edu.ph" } });
+    const batchA = await prisma.batch.create({
+      data: { name: `C1 clean A ${nextRun()}`, section: "C1-A", academicYear: "2026", coordinatorId: adminA.id },
+    });
+    const batchB = await prisma.batch.create({
+      data: { name: `C1 clean B ${nextRun()}`, section: "C1-B", academicYear: "2026", coordinatorId: adminB.id },
+    });
+    const studentA = await createVerifiedStudent("clean-scope-a");
+    const studentB = await createVerifiedStudent("clean-scope-b");
+    await prisma.user.update({ where: { id: studentA.id }, data: { batchId: batchA.id } });
+    await prisma.user.update({ where: { id: studentB.id }, data: { batchId: batchB.id } });
+    const now = Date.now();
+    const createLog = (studentId: string, batchId: string, shiftOffset: number, options: { irregular?: boolean; open?: boolean } = {}) =>
+      prisma.attendanceLog.create({
+        data: {
+          studentId,
+          batchId,
+          shiftDate: new Date(now - shiftOffset * 24 * 60 * 60 * 1000),
+          timeIn: new Date(now - 2 * 60 * 60 * 1000),
+          timeOut: options.open ? null : new Date(now - 60 * 60 * 1000),
+          photoInKey: `attendance/c1-clean-${nextRun()}.png`,
+          recordedHours: 1,
+          isIrregular: options.irregular ?? false,
+        },
+      });
+    const clean = await createLog(studentA.id, batchA.id, 1);
+    const irregular = await createLog(studentA.id, batchA.id, 2, { irregular: true });
+    const open = await createLog(studentA.id, batchA.id, 3, { open: true });
+    const otherCoordinator = await createLog(studentB.id, batchB.id, 1);
+    const eligibleBefore = await prisma.$queryRaw<Array<{ count: bigint }>>`
+      SELECT COUNT(*)::bigint AS count
+      FROM "AttendanceLog" a JOIN "Batch" b ON b.id = a."batchId"
+      WHERE b."coordinatorId" = ${adminA.id}
+        AND a.status = 'PENDING' AND a."timeOut" IS NOT NULL AND a."isIrregular" = false
+    `;
+
+    const response = await api(
+      "/api/admin/attendance/approve-clean",
+      { method: "POST" },
+      await login(adminA.email, "TechTrack@2026")
+    );
+    expect(response.status).toBe(200);
+    expect(await jsonBody(response)).toEqual({ approvedCount: Number(eligibleBefore[0].count) });
+    const results = await prisma.attendanceLog.findMany({
+      where: { id: { in: [clean.id, irregular.id, open.id, otherCoordinator.id] } },
+    });
+    const byId = new Map(results.map((row) => [row.id, row]));
+    expect(byId.get(clean.id)?.status).toBe("APPROVED");
+    expect(byId.get(clean.id)?.reviewerId).toBe(adminA.id);
+    expect(byId.get(clean.id)?.reviewerRemarks).toBe("Batch-approved: clean scheduled shift");
+    expect(byId.get(clean.id)?.creditedHours).toBe(1);
+    expect(byId.get(irregular.id)?.status).toBe("PENDING");
+    expect(byId.get(open.id)?.status).toBe("PENDING");
+    expect(byId.get(otherCoordinator.id)?.status).toBe("PENDING");
+    expect(await prisma.auditLog.findFirst({
+      where: { actorId: adminA.id, action: "APPROVE_CLEAN_BATCH", entityType: "AttendanceLogBatch" },
+    })).not.toBeNull();
   });
 });

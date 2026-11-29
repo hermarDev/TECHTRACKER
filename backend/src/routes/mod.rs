@@ -12,6 +12,8 @@ pub mod uploads;
 
 #[cfg(test)]
 mod attendance_duty_tests;
+#[cfg(test)]
+mod attendance_integrity_tests;
 
 use crate::state::AppState;
 use axum::extract::State;

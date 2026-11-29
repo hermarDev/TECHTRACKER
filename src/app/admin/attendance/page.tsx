@@ -45,6 +45,7 @@ export default function AdminAttendancePage() {
   const [user, setUser] = React.useState<User | null>(null);
   const [items, setItems] = React.useState<Item[]>([]);
   const [total, setTotal] = React.useState(0);
+  const [cleanPendingCount, setCleanPendingCount] = React.useState(0);
   const [remarks, setRemarks] = React.useState<Record<string, string>>({});
   const [remarkErrors, setRemarkErrors] = React.useState<Record<string, string>>({});
   const [page, setPage] = React.useState(1);
@@ -58,6 +59,9 @@ export default function AdminAttendancePage() {
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [bulkApproveIds, setBulkApproveIds] = React.useState<string[]>([]);
   const [bulkApproveBusy, setBulkApproveBusy] = React.useState(false);
+  const [cleanApprovalBusy, setCleanApprovalBusy] = React.useState(false);
+  const [cleanApprovalError, setCleanApprovalError] = React.useState<string | null>(null);
+  const [cleanApprovalStatus, setCleanApprovalStatus] = React.useState<string | null>(null);
   const [correctDialogOpen, setCorrectDialogOpen] = React.useState<string | null>(null);
   const [correctTimeIn, setCorrectTimeIn] = React.useState("");
   const [correctTimeOut, setCorrectTimeOut] = React.useState("");
@@ -82,7 +86,14 @@ export default function AdminAttendancePage() {
         fetch(`/api/attendance?${params.toString()}`)
       ]);
       if (me.ok) setUser((await me.json()).user);
-      if (records.ok) { const data = await records.json(); setItems(data.items); setTotal(data.total ?? data.items.length); }
+      if (records.ok) {
+        const data = await records.json();
+        setItems(data.items);
+        setTotal(data.total ?? data.items.length);
+        setCleanPendingCount(typeof data.cleanPendingCount === "number"
+          ? data.cleanPendingCount
+          : data.items.filter((item: Item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
+      }
     } catch {
       toast.error("Failed to load attendance queue");
     } finally {
@@ -108,7 +119,13 @@ export default function AdminAttendancePage() {
         const response = await fetch(`/api/attendance?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error("Request failed");
         const data = await response.json();
-        if (!controller.signal.aborted) { setItems(data.items); setTotal(data.total ?? data.items.length); }
+        if (!controller.signal.aborted) {
+          setItems(data.items);
+          setTotal(data.total ?? data.items.length);
+          setCleanPendingCount(typeof data.cleanPendingCount === "number"
+            ? data.cleanPendingCount
+            : data.items.filter((item: Item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
+        }
       } catch {
         if (!controller.signal.aborted) toast.error("Failed to load attendance");
       } finally {
@@ -199,6 +216,28 @@ export default function AdminAttendancePage() {
     if (failure) toast.error(failure);
     setBulkApproveBusy(false);
     setBulkApproveIds([]);
+  };
+
+  const approveAllClean = async () => {
+    setCleanApprovalBusy(true);
+    setCleanApprovalError(null);
+    setCleanApprovalStatus(null);
+    try {
+      const response = await fetch("/api/admin/attendance/approve-clean", { method: "POST" });
+      const body = await response.json();
+      if (!response.ok) {
+        setCleanApprovalError(body.error || "Clean attendance records could not be approved.");
+        return;
+      }
+      const approvedCount = typeof body.approvedCount === "number" ? body.approvedCount : 0;
+      setCleanApprovalStatus(`${approvedCount} clean attendance record${approvedCount === 1 ? "" : "s"} approved.`);
+      setCleanPendingCount(0);
+      await load();
+    } catch {
+      setCleanApprovalError("Network error while approving clean attendance records.");
+    } finally {
+      setCleanApprovalBusy(false);
+    }
   };
 
   const pendingOnPage = items.filter((item) => item.status === "PENDING");
@@ -407,6 +446,15 @@ export default function AdminAttendancePage() {
                   type="button"
                   variant="outline"
                   className="min-h-11 sm:min-h-9"
+                  onClick={() => void approveAllClean()}
+                  disabled={cleanPendingCount === 0 || cleanApprovalBusy}
+                >
+                  {cleanApprovalBusy ? "Approving…" : `Approve All Clean${cleanPendingCount > 0 ? ` (${cleanPendingCount})` : ""}`}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
                   onClick={() => setSelectedIds((current) =>
                     selectedPendingCount === pendingOnPage.length
                       ? current.filter((id) => !pendingOnPage.some((item) => item.id === id))
@@ -427,6 +475,9 @@ export default function AdminAttendancePage() {
               </div>
             }
           />
+
+          {cleanApprovalError && <p role="alert" className="text-sm text-destructive">{cleanApprovalError}</p>}
+          {cleanApprovalStatus && <p role="status" className="text-sm text-success">{cleanApprovalStatus}</p>}
 
           {isLoading ? (
             <EmptyState kind="loading" title="Loading attendance records" />

@@ -556,6 +556,7 @@ describe("Domain C — GET/PATCH /api/superadmin/config (SystemConfig)", () => {
     expect(Array.isArray(body?.config?.taskCategories)).toBe(true);
     expect(["EXACT_MINUTES", "ROUND_DOWN_15", "ROUND_UP_15", "NEAREST_QUARTER"]).toContain(body?.config?.creditRoundingRule);
     expect(typeof body?.config?.allowSelfRegistration).toBe("boolean");
+    expect(typeof body?.config?.autoApproveCleanAttendance).toBe("boolean");
   });
   it("GET is blocked for Admins (403)", async () => {
     await authAs("ADMIN", adminId);
@@ -585,6 +586,29 @@ describe("Domain C — GET/PATCH /api/superadmin/config (SystemConfig)", () => {
     expect(jsonBody(mockJson.mock.lastCall)?.config?.allowSelfRegistration).toBe(true);
 
     expect(await expectAudit("SYSTEM_CONFIG_UPDATED", "SystemConfig")).toBe(true);
+  });
+  it("PATCH updates and restores autoApproveCleanAttendance", async () => {
+    await authAs("SUPERADMIN", superadminId);
+    const GET = httpHandler("GET", "/api/superadmin/config");
+    await GET();
+    const original = jsonBody(mockJson.mock.lastCall)?.config?.autoApproveCleanAttendance;
+    expect(typeof original).toBe("boolean");
+
+    const PATCH = httpHandler("PATCH", "/api/superadmin/config");
+    const changed = !original;
+    await PATCH(new Request("http://localhost/api/superadmin/config", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ autoApproveCleanAttendance: changed }),
+    }) as any);
+    expect(jsonBody(mockJson.mock.lastCall)?.config?.autoApproveCleanAttendance).toBe(changed);
+
+    await PATCH(new Request("http://localhost/api/superadmin/config", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ autoApproveCleanAttendance: original }),
+    }) as any);
+    expect(jsonBody(mockJson.mock.lastCall)?.config?.autoApproveCleanAttendance).toBe(original);
   });
   it("PATCH rejects invalid values (400)", async () => {
     await authAs("SUPERADMIN", superadminId);

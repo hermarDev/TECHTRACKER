@@ -177,7 +177,9 @@ model AttendanceLog {
   timeIn           DateTime
   timeOut          DateTime?
   photoInKey       String
+  photoInHash      String?
   photoOutKey      String?
+  photoOutHash     String?
   isIrregular      Boolean          @default(false)
   irregularReason  String?
   status           AttendanceStatus @default(PENDING)
@@ -402,6 +404,7 @@ model SystemConfig {
   requiredPreOjtHours             Float    @default(100)
   taskCategories                  Json     @default("[\"PC Assembly\",\"OS Configuration\",\"Network Cabling\",\"Hardware Diagnostics\",\"Lab Maintenance\"]")
   creditRoundingRule              String   @default("EXACT_MINUTES")
+  autoApproveCleanAttendance      Boolean  @default(false)
   allowSelfRegistration           Boolean  @default(true)
   allowStudentSelfTasks           Boolean  @default(true)
   autoAcceptSelfTasks             Boolean  @default(true)
