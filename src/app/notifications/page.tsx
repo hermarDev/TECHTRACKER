@@ -176,7 +176,7 @@ export default function NotificationsPage() {
     <AppShell
       user={user}
       unreadNotifications={unread}
-      title="Notifications & System Alerts"
+      title="Notifications"
       subtitle="Assignment, attendance, inspection, and escalation notices"
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
