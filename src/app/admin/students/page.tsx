@@ -108,20 +108,6 @@ function formatDate(value: string): string {
   return new Date(value).toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 
-function normalizeRow(row: Record<string, unknown>): ParsedRow {
-  const get = (key: string) => {
-    const value = row[key] ?? row[key.toLowerCase()] ?? row[key.toUpperCase()];
-    return value == null ? undefined : String(value).trim();
-  };
-  return {
-    email: get("email"),
-    studentIdNo: get("studentIdNo") ?? get("student_id"),
-    fullName: get("fullName") ?? get("name"),
-    program: get("program"),
-    section: get("section"),
-  };
-}
-
 export default function AdminStudentsPage() {
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
   const [unread, setUnread] = React.useState(0);
@@ -147,6 +133,7 @@ export default function AdminStudentsPage() {
   const [fileError, setFileError] = React.useState<string | null>(null);
   const [parsing, setParsing] = React.useState(false);
   const [importBusy, setImportBusy] = React.useState(false);
+  const [unassignedOnly, setUnassignedOnly] = React.useState(false);
   const [importResult, setImportResult] = React.useState<ImportResult | null>(null);
   const [wizardError, setWizardError] = React.useState<string | null>(null);
   const [batches, setBatches] = React.useState<AdminBatch[]>([]);
@@ -182,29 +169,58 @@ export default function AdminStudentsPage() {
 
   const [searchDraft, setSearchDraft] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const unassignedCacheRef = React.useRef<{ key: string; rows: Student[] } | null>(null);
 
   const loadStudents = React.useCallback(
     async (targetPage: number, targetSize: number) => {
-      const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
-      if (searchDraft.trim()) params.set("search", searchDraft.trim());
-      if (statusFilter) params.set("status", statusFilter);
-      const res = await fetch(`/api/admin/students?${params.toString()}`);
+      const baseParams = new URLSearchParams();
+      if (searchDraft.trim()) baseParams.set("search", searchDraft.trim());
+      if (statusFilter) baseParams.set("status", statusFilter);
+      if (unassignedOnly) {
+        const key = `${searchDraft.trim()}|${statusFilter}`;
+        let matchingRows = unassignedCacheRef.current?.key === key ? unassignedCacheRef.current.rows : null;
+        if (!matchingRows) {
+          const fetchPage = async (target: number) => {
+            const params = new URLSearchParams(baseParams);
+            params.set("page", String(target));
+            params.set("pageSize", "50");
+            const response = await fetch(`/api/admin/students?${params.toString()}`);
+            if (!response.ok) throw new Error("The student directory could not be loaded.");
+            return await response.json() as { data: Student[]; total: number };
+          };
+          try {
+            const first = await fetchPage(1);
+            const pageCount = Math.ceil(first.total / 50);
+            const remaining = await Promise.all(
+              Array.from({ length: Math.max(0, pageCount - 1) }, (_, index) => fetchPage(index + 2)),
+            );
+            matchingRows = [first, ...remaining].flatMap((result) => result.data).filter((student) => !student.batch);
+            unassignedCacheRef.current = { key, rows: matchingRows };
+          } catch {
+            toast.error("The student directory could not be loaded.");
+            return;
+          }
+        }
+        setRows(matchingRows.slice((targetPage - 1) * targetSize, targetPage * targetSize));
+        setPage(targetPage);
+        setPageSize(targetSize);
+        setTotal(matchingRows.length);
+        return;
+      }
+      baseParams.set("page", String(targetPage));
+      baseParams.set("pageSize", String(targetSize));
+      const res = await fetch(`/api/admin/students?${baseParams.toString()}`);
       if (!res.ok) {
         toast.error("The student directory could not be loaded.");
         return;
       }
-      const body = (await res.json()) as {
-        data: Student[];
-        page: number;
-        pageSize: number;
-        total: number;
-      };
+      const body = (await res.json()) as { data: Student[]; page: number; pageSize: number; total: number };
       setRows(body.data);
       setPage(body.page);
       setPageSize(body.pageSize);
       setTotal(body.total);
     },
-    [searchDraft, statusFilter],
+    [searchDraft, statusFilter, unassignedOnly],
   );
 
   React.useEffect(() => {
@@ -265,6 +281,7 @@ export default function AdminStudentsPage() {
       }
       toast.success(`Updated ${manageTarget.fullName}.`);
       setManageTarget(null);
+      unassignedCacheRef.current = null;
       await loadStudents(page, pageSize);
     } catch {
       setManageError("The server could not be reached. Check your connection and retry.");
@@ -287,6 +304,7 @@ export default function AdminStudentsPage() {
         return;
       }
       toast.success(`${student.fullName} is now verified and active.`);
+      unassignedCacheRef.current = null;
       await loadStudents(page, pageSize);
     } catch {
       toast.error("Verification could not be recorded. Check your connection and retry.");
@@ -314,21 +332,13 @@ export default function AdminStudentsPage() {
     }
     setParsing(true);
     try {
-      let parsed: ParsedRow[] = [];
-      if (isCsv) {
-        const text = await file.text();
-        const { parse } = await import("papaparse");
-        const result = parse<Record<string, string>>(text, { header: true, skipEmptyLines: true });
-        parsed = result.data.map(normalizeRow);
-      } else {
-        const formData = new FormData();
-        formData.set("file", file);
-        formData.set("previewOnly", "true");
-        const response = await fetch("/api/admin/students/import", { method: "POST", body: formData });
-        const body = (await response.json()) as { rows?: ParsedRow[]; error?: string };
-        if (!response.ok) throw new Error(body.error ?? "The roster could not be previewed.");
-        parsed = body.rows ?? [];
-      }
+      const formData = new FormData();
+      formData.set("file", file);
+      formData.set("previewOnly", "true");
+      const response = await fetch("/api/admin/students/import", { method: "POST", body: formData });
+      const body = (await response.json()) as { rows?: ParsedRow[]; error?: string };
+      if (!response.ok) throw new Error(body.error ?? "The roster could not be previewed.");
+      let parsed = body.rows ?? [];
       parsed = parsed.filter((r) => r.email || r.studentIdNo || r.fullName);
       if (parsed.length === 0) {
         setFileError("No roster rows were detected. Check that the file has a header row.");
@@ -389,6 +399,7 @@ export default function AdminStudentsPage() {
         return;
       }
       setImportResult(body);
+      unassignedCacheRef.current = null;
       toast.success(
         `Import finished — ${body.summary.created} created, ${body.summary.skipped} skipped, ${body.summary.overwritten} overwritten, ${body.summary.flagged} flagged.`,
       );
@@ -488,36 +499,71 @@ export default function AdminStudentsPage() {
             onSearchChange={(value) => { setPage(1); setSearchDraft(value); }}
             searchPlaceholder="Search name, ID, email, or section..."
             searchLabel="Search students by name, ID, email, or section"
+            hasActiveFilters={Boolean(searchDraft || statusFilter || unassignedOnly)}
+            onClearFilters={() => {
+              setPage(1);
+              setSearchDraft("");
+              setStatusFilter("");
+              setUnassignedOnly(false);
+              unassignedCacheRef.current = null;
+            }}
             filters={
-              <Select
-                items={[
-                  { value: "ALL", label: "All statuses" },
-                  { value: "PENDING_VERIFICATION", label: "Pending Verification" },
-                  { value: "ACTIVE", label: "Active" },
-                  { value: "SUSPENDED", label: "Suspended" },
-                  { value: "DEACTIVATED", label: "Deactivated" },
-                ]}
-                value={statusFilter || "ALL"}
-                onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
-              >
-                <SelectTrigger className="min-h-11 w-44" aria-label="Filter students by status">
-                  <SelectValue placeholder="All statuses" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All statuses</SelectItem>
-                  <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
-                  <SelectItem value="ACTIVE">Active</SelectItem>
-                  <SelectItem value="SUSPENDED">Suspended</SelectItem>
-                  <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
-                </SelectContent>
-              </Select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Quick student filters">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={statusFilter === "PENDING_VERIFICATION" ? "secondary" : "outline"}
+                    aria-pressed={statusFilter === "PENDING_VERIFICATION"}
+                    className="min-h-11"
+                    onClick={() => {
+                      setPage(1);
+                      setStatusFilter((current) => current === "PENDING_VERIFICATION" ? "" : "PENDING_VERIFICATION");
+                    }}
+                  >
+                    Pending verification
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={unassignedOnly ? "secondary" : "outline"}
+                    aria-pressed={unassignedOnly}
+                    className="min-h-11"
+                    onClick={() => { setPage(1); setUnassignedOnly((current) => !current); }}
+                  >
+                    Unassigned
+                  </Button>
+                </div>
+                <Select
+                  items={[
+                    { value: "ALL", label: "All statuses" },
+                    { value: "PENDING_VERIFICATION", label: "Pending Verification" },
+                    { value: "ACTIVE", label: "Active" },
+                    { value: "SUSPENDED", label: "Suspended" },
+                    { value: "DEACTIVATED", label: "Deactivated" },
+                  ]}
+                  value={statusFilter || "ALL"}
+                  onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+                >
+                  <SelectTrigger className="min-h-11 w-44" aria-label="Filter students by status">
+                    <SelectValue placeholder="All statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All statuses</SelectItem>
+                    <SelectItem value="PENDING_VERIFICATION">Pending Verification</SelectItem>
+                    <SelectItem value="ACTIVE">Active</SelectItem>
+                    <SelectItem value="SUSPENDED">Suspended</SelectItem>
+                    <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             }
           />
           {rows.length === 0 ? (
             <EmptyState
-              kind={searchDraft || statusFilter ? "filtered" : "empty"}
-              title={searchDraft || statusFilter ? "No students match these filters" : "No students in your directory yet"}
-              description={searchDraft || statusFilter ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
+              kind={searchDraft || statusFilter || unassignedOnly ? "filtered" : "empty"}
+              title={searchDraft || statusFilter || unassignedOnly ? "No students match these filters" : "No students in your directory yet"}
+              description={searchDraft || statusFilter || unassignedOnly ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
             />
           ) : (
             <>

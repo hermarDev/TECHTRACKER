@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, BellRing, CheckCheck, CheckCircle2, CircleAlert, MailOpen } from "lucide-react";
+import { BellRing, CheckCheck, CheckCircle2, CircleAlert, MailOpen } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -25,6 +25,16 @@ type Notification = {
   createdAt: string;
 };
 
+type NotificationFilter = "ALL" | "UNREAD" | "ESCALATION" | "ATTENDANCE" | "SYSTEM";
+
+const NOTIFICATION_FILTERS: { value: NotificationFilter; label: string }[] = [
+  { value: "ALL", label: "All" },
+  { value: "UNREAD", label: "Unread" },
+  { value: "ESCALATION", label: "Escalations" },
+  { value: "ATTENDANCE", label: "Attendance" },
+  { value: "SYSTEM", label: "System" },
+];
+
 const TYPE_LABELS: Record<string, string> = {
   ASSIGNMENT: "Assignment",
   TASK_REVIEW: "Task Review",
@@ -42,11 +52,12 @@ export default function NotificationsPage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
-  const [unreadOnly, setUnreadOnly] = React.useState(false);
+  const [categoryFilter, setCategoryFilter] = React.useState<NotificationFilter>("ALL");
   const [unread, setUnread] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
+  const unreadOnly = categoryFilter === "UNREAD";
 
   const load = React.useCallback(async () => {
     setError(null);
@@ -167,7 +178,13 @@ export default function NotificationsPage() {
   }
 
   // The alerts API returns the newest entries per page; the unread filter is applied
-  const visible = rows;
+  const visible = rows.filter((notification) => {
+    if (categoryFilter === "UNREAD") return !notification.isRead;
+    if (categoryFilter === "ESCALATION") return notification.type === "ESCALATION";
+    if (categoryFilter === "ATTENDANCE") return notification.type === "ATTENDANCE";
+    if (categoryFilter === "SYSTEM") return notification.type === "SYSTEM_ALERT";
+    return true;
+  });
 
   return (
     <AppShell
@@ -197,20 +214,26 @@ export default function NotificationsPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant={unreadOnly ? "default" : "outline"}
-              size="sm"
-              aria-pressed={unreadOnly}
-              onClick={() => { setPage(1); setUnreadOnly((v) => !v); }}
-            >
-              <Bell className="size-4" />
-              {unreadOnly ? "Showing unread only" : "Show unread only"}
-            </Button>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter notifications by category">
+              {NOTIFICATION_FILTERS.map((filter) => (
+                <Button
+                  key={filter.value}
+                  type="button"
+                  size="sm"
+                  variant={categoryFilter === filter.value ? "secondary" : "outline"}
+                  aria-pressed={categoryFilter === filter.value}
+                  className="min-h-11"
+                  onClick={() => { setPage(1); setCategoryFilter(filter.value); }}
+                >
+                  {filter.label}
+                </Button>
+              ))}
+            </div>
             <Button
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-11"
               disabled={busy || unread === 0}
               onClick={() => void markRead([], true)}
             >
@@ -232,9 +255,11 @@ export default function NotificationsPage() {
             <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading notifications…</p>
           ) : visible.length === 0 ? (
             <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              {unreadOnly
+              {categoryFilter === "UNREAD"
                 ? "No unread notifications — you are all caught up."
-                : "No notifications yet. Activity notices will appear here as your duty records are processed."}
+                : categoryFilter === "ALL"
+                  ? "No notifications yet. Activity notices will appear here as your duty records are processed."
+                  : `No ${NOTIFICATION_FILTERS.find((filter) => filter.value === categoryFilter)?.label.toLowerCase()} notifications yet.`}
             </p>
           ) : (
             visible.map((notification) => (
@@ -261,7 +286,7 @@ export default function NotificationsPage() {
                   {notification.link && (
                     <Link
                       href={notification.link}
-                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                      className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11`}
                       onClick={() => {
                         if (!notification.isRead) void markRead([notification.id]);
                       }}
@@ -274,6 +299,7 @@ export default function NotificationsPage() {
                       type="button"
                       variant="ghost"
                       size="sm"
+                      className="min-h-11"
                       disabled={busy}
                       onClick={() => void markRead([notification.id])}
                     >

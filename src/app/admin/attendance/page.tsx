@@ -56,16 +56,18 @@ function AdminAttendanceContent() {
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>(() => {
     const status = searchParams.get("status") ?? "";
-    return ["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(status) ? status : "";
+    return ["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(status) ? status : "PENDING";
   });
   const [isLoading, setIsLoading] = React.useState(true);
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
   const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
+  const [approveTargetNext, setApproveTargetNext] = React.useState(false);
   const [approveBusy, setApproveBusy] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [bulkApproveIds, setBulkApproveIds] = React.useState<string[]>([]);
   const [bulkApproveBusy, setBulkApproveBusy] = React.useState(false);
   const [cleanApprovalBusy, setCleanApprovalBusy] = React.useState(false);
+  const [cleanApprovalConfirmOpen, setCleanApprovalConfirmOpen] = React.useState(false);
   const [cleanApprovalError, setCleanApprovalError] = React.useState<string | null>(null);
   const [cleanApprovalStatus, setCleanApprovalStatus] = React.useState<string | null>(null);
   const [correctDialogOpen, setCorrectDialogOpen] = React.useState<string | null>(null);
@@ -141,7 +143,7 @@ function AdminAttendanceContent() {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [page, pageSize, search, statusFilter]);
 
-  const review = async (id: string, status: "APPROVED" | "REJECTED") => {
+  const review = async (id: string, status: "APPROVED" | "REJECTED", advanceToNext = false) => {
     const remark = remarks[id] ?? "";
     if (!remark.trim()) {
       setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
@@ -157,7 +159,12 @@ function AdminAttendanceContent() {
       });
       if (response.ok) {
         toast.success(`Attendance ${status.toLowerCase()}`);
-        setReviewItemId(null);
+        const currentIndex = items.findIndex((item) => item.id === id);
+        const nextPending = advanceToNext
+          ? [...items.slice(currentIndex + 1), ...items.slice(0, Math.max(0, currentIndex))]
+              .find((item) => item.id !== id && item.status === "PENDING")
+          : undefined;
+        setReviewItemId(nextPending?.id ?? null);
         await load();
       } else {
         const body = await response.json();
@@ -168,12 +175,13 @@ function AdminAttendanceContent() {
     }
   };
 
-  const requestApproval = (id: string) => {
+  const requestApproval = (id: string, advanceToNext = false) => {
     if (!(remarks[id] ?? "").trim()) {
       setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
       return;
     }
     setApproveTargetId(id);
+    setApproveTargetNext(advanceToNext);
   };
 
   const requestBulkApproval = () => {
@@ -238,6 +246,7 @@ function AdminAttendanceContent() {
       const approvedCount = typeof body.approvedCount === "number" ? body.approvedCount : 0;
       setCleanApprovalStatus(`${approvedCount} clean attendance record${approvedCount === 1 ? "" : "s"} approved.`);
       setCleanPendingCount(0);
+      setCleanApprovalConfirmOpen(false);
       await load();
     } catch {
       setCleanApprovalError("Network error while approving clean attendance records.");
@@ -433,7 +442,7 @@ function AdminAttendanceContent() {
               <Select
                 items={[
                   { value: "ALL", label: "All statuses" },
-                  { value: "PENDING", label: "Pending" },
+                  { value: "PENDING", label: "Pending Review" },
                   { value: "APPROVED", label: "Approved" },
                   { value: "REJECTED", label: "Rejected" },
                   { value: "ESCALATED", label: "Escalated" },
@@ -446,7 +455,7 @@ function AdminAttendanceContent() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ALL">All statuses</SelectItem>
-                  <SelectItem value="PENDING">Pending</SelectItem>
+                  <SelectItem value="PENDING">Pending Review</SelectItem>
                   <SelectItem value="APPROVED">Approved</SelectItem>
                   <SelectItem value="REJECTED">Rejected</SelectItem>
                   <SelectItem value="ESCALATED">Escalated</SelectItem>
@@ -459,7 +468,7 @@ function AdminAttendanceContent() {
                   type="button"
                   variant="outline"
                   className="min-h-11 sm:min-h-9"
-                  onClick={() => void approveAllClean()}
+                  onClick={() => setCleanApprovalConfirmOpen(true)}
                   disabled={cleanPendingCount === 0 || cleanApprovalBusy}
                 >
                   {cleanApprovalBusy ? "Approving…" : `Approve All Clean${cleanPendingCount > 0 ? ` (${cleanPendingCount})` : ""}`}
@@ -601,7 +610,9 @@ function AdminAttendanceContent() {
                   <DialogFooter>
                     {reviewItem.status === "PENDING" && <>
                       <Button type="button" className="min-h-11" onClick={() => requestApproval(reviewItem.id)}>Approve</Button>
+                      <Button type="button" variant="outline" className="min-h-11" onClick={() => requestApproval(reviewItem.id, true)}>Approve &amp; Next</Button>
                       <Button type="button" variant="destructive" className="min-h-11" onClick={() => void review(reviewItem.id, "REJECTED")}>Reject</Button>
+                      <Button type="button" variant="outline" className="min-h-11" onClick={() => void review(reviewItem.id, "REJECTED", true)}>Reject &amp; Next</Button>
                     </>}
                     <Button type="button" variant="outline" className="min-h-11" onClick={() => setReviewItemId(null)}>
                       Close
@@ -734,23 +745,37 @@ function AdminAttendanceContent() {
       <ConfirmDialog
         open={approveTargetId !== null}
         onOpenChange={(open) => {
-          if (!open) setApproveTargetId(null);
+          if (!open) {
+            setApproveTargetId(null);
+            setApproveTargetNext(false);
+          }
         }}
-        title="Approve attendance log?"
+        title={approveTargetNext ? "Approve attendance and open the next record?" : "Approve attendance log?"}
         description="Recorded hours from this shift will be credited toward the student's 100-hour Pre-OJT total."
-        confirmLabel="Approve & credit hours"
+        confirmLabel={approveTargetNext ? "Approve & Next" : "Approve & credit hours"}
         cancelLabel="Cancel"
         busy={approveBusy}
         onConfirm={async () => {
           if (!approveTargetId) return;
           setApproveBusy(true);
           try {
-            await review(approveTargetId, "APPROVED");
+            await review(approveTargetId, "APPROVED", approveTargetNext);
           } finally {
             setApproveBusy(false);
             setApproveTargetId(null);
+            setApproveTargetNext(false);
           }
         }}
+      />
+      <ConfirmDialog
+        open={cleanApprovalConfirmOpen}
+        onOpenChange={(open) => { if (!cleanApprovalBusy) setCleanApprovalConfirmOpen(open); }}
+        title={`Approve ${cleanPendingCount} clean pending attendance records?`}
+        description={`${cleanPendingCount} clean pending record${cleanPendingCount === 1 ? "" : "s"} will be credited using their recorded hours.`}
+        confirmLabel="Approve clean records"
+        cancelLabel="Review first"
+        busy={cleanApprovalBusy}
+        onConfirm={approveAllClean}
       />
       <ConfirmDialog
         open={bulkApproveIds.length > 0}
