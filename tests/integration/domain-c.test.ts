@@ -1,8 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import "dotenv/config";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from "vitest";
+import { PrismaClient } from "@prisma/client";
 import type { Role } from "@/lib/types";
 const BACKEND_URL = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8080";
 const DEMO_PASSWORD = "TechTrack@2026";
+const prisma = new PrismaClient();
 const mockJson = vi.fn();
 let sessionCookie = "";
 const emailById = new Map<string, string>();
@@ -146,9 +149,10 @@ beforeAll(async () => {
   nonMemberStudentId = nonMemberStudent.id;
 
   await authAs("SUPERADMIN", superadminId);
-  const attendanceResponse = await requestRust("/api/attendance?page=1&pageSize=50");
-  const attendanceItems = ((await attendanceResponse.json()).items ?? []) as Array<{ id: string; studentId: string }>;
-  const attendance = attendanceItems.find((item) => item.studentId === studentId);
+  const attendance = await prisma.attendanceLog.findFirst({
+    where: { studentId },
+    select: { id: true },
+  });
   if (!attendance) throw new Error("Seed data missing: attendance record for the primary student");
   const escalationResponse = await requestRust(`/api/attendance/${attendance.id}/escalate`, "POST", {
     summary: "Domain C integration fixture",
@@ -159,6 +163,10 @@ beforeAll(async () => {
     throw new Error(`Could not create escalation fixture: ${escalationResponse.status}`);
   }
   escalationId = escalationBody.escalation.id;
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
 });
 
 // ===========================================================================

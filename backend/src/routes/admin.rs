@@ -918,7 +918,8 @@ async fn batches_create(
                 let student_id_no = student
                     .get("studentIdNo")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .trim();
                 let full_name = student
                     .get("fullName")
                     .and_then(serde_json::Value::as_str)
