@@ -20,6 +20,10 @@ impl RateLimiter {
         let now = Utc::now();
         let cutoff = now - window;
         let mut tx = db.begin().await?;
+        sqlx::query("DELETE FROM \"RateLimitHit\" WHERE \"attemptedAt\" < $1")
+            .bind(now - Duration::hours(1))
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM \"RateLimitHit\" WHERE \"bucketKey\"=$1 AND \"attemptedAt\" < $2")
             .bind(key)
             .bind(cutoff)

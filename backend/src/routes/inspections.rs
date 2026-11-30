@@ -177,7 +177,7 @@ async fn list(
     let mut items_by_inspection: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for it in sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) ORDER BY id ASC")
-        .bind(&inspection_ids).fetch_all(&state.db).await.unwrap_or_default()
+        .bind(&inspection_ids).fetch_all(&state.db).await?
     {
         let inspection_id: String = it.try_get("inspectionId").unwrap_or_default();
         items_by_inspection.entry(inspection_id).or_default().push(json!({
@@ -192,7 +192,7 @@ async fn list(
     let mut rooms_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
     for rm in sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id = ANY($1)")
-        .bind(&room_ids).fetch_all(&state.db).await.unwrap_or_default()
+        .bind(&room_ids).fetch_all(&state.db).await?
     {
         let id: String = rm.try_get("id").unwrap_or_default();
         rooms_by_id.insert(id.clone(), json!({
@@ -211,8 +211,7 @@ async fn list(
     for u in sqlx::query("SELECT id,\"fullName\",email FROM \"User\" WHERE id = ANY($1)")
         .bind(&inspector_ids)
         .fetch_all(&state.db)
-        .await
-        .unwrap_or_default()
+        .await?
     {
         let id: String = u.try_get("id").unwrap_or_default();
         inspectors_by_id.insert(
@@ -408,7 +407,7 @@ async fn create(
     tx.commit().await?;
     // fetch created
     let insp = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&iid).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&iid).fetch_all(&state.db).await.unwrap_or_default();
+    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&iid).fetch_all(&state.db).await?;
     let items_json: Vec<serde_json::Value> = items
         .into_iter()
         .map(|it| {
@@ -466,8 +465,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
         for u in sqlx::query("SELECT id,\"roomId\",\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\" = ANY($1) ORDER BY \"unitCode\" ASC")
             .bind(&room_ids)
             .fetch_all(&state.db)
-            .await
-            .unwrap_or_default()
+            .await?
         {
             let room_id: String = u.try_get("roomId").unwrap_or_default();
             units_by_room.entry(room_id).or_default().push(json!({
@@ -750,7 +748,7 @@ async fn review(
     .await
     .ok();
     let updated = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await.unwrap_or_default();
+    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await?;
     let items_json: Vec<serde_json::Value> = items
         .into_iter()
         .map(|it| {

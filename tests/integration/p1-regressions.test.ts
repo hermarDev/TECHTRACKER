@@ -1092,6 +1092,39 @@ describe("P1 unassigned student tasks", () => {
     });
   });
 
+  it("lets the batch coordinator download self-task evidence", async () => {
+    await withConfig({
+      allowStudentSelfTasks: true,
+      autoAcceptSelfTasks: true,
+      requireActiveShiftForUnassigned: false,
+      requireSelfTaskEvidence: false,
+    }, async () => {
+      const batch = await batchA();
+      const student = await createVerifiedStudent("self-task-attachment");
+      await prisma.user.update({ where: { id: student.id }, data: { batchId: batch.id } });
+
+      const form = selfTaskForm({ title: `Attachment ${RUN}`, category: `Attachment ${RUN}` });
+      form.set("attachments", new Blob([PNG], { type: "image/png" }), "evidence.png");
+      const created = await api("/api/tasks/self", { method: "POST", body: form }, await login(student.email));
+      expect(created.status).toBe(201);
+      const task = (await jsonOf(created)).task as { id: string };
+      const submission = await prisma.taskSubmission.findFirstOrThrow({
+        where: { assignment: { taskId: task.id, studentId: student.id } },
+        select: { attachmentKeys: true },
+      });
+      const [key] = submission.attachmentKeys as string[];
+      expect(key).toBeTruthy();
+
+      const coordinator = await prisma.user.findUniqueOrThrow({
+        where: { id: batch.coordinatorId },
+        select: { email: true },
+      });
+      const downloaded = await api(`/api/files/${key}`, {}, await login(coordinator.email, DEMO_PASSWORD));
+      expect(downloaded.status).toBe(200);
+      expect((await downloaded.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    });
+  });
+
   it("rejects a logger or teammate without an active shift when required", async () => {
     await withConfig({
       allowStudentSelfTasks: true,
