@@ -1,5 +1,5 @@
 use crate::audit;
-use crate::auth::hash_password;
+use crate::auth::{create_opaque_token, hash_password};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -231,21 +231,6 @@ pub async fn students_import(
         .collect();
     let candidate_emails: Vec<_> = valid_rows.iter().map(|(email, _)| email.clone()).collect();
     let candidate_sids: Vec<_> = valid_rows.iter().map(|(_, sid)| *sid).collect();
-    let mut existing_emails = HashSet::new();
-    let mut existing_sids = HashSet::new();
-    if rows
-        .iter()
-        .any(|r| r.password.as_deref().is_some_and(|p| !p.trim().is_empty()))
-        && !valid_rows.is_empty()
-    {
-        for existing in sqlx::query("SELECT email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
-            .bind(&candidate_emails).bind(&candidate_sids).fetch_all(&state.db).await? {
-            existing_emails.insert(existing.try_get::<String, _>("email")?);
-            if let Some(sid) = existing.try_get::<Option<String>, _>("studentIdNo")? {
-                existing_sids.insert(sid);
-            }
-        }
-    }
     let mut seen_emails = HashSet::new();
     let mut seen_sids = HashSet::new();
     let passwords: Vec<Option<String>> = rows
@@ -254,11 +239,7 @@ pub async fn students_import(
             let email = r.email.as_deref().filter(|s| !s.is_empty())?.to_lowercase();
             let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
             r.full_name.as_deref().filter(|s| !s.is_empty())?;
-            if existing_emails.contains(&email)
-                || existing_sids.contains(sid)
-                || seen_emails.contains(&email)
-                || seen_sids.contains(sid)
-            {
+            if seen_emails.contains(&email) || seen_sids.contains(sid) {
                 return None;
             }
             seen_emails.insert(email);
@@ -289,6 +270,23 @@ pub async fn students_import(
     let mut errors: Vec<RowError> = Vec::new();
 
     let mut tx = state.db.begin().await?;
+    let mut existing_by_email: HashMap<String, String> = HashMap::new();
+    let mut existing_by_student_id: HashMap<String, String> = HashMap::new();
+    if !valid_rows.is_empty() {
+        for existing in sqlx::query("SELECT id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
+            .bind(&candidate_emails)
+            .bind(&candidate_sids)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            let id: String = existing.try_get("id")?;
+            let email: String = existing.try_get("email")?;
+            existing_by_email.insert(email.to_lowercase(), id.clone());
+            if let Some(student_id) = existing.try_get::<Option<String>, _>("studentIdNo")? {
+                existing_by_student_id.insert(student_id, id);
+            }
+        }
+    }
 
     for (row, pre_hash) in rows.iter().zip(hashed_passwords.iter()) {
         if row.email.is_none() || row.student_id_no.is_none() || row.full_name.is_none() {
@@ -299,24 +297,14 @@ pub async fn students_import(
             continue;
         }
         let email = row.email.as_ref().unwrap().to_lowercase();
-
-        let existing_email = sqlx::query("SELECT id FROM \"User\" WHERE email=$1")
-            .bind(&email)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let existing_id_row = if let Some(sid) = &row.student_id_no {
-            sqlx::query("SELECT id FROM \"User\" WHERE \"studentIdNo\"=$1")
-                .bind(sid)
-                .fetch_optional(&mut *tx)
-                .await?
-        } else {
-            None
-        };
-
-        let existing_id: Option<String> = existing_email
-            .as_ref()
-            .or(existing_id_row.as_ref())
-            .and_then(|r| r.try_get("id").ok());
+        let existing_id = existing_by_email
+            .get(&email)
+            .or_else(|| {
+                row.student_id_no
+                    .as_ref()
+                    .and_then(|student_id| existing_by_student_id.get(student_id))
+            })
+            .cloned();
 
         if let Some(_eid) = existing_id {
             match resolution.as_str() {
@@ -380,10 +368,20 @@ pub async fn students_import(
         }
 
         let pw_hash = pre_hash.as_deref().unwrap_or("");
+        let (verification_token, raw_verification_token) = if row
+            .password
+            .as_deref()
+            .is_none_or(|password| password.trim().is_empty())
+        {
+            let (raw, hash) = create_opaque_token();
+            (Some(hash), Some(raw))
+        } else {
+            (None, None)
+        };
 
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
-            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,$9,NOW(),NOW())",
+            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
         )
         .bind(&id)
         .bind(&email)
@@ -394,8 +392,34 @@ pub async fn students_import(
         .bind(&row.section)
         .bind(&batch_id)
         .bind(required_hours)
+        .bind(&verification_token)
         .execute(&mut *tx)
         .await?;
+
+        if let Some(raw_token) = raw_verification_token {
+            let verify_url = format!(
+                "{}/api/auth/verify?token={}",
+                state.config.app_url.trim_end_matches('/'),
+                raw_token
+            );
+            audit::queue_email_outbox_tx(
+                &mut tx,
+                &email,
+                "TechTracker — Verify Your Student Account",
+                "VERIFICATION",
+                &format!(
+                    "Hello {},\n\nVerify: {}\n",
+                    row.full_name.as_deref().unwrap_or_default(),
+                    verify_url
+                ),
+            )
+            .await?;
+        }
+
+        existing_by_email.insert(email, id.clone());
+        if let Some(student_id) = &row.student_id_no {
+            existing_by_student_id.insert(student_id.clone(), id.clone());
+        }
         created.push(row.clone());
     }
 

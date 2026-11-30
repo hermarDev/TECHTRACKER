@@ -3,6 +3,7 @@ import { roleDashboardPath } from "@/lib/rbac-policies";
 import { computeHoursProgress } from "@/lib/hours";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments } from "@/lib/task-format";
 import { formatShiftRange, formatTime24To12 } from "@/lib/time";
+import { generateCsv } from "@/lib/reports-export";
 
 describe("RBAC & Charter Delimitations (04S, 09S, 11W)", () => {
   it("maps roles to dedicated dashboards", () => {
@@ -73,5 +74,29 @@ describe("12-hour schedule formatting", () => {
   it("formats a shift range with an en dash", () => {
     expect(formatShiftRange("08:00", "17:00")).toBe("8:00 AM – 5:00 PM");
     expect(formatShiftRange("00:00", "13:00")).toBe("12:00 AM – 1:00 PM");
+  });
+});
+
+describe("CSV export", () => {
+  it("sanitizes formula prefixes and applies RFC-4180 escaping", () => {
+    expect(
+      generateCsv([
+        {
+          formula: "=1+1",
+          plus: "+1",
+          minus: "-1",
+          at: "@SUM(A1:A2)",
+          comma: "first,second",
+          quote: 'say "hello"',
+          newline: "first\nsecond",
+        },
+      ])
+    ).toBe(
+      'formula,plus,minus,at,comma,quote,newline\r\n\'=1+1,\'+1,\'-1,\'@SUM(A1:A2),"first,second","say ""hello""","first\nsecond"'
+    );
+  });
+
+  it("returns an empty string for empty input", () => {
+    expect(generateCsv([])).toBe("");
   });
 });
