@@ -86,4 +86,7 @@ export type Overview = {
   escalationsByStatus: { status: string; _count: { id: number } }[];
   inspectionCount: number;
   unreadNotifications: number;
+  systemUnreadNotifications?: number;
+  personalUnreadNotifications?: number;
+  priorDayOpenCount?: number;
 };

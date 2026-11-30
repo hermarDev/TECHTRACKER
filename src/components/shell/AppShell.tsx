@@ -3,7 +3,7 @@
 import { BrandLogo } from "./BrandLogo";
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   Bell,
@@ -12,13 +12,17 @@ import {
   ChevronDown,
   ClipboardCheck,
   FileBarChart2,
+  Gavel,
   Home,
   Laptop,
   LogOut,
   Menu,
   MessageSquare,
+  ScrollText,
   Shield,
+  SlidersHorizontal,
   UserCircle,
+  UserCog,
   Users,
   Layers,
 } from "lucide-react";
@@ -59,14 +63,19 @@ interface NavItem {
 function getNavForRole(role: Role): NavItem[] {
   if (role === "SUPERADMIN") {
     return [
-      { href: "/superadmin", label: "Console", group: "Workspace", icon: Shield },
+      { href: "/superadmin", label: "Overview", group: "Workspace", icon: Shield },
+      { href: "/superadmin?tab=live-duty", label: "Live Duty", shortLabel: "Live", group: "Workspace", icon: CalendarClock },
       { href: "/admin/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
       { href: "/admin/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
       { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
-      { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
+      { href: "/superadmin?tab=admins", label: "Coordinators", group: "Management", icon: UserCog },
       { href: "/admin/students", label: "Student Directory", group: "Management", icon: Users },
+      { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
+      { href: "/superadmin?tab=rooms", label: "Lab Rooms", group: "Management", icon: Laptop },
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
-      { href: "/admin/logs", label: "Activity Logs", group: "Management", icon: Activity },
+      { href: "/superadmin?tab=escalations", label: "Escalations", group: "Governance", icon: Gavel },
+      { href: "/superadmin?tab=config", label: "Policies & Rules", group: "Governance", icon: SlidersHorizontal },
+      { href: "/superadmin?tab=audit", label: "Audit Trail", group: "Governance", icon: ScrollText },
       { href: "/notifications", label: "Notifications", group: "Governance", icon: Bell },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
@@ -98,6 +107,30 @@ function getNavForRole(role: Role): NavItem[] {
   ];
 }
 
+function SearchTabTracker({ onTab }: { onTab: (tab: string | null) => void }) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get("tab");
+  React.useEffect(() => {
+    onTab(tab);
+  }, [onTab, tab]);
+  return null;
+}
+
+function isNavItemActive(pathname: string, currentTab: string | null, href: string): boolean {
+  const [basePath, query] = href.split("?");
+  if (query) {
+    const targetTab = new URLSearchParams(query).get("tab");
+    return pathname === basePath && currentTab === targetTab;
+  }
+  if (basePath === "/superadmin") {
+    return pathname === "/superadmin" && (!currentTab || currentTab === "overview");
+  }
+  return (
+    pathname === basePath ||
+    (basePath !== "/admin" && basePath !== "/student" && pathname.startsWith(basePath + "/"))
+  );
+}
+
 export function AppShell({
   user,
   unreadNotifications,
@@ -115,6 +148,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const [currentTab, setCurrentTab] = React.useState<string | null>(null);
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
@@ -218,7 +252,7 @@ export function AppShell({
   const navItems = React.useMemo(() => getNavForRole(user.role), [user.role]);
   const mobilePrimary = navItems.slice(0, 4);
   const mobileOverflow = navItems.slice(4);
-  const overflowActive = mobileOverflow.some((item) => pathname === item.href || pathname.startsWith(item.href + "/"));
+  const overflowActive = mobileOverflow.some((item) => isNavItemActive(pathname, currentTab, item.href));
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -240,6 +274,9 @@ export function AppShell({
 
   return (
     <div className="relative flex min-h-screen w-full bg-background text-foreground">
+      <React.Suspense fallback={null}>
+        <SearchTabTracker onTab={setCurrentTab} />
+      </React.Suspense>
       <a
         href="#main-content"
         className="absolute left-4 top-2 z-50 -translate-y-20 rounded-lg border border-border bg-card px-4 py-3 text-sm font-semibold text-primary shadow-xs focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-ring"
@@ -267,12 +304,7 @@ export function AppShell({
                 </p>
                 {groupItems.map((item) => {
                   const Icon = item.icon;
-                  const active =
-                    pathname === item.href ||
-                    (item.href !== "/admin" &&
-                      item.href !== "/student" &&
-                      item.href !== "/superadmin" &&
-                      pathname.startsWith(item.href + "/"));
+                  const active = isNavItemActive(pathname, currentTab, item.href);
                   return (
                     <Link
                       key={item.href}
@@ -476,12 +508,7 @@ export function AppShell({
       >
         {mobilePrimary.map((item) => {
           const Icon = item.icon;
-          const active =
-            pathname === item.href ||
-            (item.href !== "/admin" &&
-              item.href !== "/student" &&
-              item.href !== "/superadmin" &&
-              pathname.startsWith(item.href + "/"));
+          const active = isNavItemActive(pathname, currentTab, item.href);
           return (
             <Link
               key={item.href}
