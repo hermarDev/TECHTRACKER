@@ -233,13 +233,34 @@ pub async fn students_import(
     let candidate_sids: Vec<_> = valid_rows.iter().map(|(_, sid)| *sid).collect();
     let mut seen_emails = HashSet::new();
     let mut seen_sids = HashSet::new();
+    let mut existing_by_email: HashMap<String, String> = HashMap::new();
+    let mut existing_by_student_id: HashMap<String, String> = HashMap::new();
+    if !valid_rows.is_empty() {
+        for existing in sqlx::query("SELECT id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
+            .bind(&candidate_emails)
+            .bind(&candidate_sids)
+            .fetch_all(&state.db)
+            .await?
+        {
+            let id: String = existing.try_get("id")?;
+            let email: String = existing.try_get("email")?;
+            existing_by_email.insert(email.to_lowercase(), id.clone());
+            if let Some(student_id) = existing.try_get::<Option<String>, _>("studentIdNo")? {
+                existing_by_student_id.insert(student_id, id);
+            }
+        }
+    }
     let passwords: Vec<Option<String>> = rows
         .iter()
         .map(|r| {
             let email = r.email.as_deref().filter(|s| !s.is_empty())?.to_lowercase();
             let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
             r.full_name.as_deref().filter(|s| !s.is_empty())?;
-            if seen_emails.contains(&email) || seen_sids.contains(sid) {
+            if seen_emails.contains(&email)
+                || seen_sids.contains(sid)
+                || existing_by_email.contains_key(&email)
+                || existing_by_student_id.contains_key(sid)
+            {
                 return None;
             }
             seen_emails.insert(email);
@@ -270,23 +291,6 @@ pub async fn students_import(
     let mut errors: Vec<RowError> = Vec::new();
 
     let mut tx = state.db.begin().await?;
-    let mut existing_by_email: HashMap<String, String> = HashMap::new();
-    let mut existing_by_student_id: HashMap<String, String> = HashMap::new();
-    if !valid_rows.is_empty() {
-        for existing in sqlx::query("SELECT id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
-            .bind(&candidate_emails)
-            .bind(&candidate_sids)
-            .fetch_all(&mut *tx)
-            .await?
-        {
-            let id: String = existing.try_get("id")?;
-            let email: String = existing.try_get("email")?;
-            existing_by_email.insert(email.to_lowercase(), id.clone());
-            if let Some(student_id) = existing.try_get::<Option<String>, _>("studentIdNo")? {
-                existing_by_student_id.insert(student_id, id);
-            }
-        }
-    }
 
     for (row, pre_hash) in rows.iter().zip(hashed_passwords.iter()) {
         if row.email.is_none() || row.student_id_no.is_none() || row.full_name.is_none() {

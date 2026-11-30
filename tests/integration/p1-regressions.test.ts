@@ -425,6 +425,42 @@ describe("student roster preview", () => {
   });
 });
 
+describe("student roster import verification", () => {
+  it("creates a pending account for a blank-password row and activates it via the queued link", async () => {
+    const run = nextRun();
+    const email = `p1-import-blank-${run}@test.aclc.edu.ph`;
+    const studentIdNo = `P1-IMPORT-BLANK-${run}`;
+    const batch = await batchA();
+    const cookie = await login("coordinator@aclc-mandaue.edu.ph", DEMO_PASSWORD);
+    const csv = `fullName,email,studentIdNo,program,section,password\nImported Student,${email},${studentIdNo},BSIT,BSIT-4A,`;
+    const form = new FormData();
+    form.set("file", new Blob([csv], { type: "text/csv" }), "blank-password.csv");
+    form.set("previewOnly", "false");
+    form.set("batchId", batch.id);
+
+    const imported = await api("/api/admin/students/import", { method: "POST", body: form }, cookie);
+    expect(imported.status).toBe(200);
+    expect(await jsonOf(imported)).toMatchObject({ summary: { created: 1 } });
+
+    const student = await prisma.user.findUniqueOrThrow({ where: { email } });
+    expect(student.status).toBe("PENDING_VERIFICATION");
+    expect(student.verificationToken).toBeTruthy();
+    const outbox = await prisma.emailOutbox.findFirstOrThrow({
+      where: { toEmail: email, category: "VERIFICATION" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(outbox.body).toContain("/api/auth/verify?token=");
+    const token = outbox.body.match(/\/api\/auth\/verify\?token=([a-f0-9]+)/i)?.[1];
+    expect(token).toBeTruthy();
+
+    const verified = await api(`/api/auth/verify?token=${encodeURIComponent(token!)}`);
+    expect(verified.status).toBe(307);
+    const activated = await prisma.user.findUniqueOrThrow({ where: { email } });
+    expect(activated.status).toBe("ACTIVE");
+    expect(activated.verificationToken).toBeNull();
+  });
+});
+
 describe("A12 inspection unit scope", () => {
   it("rejects a unit from another room", async () => {
     const student = await createVerifiedStudent("unit-scope");
