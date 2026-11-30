@@ -41,6 +41,7 @@ struct LiveDutyQuery {
     schedule_label: Option<String>,
     #[serde(rename = "idleOnly")]
     idle_only: Option<bool>,
+    scope: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -68,6 +69,10 @@ async fn live_duty(
     let now_local = now.with_timezone(&manila_tz());
     let shift_day = now_local.date_naive();
     let now_minute = now_local.hour() as i32 * 60 + now_local.minute() as i32;
+    let scope = query.scope.as_deref().unwrap_or("all");
+    if !["today", "prior", "all"].contains(&scope) {
+        return Err(AppError::BadRequest("Invalid live-duty scope".into()));
+    }
 
     let mut expected_query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT COUNT(*)::bigint FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE'",
@@ -142,6 +147,7 @@ async fn live_duty(
 
     let mut by_schedule = BTreeMap::<String, i64>::new();
     let mut prior_day_open_count = 0_i64;
+    let mut active_today_count = 0_i64;
     let mut idle_count = 0_i64;
     for row in &open_rows {
         let schedule_label: String = row.try_get("schedule_label")?;
@@ -149,6 +155,8 @@ async fn live_duty(
         let shift_date: NaiveDate = row.try_get("shift_date")?;
         if shift_date < shift_day {
             prior_day_open_count += 1;
+        } else if shift_date == shift_day {
+            active_today_count += 1;
         }
         let student_id: &str = row.try_get("student_id")?;
         if !active_tasks.contains_key(student_id) {
@@ -173,6 +181,9 @@ async fn live_duty(
 
         let shift_date: NaiveDate = row.try_get("shift_date")?;
         let is_prior_day = shift_date < shift_day;
+        if !live_duty_scope_matches(scope, shift_date, shift_day) {
+            continue;
+        }
         let end_time: Option<String> = row.try_get("end_time")?;
         let grace_minutes: i32 = row.try_get::<Option<i32>, _>("grace_minutes")?.unwrap_or(0);
         let schedule = match row.try_get::<Option<String>, _>("schedule_id")? {
@@ -215,11 +226,21 @@ async fn live_duty(
             "onDutyTotal": open_rows.len(),
             "expectedActiveStudents": expected_active_students,
             "priorDayOpenCount": prior_day_open_count,
+            "activeTodayCount": active_today_count,
             "idleCount": idle_count,
             "bySchedule": by_schedule.into_iter().map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
         },
         "items": items,
     })))
+}
+
+fn live_duty_scope_matches(scope: &str, shift_date: NaiveDate, shift_day: NaiveDate) -> bool {
+    match scope {
+        "today" => shift_date == shift_day,
+        "prior" => shift_date < shift_day,
+        "all" => true,
+        _ => false,
+    }
 }
 
 async fn current_duty(
@@ -1607,8 +1628,26 @@ fn sanitize_pdf_filename_component(value: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    use super::{apply_credit_rounding, ensure_approval_has_time_out, is_overdue_time_out};
+    use super::{
+        apply_credit_rounding, ensure_approval_has_time_out, is_overdue_time_out,
+        live_duty_scope_matches,
+    };
     use crate::error::AppError;
+
+    #[test]
+    fn live_duty_scope_matches_today_prior_and_all_dates() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let prior = today.pred_opt().unwrap();
+        let future = today.succ_opt().unwrap();
+
+        assert!(live_duty_scope_matches("today", today, today));
+        assert!(!live_duty_scope_matches("today", prior, today));
+        assert!(!live_duty_scope_matches("today", future, today));
+        assert!(live_duty_scope_matches("prior", prior, today));
+        assert!(!live_duty_scope_matches("prior", today, today));
+        assert!(live_duty_scope_matches("all", future, today));
+        assert!(!live_duty_scope_matches("invalid", today, today));
+    }
 
     #[test]
     fn exact_minutes_rounds_to_two_decimals() {

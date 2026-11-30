@@ -14,8 +14,8 @@ use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
 
-fn can_msg(role: &str) -> bool {
-    role == "STUDENT" || role == "ADMIN" || role == "SUPERADMIN"
+fn can_access_messages(role: &str) -> bool {
+    role == "STUDENT" || role == "ADMIN"
 }
 
 /// An attachment must be an upload owned by the caller. This stops a user
@@ -67,11 +67,11 @@ async fn contacts(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    if !can_msg(&auth.0.role) {
+    if !can_access_messages(&auth.0.role) {
         return Err(AppError::Forbidden);
     }
     let rows = sqlx::query(
-        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('ADMIN','SUPERADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('ADMIN','STUDENT','SUPERADMIN'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
+        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND ((u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text='ADMIN' OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\"))))) ORDER BY CASE u.role::text WHEN 'ADMIN' THEN 0 ELSE 1 END,u.\"fullName\" ASC",
     )
     .bind(&auth.0.role)
     .bind(&auth.0.sub)
@@ -97,7 +97,7 @@ async fn list(
     auth: AuthUser,
     Query(q): Query<MsgQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    if !can_msg(&auth.0.role) {
+    if !can_access_messages(&auth.0.role) {
         return Err(AppError::Forbidden);
     }
     if let Some(conversation_id) = q.conversation_id.as_deref() {
@@ -349,7 +349,7 @@ async fn create_or_send(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
-    if !can_msg(&auth.0.role) {
+    if !can_access_messages(&auth.0.role) {
         return Err(AppError::Forbidden);
     }
     let input: MsgSendInput =
@@ -437,7 +437,7 @@ async fn create_or_send(
             .await?
             .ok_or_else(|| AppError::NotFound)?;
         let coord: String = batch.try_get("coordinatorId")?;
-        if coord != auth.0.sub && auth.0.role != "SUPERADMIN" {
+        if coord != auth.0.sub {
             return Err(AppError::Forbidden);
         }
         // students
@@ -470,7 +470,7 @@ async fn create_or_send(
         }
         // validate recipients
         for rid in &rids {
-            let r = sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text IN ('SUPERADMIN','ADMIN','STUDENT') AND status::text='ACTIVE'")
+            let r = sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text IN ('ADMIN','STUDENT') AND status::text='ACTIVE'")
                 .bind(rid).fetch_optional(&state.db).await?;
             if r.is_none() {
                 return Err(AppError::NotFound);
@@ -556,7 +556,7 @@ async fn send_to_conv(
     Path(conv_id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
-    if !can_msg(&auth.0.role) {
+    if !can_access_messages(&auth.0.role) {
         return Err(AppError::Forbidden);
     }
     #[derive(Deserialize)]
@@ -673,7 +673,7 @@ async fn conversation_with_members(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_message_cursor;
+    use super::{can_access_messages, parse_message_cursor};
     use chrono::SecondsFormat;
 
     #[test]
@@ -692,5 +692,12 @@ mod tests {
         assert!(parse_message_cursor("message-123").is_err());
         assert!(parse_message_cursor("not-a-time~message-123").is_err());
         assert!(parse_message_cursor("2026-11-29T03:04:05Z~").is_err());
+    }
+
+    #[test]
+    fn messaging_access_excludes_superadmins() {
+        assert!(can_access_messages("STUDENT"));
+        assert!(can_access_messages("ADMIN"));
+        assert!(!can_access_messages("SUPERADMIN"));
     }
 }
