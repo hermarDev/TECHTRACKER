@@ -377,11 +377,16 @@ describe("12W Profile Management", () => {
     expect(got.status).toBe(200);
     expect(await jsonOf(got)).toMatchObject({ user: { email: student.email } });
 
-    const put = await profilePUT(
+    const legacyPhone = await profilePUT(
       jsonRequest("/api/profile", { fullName: "Test Student", phone: "+639170000000" }, "PUT")
     );
+    expect(legacyPhone.status).toBe(400);
+
+    const put = await profilePUT(
+      jsonRequest("/api/profile", { fullName: "Test Student", phone: "09170000000" }, "PUT")
+    );
     expect(put.status).toBe(200);
-    expect(await jsonOf(put)).toMatchObject({ user: { email: student.email, phone: "+639170000000" } });
+    expect(await jsonOf(put)).toMatchObject({ user: { email: student.email, phone: "09170000000" } });
   });
 
   it("requires authentication for the profile API", async () => {

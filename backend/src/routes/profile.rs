@@ -30,6 +30,17 @@ struct ChangePasswordInput {
     confirm_password: String,
 }
 
+fn is_valid_ph_phone(phone: &str) -> bool {
+    let digits = phone.as_bytes();
+    digits.len() == 11
+        && digits.starts_with(b"09")
+        && digits.iter().all(|digit| digit.is_ascii_digit())
+}
+
+fn can_update_student_details(role: &str, input: &ProfileUpdateInput) -> bool {
+    role == "STUDENT" || (input.program.is_none() && input.section.is_none())
+}
+
 pub fn router() -> Router<AppState> {
     Router::new().route(
         "/api/profile",
@@ -68,6 +79,9 @@ async fn update_profile(
 ) -> Result<Json<serde_json::Value>> {
     let input: ProfileUpdateInput = serde_json::from_value(body)
         .map_err(|_| AppError::BadRequest("Invalid profile details".into()))?;
+    if !can_update_student_details(&auth.0.role, &input) {
+        return Err(AppError::Forbidden);
+    }
 
     // validation
     if let Some(ref name) = input.full_name {
@@ -76,16 +90,9 @@ async fn update_profile(
         }
     }
     if let Some(ref phone) = input.phone {
-        // phone can be null after transform; here empty string -> null handled below
-        if phone.len() > 32 {
-            return Err(AppError::BadRequest("Phone number is too long".into()));
-        }
-        let re_ok = phone
-            .chars()
-            .all(|c| c.is_ascii_digit() || "+()- ".contains(c));
-        if !re_ok {
+        if !phone.is_empty() && !is_valid_ph_phone(phone) {
             return Err(AppError::BadRequest(
-                "Phone may only contain digits, spaces and + ( ) -".into(),
+                "Phone number must be 11 digits starting with 09".into(),
             ));
         }
     }
@@ -110,11 +117,7 @@ async fn update_profile(
             .await?;
     }
     if let Some(v) = &input.phone {
-        let pv: Option<&str> = if v.trim().is_empty() {
-            None
-        } else {
-            Some(v.trim())
-        };
+        let pv: Option<&str> = if v.is_empty() { None } else { Some(v) };
         sqlx::query("UPDATE \"User\" SET phone=$1, \"updatedAt\"=NOW() WHERE id=$2")
             .bind(pv)
             .bind(&auth.0.sub)
@@ -178,9 +181,10 @@ async fn change_password(
     if input.current_password.is_empty() {
         return Err(AppError::BadRequest("Current password is required".into()));
     }
-    if input.new_password.len() < 8 || input.new_password.len() > 128 {
+    let new_password_length = input.new_password.chars().count();
+    if !(8..=128).contains(&new_password_length) {
         return Err(AppError::BadRequest(
-            "New password must be at least 8 characters".into(),
+            "New password must be between 8 and 128 characters".into(),
         ));
     }
     if input.new_password != input.confirm_password {
@@ -233,4 +237,48 @@ async fn change_password(
         .headers_mut()
         .insert(SET_COOKIE, cookie.parse().unwrap());
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_update_student_details, is_valid_ph_phone, ProfileUpdateInput};
+
+    #[test]
+    fn accepts_only_11_digits_starting_with_09() {
+        assert!(is_valid_ph_phone("09123456789"));
+        assert!(!is_valid_ph_phone("0912345678"));
+        assert!(!is_valid_ph_phone("091234567890"));
+        assert!(!is_valid_ph_phone("08123456789"));
+        assert!(!is_valid_ph_phone("0912345678a"));
+        assert!(!is_valid_ph_phone("+639123456789"));
+        assert!(!is_valid_ph_phone("09123456789 "));
+        assert!(!is_valid_ph_phone("09 123456789"));
+    }
+
+    #[test]
+    fn only_students_can_update_program_or_section() {
+        let class_details_update = ProfileUpdateInput {
+            full_name: None,
+            phone: None,
+            program: Some("BSIT".into()),
+            section: None,
+        };
+        let ordinary_profile_update = ProfileUpdateInput {
+            full_name: None,
+            phone: None,
+            program: None,
+            section: None,
+        };
+
+        assert!(can_update_student_details("STUDENT", &class_details_update));
+        assert!(!can_update_student_details("ADMIN", &class_details_update));
+        assert!(!can_update_student_details(
+            "SUPERADMIN",
+            &class_details_update
+        ));
+        assert!(can_update_student_details(
+            "ADMIN",
+            &ordinary_profile_update
+        ));
+    }
 }

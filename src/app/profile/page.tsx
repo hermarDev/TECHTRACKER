@@ -26,6 +26,16 @@ interface ProfileUser {
 type ProfileMode = "idle" | "success" | "error";
 type PasswordMode = "idle" | "success" | "error";
 
+function normalizeStoredPhone(value: string): string {
+  const digits = value.replace(/[\s()-]/g, "");
+  return /^09[0-9]{9}$/.test(digits) ? digits : value;
+}
+
+function formatPhone(value: string): string {
+  if (!/^09[0-9]{9}$/.test(value)) return value;
+  return `${value.slice(0, 4)}-${value.slice(4, 7)}-${value.slice(7)}`;
+}
+
 export default function ProfilePage() {
   const router = useRouter();
   const [user, setUser] = React.useState<ProfileUser | null>(null);
@@ -34,6 +44,9 @@ export default function ProfilePage() {
 
   const [fullName, setFullName] = React.useState("");
   const [phone, setPhone] = React.useState("");
+  const [phoneFocused, setPhoneFocused] = React.useState(false);
+  const [phoneInputError, setPhoneInputError] = React.useState<string | null>(null);
+  const [phoneTouched, setPhoneTouched] = React.useState(false);
   const [program, setProgram] = React.useState("");
   const [section, setSection] = React.useState("");
   const [detailsSubmitting, setDetailsSubmitting] = React.useState(false);
@@ -66,7 +79,7 @@ export default function ProfilePage() {
         if (cancelled) return;
         setUser(body.user);
         setFullName(body.user.fullName ?? "");
-        setPhone(body.user.phone ?? "");
+        setPhone(normalizeStoredPhone(body.user.phone ?? ""));
         setProgram(body.user.program ?? "");
         setSection(body.user.section ?? "");
       } catch {
@@ -79,15 +92,42 @@ export default function ProfilePage() {
   }, [reloadKey, router]);
 
   const isStudent = user?.role === "STUDENT";
+  const savedPhone = normalizeStoredPhone(user?.phone ?? "");
+  const phoneChanged = Boolean(user && phone !== savedPhone);
+  const phoneFormatValid = phone.length === 0 || /^09[0-9]{9}$/.test(phone);
+  const phoneValid = (!phoneChanged || phoneFormatValid) && !phoneInputError;
+  const phoneFieldError = phoneTouched
+    ? phoneInputError ?? (
+        phone.length > 0 && !phoneFormatValid
+          ? phoneChanged
+            ? "Enter exactly 11 digits starting with 09."
+            : "Saved number uses an older format. Enter 11 digits starting with 09 to replace it."
+          : null
+      )
+    : null;
+  const fullNameLength = fullName.trim().length;
+  const programLength = program.trim().length;
+  const sectionLength = section.trim().length;
   const detailsDirty = Boolean(user && (
     fullName.trim() !== user.fullName.trim() ||
-    phone.trim() !== (user.phone ?? "") ||
+    phone !== savedPhone ||
     (isStudent && (program.trim() !== (user.program ?? "") || section.trim() !== (user.section ?? "")))
   ));
-  const detailsValid = fullName.trim().length > 0 && (!isStudent || (program.trim().length > 0 && section.trim().length > 0));
+  const detailsValid =
+    fullNameLength >= 2 && fullNameLength <= 120 &&
+    phoneValid &&
+    (!isStudent || (
+      programLength >= 2 && programLength <= 40 &&
+      sectionLength >= 1 && sectionLength <= 40
+    ));
 
   const handleDetailsSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!detailsValid) {
+      setDetailsMode("error");
+      setDetailsMessage("Review the profile details and phone number format.");
+      return;
+    }
     setDetailsSubmitting(true);
     setDetailsMode("idle");
     setDetailsMessage("");
@@ -97,7 +137,7 @@ export default function ProfilePage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           fullName,
-          phone,
+          ...(phoneChanged ? { phone } : {}),
           ...(isStudent ? { program, section } : {}),
         }),
       });
@@ -120,7 +160,7 @@ export default function ProfilePage() {
           ? {
               ...prev,
               fullName: fullName.trim(),
-              phone: phone.trim() || null,
+              ...(phoneChanged ? { phone: phone.trim() || null } : {}),
               ...(isStudent ? { program: program.trim() || null, section: section.trim() || null } : {}),
             }
           : prev
@@ -140,14 +180,19 @@ export default function ProfilePage() {
 
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (newPassword.length < 8) {
+    if (newPassword.length < 8 || newPassword.length > 128) {
       setPasswordMode("error");
-      setPasswordMessage("Use at least 8 characters for your new password.");
+      setPasswordMessage("Use 8–128 characters for your new password.");
       return;
     }
     if (newPassword !== confirmPassword) {
       setPasswordMode("error");
       setPasswordMessage("The new password and confirmation do not match.");
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordMode("error");
+      setPasswordMessage("The new password must differ from your current password.");
       return;
     }
     setPasswordSubmitting(true);
@@ -220,8 +265,10 @@ export default function ProfilePage() {
       };
 
   const hasMinLength = newPassword.length >= 8;
+  const hasMaxLength = newPassword.length <= 128;
   const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
-  const passwordValid = currentPassword.length > 0 && hasMinLength && passwordsMatch;
+  const passwordDiffers = newPassword.length > 0 && newPassword !== currentPassword;
+  const passwordValid = currentPassword.length > 0 && hasMinLength && hasMaxLength && passwordsMatch && passwordDiffers;
 
   return (
     <AppShell
@@ -272,9 +319,13 @@ export default function ProfilePage() {
                   autoComplete="name"
                   className="min-h-11"
                   required
+                  minLength={2}
+                  maxLength={120}
+                  aria-describedby="full-name-help"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                 />
+                <p id="full-name-help" className="text-xs text-muted-foreground">Enter 2–120 characters.</p>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
@@ -290,9 +341,39 @@ export default function ProfilePage() {
                     className="min-h-11"
                     type="tel"
                     autoComplete="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    inputMode="numeric"
+                    pattern="09[0-9]{9}|09[0-9]{2}-[0-9]{3}-[0-9]{4}"
+                    minLength={11}
+                    maxLength={13}
+                    title="Enter 11 digits starting with 09; hyphens are for display only."
+                    aria-invalid={Boolean(phoneFieldError)}
+                    aria-describedby="phone-help"
+                    value={phoneFocused ? phone : formatPhone(phone)}
+                    onFocus={() => setPhoneFocused(true)}
+                    onBlur={() => {
+                      setPhoneFocused(false);
+                      setPhoneTouched(true);
+                    }}
+                    onChange={(e) => {
+                      const nextPhone = e.target.value;
+                      const digits = nextPhone.replaceAll("-", "");
+                      const isDigits = /^[0-9]*$/.test(nextPhone);
+                      const isGrouped = nextPhone === formatPhone(digits);
+                      if ((!isDigits && !isGrouped) || digits.length > 11) {
+                        setPhoneInputError("Use digits only. Enter 11 digits starting with 09.");
+                        return;
+                      }
+                      setPhone(digits);
+                      setPhoneInputError(null);
+                    }}
                   />
+                  <p
+                    id="phone-help"
+                    role={phoneFieldError ? "alert" : undefined}
+                    className={phoneFieldError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
+                  >
+                    {phoneFieldError ?? "Optional. Enter 11 digits starting with 09; shown as 0917-555-0101."}
+                  </p>
                 </div>
               </div>
               {isStudent && (
@@ -320,9 +401,13 @@ export default function ProfilePage() {
                         autoComplete="off"
                         className="min-h-11"
                         required
+                        minLength={2}
+                        maxLength={40}
+                        aria-describedby="program-help"
                         value={program}
                         onChange={(e) => setProgram(e.target.value)}
                       />
+                      <p id="program-help" className="text-xs text-muted-foreground">Enter 2–40 characters.</p>
                     </div>
                   </div>
                   <div className="space-y-2">
@@ -333,9 +418,13 @@ export default function ProfilePage() {
                       autoComplete="off"
                       className="min-h-11"
                       required
+                      minLength={1}
+                      maxLength={40}
+                      aria-describedby="section-help"
                       value={section}
                       onChange={(e) => setSection(e.target.value)}
                     />
+                    <p id="section-help" className="text-xs text-muted-foreground">Enter 1–40 characters.</p>
                   </div>
                 </>
               )}
@@ -357,8 +446,8 @@ export default function ProfilePage() {
               Change Password
             </CardTitle>
             <CardDescription>
-              Your current password is required. The new password must be at least 8 characters and
-              match the confirmation.
+              Your current password is required. The new password must be 8–128 characters, differ
+              from your current password, and match the confirmation.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -395,6 +484,8 @@ export default function ProfilePage() {
                 label="New password"
                 required
                 autoComplete="new-password"
+                minLength={8}
+                maxLength={128}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
@@ -403,13 +494,19 @@ export default function ProfilePage() {
                 label="Confirm new password"
                 required
                 autoComplete="new-password"
+                minLength={8}
+                maxLength={128}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
               <ul className="space-y-1 text-xs" aria-label="Password requirements">
-                <li className={hasMinLength ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                <li className={hasMinLength && hasMaxLength ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>At least 8 characters</span>
+                  <span>8–128 characters</span>
+                </li>
+                <li className={passwordDiffers ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Different from your current password</span>
                 </li>
                 <li className={passwordsMatch ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
