@@ -169,6 +169,14 @@ export default function MessagesPage() {
       }
       setMe(meBody.user);
       if (meBody.user.role === "STUDENT") setPickerMode("DIRECT");
+      if (meBody.user.role === "SUPERADMIN") {
+        setUnread(0);
+        setConversations([]);
+        setConversationTotal(0);
+        setSelectedId(null);
+        setThreadHistoryById({});
+        return;
+      }
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
         if (notifRes.ok) {
@@ -513,6 +521,18 @@ export default function MessagesPage() {
           <CircleAlert />
           <AlertTitle>Messages unavailable</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      </AppShell>
+    );
+  }
+
+  if (me.role === "SUPERADMIN") {
+    return (
+      <AppShell user={me} unreadNotifications={unread} title="Messages">
+        <Alert role="status">
+          <CircleAlert />
+          <AlertTitle>Messaging unavailable</AlertTitle>
+          <AlertDescription>SuperAdmin accounts do not have access to conversations.</AlertDescription>
         </Alert>
       </AppShell>
     );

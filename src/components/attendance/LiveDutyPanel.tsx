@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { formatMandaueTime, formatShiftRange } from "@/lib/time";
@@ -82,6 +83,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   const [error, setError] = React.useState<string | null>(null);
   const [scheduleLabel, setScheduleLabel] = React.useState<string | null>(null);
   const [idleOnly, setIdleOnly] = React.useState(false);
+  const [periodFilter, setPeriodFilter] = React.useState<"TODAY" | "PRIOR_DAY">("TODAY");
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const [page, setPage] = React.useState(1);
@@ -239,7 +241,10 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
     }
   };
 
-  const filteredItems = (data?.items ?? []).filter((item) => {
+  const periodItems = (data?.items ?? []).filter((item) => periodFilter === "TODAY" ? !item.isPriorDay : item.isPriorDay);
+  const activeTodayCount = (data?.items ?? []).filter((item) => !item.isPriorDay).length;
+  const priorDayUnclosedCount = (data?.items ?? []).filter((item) => item.isPriorDay).length;
+  const filteredItems = periodItems.filter((item) => {
     const query = search.trim().toLowerCase();
     if (!query) return true;
     return [item.student.fullName, item.student.studentIdNo ?? "", item.batch.name, item.batch.section]
@@ -248,7 +253,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const visibleItems = filteredItems.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const canMessageStudents = role === "ADMIN" || role === "SUPERADMIN";
+  const canMessageStudents = role === "ADMIN";
 
   const columns: ResponsiveTableColumn<LiveDutyItem>[] = [
     {
@@ -348,7 +353,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
       title="Live duty"
       description={data ? `Shift date ${data.shiftDate} · Last checked ${formatMandaueTime(data.serverTime)} Mandaue` : "Students currently timed in."}
       action={
-        <Button type="button" variant="outline" onClick={() => void refreshFromButton()} disabled={isRefreshing}>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void refreshFromButton()} disabled={isRefreshing}>
           <RefreshCw className={`size-4 motion-reduce:animate-none ${isRefreshing ? "animate-spin" : ""}`} aria-hidden="true" />
           Refresh
         </Button>
@@ -373,10 +378,20 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
           </dl>
 
           <div className="flex min-w-0 flex-col gap-3">
+            <Tabs value={periodFilter} onValueChange={(value) => {
+              setPeriodFilter(value as "TODAY" | "PRIOR_DAY");
+              setPage(1);
+            }} className="min-w-0">
+              <TabsList className="grid h-auto w-full grid-cols-2 sm:w-fit">
+                <TabsTrigger value="TODAY" className="min-h-11">Active today <span className="font-mono tabular-ledger">{activeTodayCount}</span></TabsTrigger>
+                <TabsTrigger value="PRIOR_DAY" className="min-h-11">Prior-day unclosed <span className="font-mono tabular-ledger">{priorDayUnclosedCount}</span></TabsTrigger>
+              </TabsList>
+            </Tabs>
             <div role="group" aria-label="Filter by schedule" className="flex min-w-0 flex-wrap gap-2">
               <Button
                 type="button"
                 variant={scheduleLabel === null ? "default" : "outline"}
+                className="min-h-11"
                 aria-pressed={scheduleLabel === null}
                 onClick={() => { setPage(1); setScheduleLabel(null); }}
               >
@@ -387,7 +402,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                   key={schedule.label}
                   type="button"
                   variant={scheduleLabel === schedule.label ? "default" : "outline"}
-                  className="max-w-full whitespace-normal text-left"
+                  className="min-h-11 max-w-full whitespace-normal text-left"
                   aria-pressed={scheduleLabel === schedule.label}
                   onClick={() => { setPage(1); setScheduleLabel(schedule.label); }}
                 >
@@ -401,6 +416,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
               <Button
                 type="button"
                 variant={idleOnly ? "secondary" : "outline"}
+                className="min-h-11"
                 aria-pressed={idleOnly}
                 onClick={() => { setPage(1); setIdleOnly((current) => !current); }}
               >
@@ -416,15 +432,15 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
             />
 
             <ResponsiveTable
-              caption="Students currently on duty"
+              caption={periodFilter === "TODAY" ? "Students active today" : "Prior-day unclosed student shifts"}
               columns={columns}
               rows={visibleItems}
               getRowKey={(item) => item.attendanceId}
               emptyState={
                 <EmptyState
                   kind={scheduleLabel !== null || idleOnly || search.trim() ? "filtered" : "empty"}
-                  title={scheduleLabel !== null || idleOnly || search.trim() ? "No matching students on duty" : "No students on duty"}
-                  description={scheduleLabel !== null || idleOnly || search.trim() ? "Change or clear the search and duty filters." : "Active shifts will appear here."}
+                  title={scheduleLabel !== null || idleOnly || search.trim() ? "No matching students in this duty view" : periodFilter === "TODAY" ? "No students active today" : "No prior-day shifts remain unclosed"}
+                  description={scheduleLabel !== null || idleOnly || search.trim() ? "Change or clear the search and duty filters." : periodFilter === "TODAY" ? "Students with active shifts today will appear here." : "Unclosed shifts from the prior day will appear here."}
                 />
               }
             />

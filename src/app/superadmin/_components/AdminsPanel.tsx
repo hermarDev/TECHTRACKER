@@ -3,12 +3,13 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import * as React from "react";
 import { toast } from "sonner";
-import { CircleAlert, KeyRound, Pencil, Plus, Power, Search, UserCog } from "lucide-react";
+import { CircleAlert, KeyRound, Pencil, Plus, Power, UserCog } from "lucide-react";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
 import { PasswordInput } from "@/components/shell/PasswordInput";
 import { FloatingInput } from "@/components/shell/FloatingInput";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,10 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
   const [search, setSearch] = React.useState("");
+  const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [createDraft, setCreateDraft] = React.useState({ fullName: "", email: "", password: "", phone: "" });
   const [createError, setCreateError] = React.useState<string | null>(null);
@@ -37,27 +41,44 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   const [toggleBusy, setToggleBusy] = React.useState(false);
   const [editDraft, setEditDraft] = React.useState({ fullName: "", email: "", phone: "" });
   const [editError, setEditError] = React.useState<string | null>(null);
-  const [editFieldErrors, setEditFieldErrors] = React.useState({ fullName: "" });
+  const [editFieldErrors, setEditFieldErrors] = React.useState({ fullName: "", email: "" });
   const [editBusy, setEditBusy] = React.useState(false);
-
-  const load = React.useCallback(async (targetPage: number, targetSize: number) => {
-    const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
-    if (search.trim()) params.set("search", search.trim());
-    if (statusFilter) params.set("status", statusFilter);
-    const { ok, body } = await jsonFetch<{ data: AdminRow[]; total: number }>(`/api/superadmin/admins?${params}`);
-    if (!ok) {
-      toast.error(body.error ?? "Admin accounts could not be loaded.");
-      return;
-    }
-    setRows(body.data ?? []);
-    setTotal(body.total ?? 0);
-  }, [search, statusFilter]);
+  const [detail, setDetail] = React.useState<AdminRow | null>(null);
 
   React.useEffect(() => {
-    const loadData = async () => {
-      void load(page, pageSize);
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const load = React.useCallback(async (targetPage: number, targetSize: number, signal?: AbortSignal) => {
+    setLoading(true);
+    setLoadError(null);
+    const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
+    if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
+    if (statusFilter) params.set("status", statusFilter);
+    try {
+      const { ok, body } = await jsonFetch<{ data: AdminRow[]; total: number }>(`/api/superadmin/admins?${params}`, { signal });
+      if (!ok) {
+        setLoadError(body.error ?? "Admin accounts could not be loaded.");
+        return;
+      }
+      setRows(body.data ?? []);
+      setTotal(body.total ?? 0);
+    } catch (cause) {
+      if (cause instanceof Error && cause.name === "AbortError") return;
+      setLoadError("Admin accounts could not be loaded. Check your connection and retry.");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [debouncedSearch, statusFilter]);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void load(page, pageSize, controller.signal), 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
     };
-    loadData();
   }, [load, page, pageSize]);
 
   const createAdmin = async () => {
@@ -95,9 +116,12 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
 
   const saveEdit = async () => {
     if (!editing) return;
-    const fullNameError = editDraft.fullName.trim().length < 2 ? "Full name must be at least 2 characters." : "";
-    setEditFieldErrors({ fullName: fullNameError });
-    if (fullNameError) return;
+    const fieldErrors = {
+      fullName: editDraft.fullName.trim().length < 2 ? "Full name must be at least 2 characters." : "",
+      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editDraft.email.trim()) ? "" : "Enter a valid email address.",
+    };
+    setEditFieldErrors(fieldErrors);
+    if (fieldErrors.fullName || fieldErrors.email) return;
     setEditBusy(true);
     setEditError(null);
     const { ok, body } = await jsonFetch<{ admin: AdminRow }>("/api/superadmin/admins", {
@@ -116,7 +140,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       return;
     }
     toast.success("Admin account details saved.");
-    setEditFieldErrors({ fullName: "" });
+    setEditFieldErrors({ fullName: "", email: "" });
     setEditing(null);
     void load(page, pageSize);
   };
@@ -138,7 +162,19 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   };
 
   const columns: ResponsiveTableColumn<AdminRow>[] = [
-    { key: "admin", header: "Admin", rowHeader: true, render: (admin) => <div><p className="font-medium">{admin.fullName}</p><p className="text-xs text-muted-foreground">{admin.email}</p></div> },
+    { key: "admin", header: "Admin", rowHeader: true, render: (admin) => (
+      <Button
+        type="button"
+        variant="ghost"
+        className="h-auto min-h-11 min-w-0 max-w-full justify-start whitespace-normal p-2 text-left"
+        onClick={() => setDetail(admin)}
+      >
+        <span className="min-w-0 break-words">
+          <span className="block font-medium">{admin.fullName}</span>
+          <span className="block break-all text-xs font-normal text-muted-foreground">{admin.email}</span>
+        </span>
+      </Button>
+    ) },
     { key: "batches", header: "Batches", render: (admin) => <span className="tabular-ledger">{admin.coordinatedBatches}</span> },
     { key: "rooms", header: "Rooms", render: (admin) => <span className="tabular-ledger">{admin.assignedRooms}</span> },
     { key: "status", header: "Status", render: (admin) => <StatusBadge status={admin.status} /> },
@@ -170,20 +206,17 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           <UserCog className="size-4 text-muted-foreground" />
           Coordinator (Admin) accounts
         </h3>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs text-muted-foreground [&>span]:min-w-0 [&>span]:max-w-full [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
-          <span className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2" />
-            <input
-              aria-label="Search admins"
-              value={search}
-              onChange={(e) => {
-                setPage(1);
-                setSearch(e.target.value);
-              }}
-              placeholder="Search name or email..."
-              className="min-h-11 w-full rounded-md border border-input bg-background pl-7 pr-2 text-xs"
-            />
-          </span>
+      </div>
+
+      <DataTableToolbar
+        search={search}
+        onSearchChange={(value) => {
+          setPage(1);
+          setSearch(value);
+        }}
+        searchPlaceholder="Search name or email"
+        searchLabel="Search admins by name or email"
+        filters={(
           <Select
             items={[
               { value: "ALL", label: "All statuses" },
@@ -196,7 +229,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               setStatusFilter(value === "ALL" ? "" : (value ?? ""));
             }}
           >
-            <SelectTrigger size="sm" className="min-h-11 w-36" aria-label="Filter admin status">
+            <SelectTrigger size="sm" className="min-h-11 w-full sm:w-36" aria-label="Filter admin status">
               <SelectValue placeholder="All statuses" />
             </SelectTrigger>
             <SelectContent>
@@ -205,14 +238,26 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
             </SelectContent>
           </Select>
+        )}
+        actions={(
           <Button type="button" size="sm" className="min-h-11" onClick={() => setCreateOpen(true)}>
             <Plus className="size-4" />
             New Admin
           </Button>
-        </div>
-      </div>
+        )}
+      />
 
-      {rows.length === 0 ? (
+      {loadError && rows.length > 0 && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+      {loading && rows.length === 0 ? (
+        <EmptyState kind="loading" title="Loading admin accounts" />
+      ) : loadError && rows.length === 0 ? (
+        <EmptyState
+          kind="error"
+          title="Admin accounts could not be loaded"
+          description={loadError}
+          action={<Button type="button" variant="outline" className="min-h-11" onClick={() => void load(page, pageSize)}>Retry</Button>}
+        />
+      ) : rows.length === 0 ? (
         <EmptyState kind={search || statusFilter ? "filtered" : "empty"} title={search || statusFilter ? "No admin accounts match these filters" : "No coordinator accounts"} />
       ) : (
         <ResponsiveTable caption="Coordinator admin accounts" rows={rows} columns={columns} getRowKey={(admin) => admin.id} />
@@ -296,7 +341,10 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               id="edit-admin-name"
               label="Full name"
               value={editDraft.fullName}
-              onChange={(e) => setEditDraft((d) => ({ ...d, fullName: e.target.value }))}
+              onChange={(e) => {
+                setEditDraft((d) => ({ ...d, fullName: e.target.value }));
+                setEditFieldErrors((current) => ({ ...current, fullName: "" }));
+              }}
               error={editFieldErrors.fullName}
             />
             <FloatingInput
@@ -304,7 +352,11 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               label="Email"
               type="email"
               value={editDraft.email}
-              onChange={(e) => setEditDraft((d) => ({ ...d, email: e.target.value }))}
+              onChange={(e) => {
+                setEditDraft((d) => ({ ...d, email: e.target.value }));
+                setEditFieldErrors((current) => ({ ...current, email: "" }));
+              }}
+              error={editFieldErrors.email}
             />
             <FloatingInput
               id="edit-admin-phone"
@@ -343,7 +395,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
         }
         description={
           pendingToggle?.status === "ACTIVE"
-            ? "This coordinator will immediately lose access to TechTracker until reactivated."
+            ? `This coordinator will immediately lose access to TechTracker. Affects ${pendingToggle.coordinatedBatches} ${pendingToggle.coordinatedBatches === 1 ? "batch" : "batches"} and ${pendingToggle.assignedRooms} ${pendingToggle.assignedRooms === 1 ? "room" : "rooms"}.`
             : "This coordinator will regain access to TechTracker."
         }
         confirmLabel={pendingToggle?.status === "ACTIVE" ? "Deactivate account" : "Reactivate account"}
@@ -361,6 +413,50 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           }
         }}
       />
+
+      <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Coordinator details</DialogTitle>
+            <DialogDescription>Account scope and status for this coordinator.</DialogDescription>
+          </DialogHeader>
+          {detail && (
+            <dl className="grid min-w-0 gap-3 rounded-xl border border-border p-4 text-sm sm:grid-cols-2">
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-medium text-muted-foreground">Name</dt>
+                <dd className="break-words font-medium">{detail.fullName}</dd>
+              </div>
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-medium text-muted-foreground">Email</dt>
+                <dd className="break-all">{detail.email}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">Phone</dt>
+                <dd className="break-words">{detail.phone ?? "—"}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">Status</dt>
+                <dd><StatusBadge status={detail.status} /></dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">Coordinated batches</dt>
+                <dd className="tabular-ledger">{detail.coordinatedBatches}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">Assigned rooms</dt>
+                <dd className="tabular-ledger">{detail.assignedRooms}</dd>
+              </div>
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-medium text-muted-foreground">Account created</dt>
+                <dd className="tabular-ledger">{formatDateTime(detail.createdAt)}</dd>
+              </div>
+            </dl>
+          )}
+          <div className="flex justify-end">
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setDetail(null)}>Close</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
