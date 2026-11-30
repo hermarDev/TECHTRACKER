@@ -5,10 +5,12 @@ import Link from "next/link";
 import {
   AlertCircle,
   Camera,
+  CameraOff,
   CheckCircle2,
   ChevronRight,
   FlipHorizontal2,
   Loader2,
+  ShieldCheck,
   Upload,
 } from "lucide-react";
 import { computeHoursProgress } from "@/lib/hours";
@@ -81,12 +83,19 @@ type ClockLoadResults = [
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const COMPACT_DATE_FORMATTER = new Intl.DateTimeFormat("en-PH", {
+  timeZone: "Asia/Manila",
+  dateStyle: "medium",
+});
 
 export interface SmartDutyClockProps {
   studentId: string;
   requiredHours?: number;
   preOjtCompleted?: boolean;
   showViewAll?: boolean;
+  showRecentAttendance?: boolean;
+  variant?: "default" | "compact";
+  sessionCount?: number;
 }
 
 async function fetchAttendanceRecords(): Promise<AttendanceRecord[]> {
@@ -159,6 +168,11 @@ function formatDuration(milliseconds: number) {
   return [hours, minutes, remainder].map((value) => String(value).padStart(2, "0")).join(":");
 }
 
+function formatCompactMandaueDate(iso: string) {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "—" : COMPACT_DATE_FORMATTER.format(date);
+}
+
 function manilaDateKey(value: string) {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Manila",
@@ -173,6 +187,9 @@ export function SmartDutyClock({
   requiredHours = 100,
   preOjtCompleted = false,
   showViewAll = true,
+  showRecentAttendance = true,
+  variant = "default",
+  sessionCount,
 }: SmartDutyClockProps) {
   const [duty, setDuty] = React.useState<CurrentDuty | null>(null);
   const [records, setRecords] = React.useState<AttendanceRecord[]>([]);
@@ -189,8 +206,16 @@ export function SmartDutyClock({
   const [captureOpen, setCaptureOpen] = React.useState(false);
   const [captureAction, setCaptureAction] = React.useState<PunchAction>("TIME_IN");
   const [cameraStream, setCameraStream] = React.useState<MediaStream | null>(null);
+  const [cameraStarting, setCameraStarting] = React.useState(false);
   const [cameraReady, setCameraReady] = React.useState(false);
-  const [mirrorCamera, setMirrorCamera] = React.useState(false);
+  const [mirrorCamera, setMirrorCamera] = React.useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("techtracker-camera-mirror") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [photoFile, setPhotoFile] = React.useState<File | null>(null);
   const [receipt, setReceipt] = React.useState<PunchReceipt | null>(null);
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false);
@@ -209,6 +234,7 @@ export function SmartDutyClock({
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     setCameraStream(null);
+    setCameraStarting(false);
     setCameraReady(false);
   }, []);
 
@@ -280,7 +306,10 @@ export function SmartDutyClock({
   React.useEffect(() => {
     if (!cameraStream || !videoRef.current) return;
     videoRef.current.srcObject = cameraStream;
-    void videoRef.current.play().catch(() => setCameraError("Camera preview could not start. Retry or upload a photo instead."));
+    void videoRef.current.play().catch(() => {
+      setCameraReady(false);
+      setCameraError("Camera preview could not start. Retry or upload a photo instead.");
+    });
   }, [cameraStream]);
 
   const serverNow = serverSnapshot
@@ -331,6 +360,7 @@ export function SmartDutyClock({
     const requestId = cameraRequestRef.current + 1;
     cameraRequestRef.current = requestId;
     setCameraError(null);
+    setCameraStarting(false);
     setCameraReady(false);
     stopCamera();
     const currentRequestId = cameraRequestRef.current;
@@ -338,6 +368,7 @@ export function SmartDutyClock({
       setCameraError("Camera access is unavailable in this browser. Upload a photo instead.");
       return;
     }
+    setCameraStarting(true);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
@@ -347,8 +378,10 @@ export function SmartDutyClock({
       }
       streamRef.current = stream;
       setCameraStream(stream);
+      setCameraStarting(false);
     } catch {
       if (currentRequestId === cameraRequestRef.current) {
+        setCameraStarting(false);
         setCameraError("Camera access was blocked or unavailable. Allow camera access or upload a photo instead.");
       }
     }
@@ -537,7 +570,11 @@ export function SmartDutyClock({
         return;
       }
       const photo = new File([captured], "attendance-evidence.jpg", { type: "image/jpeg" });
-      await confirmPunch(captureAction, photo);
+      const confirmed = await confirmPunch(captureAction, photo);
+      if (!confirmed) {
+        setPhotoFile(photo);
+        stopCamera();
+      }
     } catch {
       setCameraError("Camera capture failed. Retry or upload a photo instead.");
     } finally {
@@ -574,7 +611,7 @@ export function SmartDutyClock({
       ? "Shift completed"
       : "Time In";
   const captureLabel = isOnDuty ? "Capture & Time Out" : "Capture & Time In";
-  const uploadSubmitLabel = isOnDuty ? "Use Photo & Time Out" : "Use Photo & Time In";
+  const uploadSubmitLabel = isOnDuty ? "Upload & Time Out" : "Upload & Time In";
   const lockReasons = [
     progress.remainingHours > 0 ? progress.remainingHours.toFixed(2) + " credited hours remaining" : "",
     !allAssignedTasksAccepted ? "Assigned tasks still need acceptance" : "",
@@ -586,13 +623,13 @@ export function SmartDutyClock({
       data-testid="smart-duty-clock"
       className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-xs"
     >
-      <div className="grid min-w-0 lg:grid-cols-[minmax(17rem,0.82fr)_minmax(0,1.18fr)]">
-        <div className="min-w-0 p-4 sm:p-5 lg:border-r lg:border-border lg:p-6">
+      <div className={`grid min-w-0 ${variant === "compact" ? "grid-cols-1" : "lg:grid-cols-[minmax(17rem,0.82fr)_minmax(0,1.18fr)]"}`}>
+        <div className={`min-w-0 ${variant === "compact" ? "p-3 sm:p-4" : "p-4 sm:p-5 lg:border-r lg:border-border lg:p-6"}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold">Today’s duty</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                {duty ? formatMandaueDate(duty.shiftDate) : "Server-aligned shift status"}
+                {duty ? (variant === "compact" ? formatCompactMandaueDate(duty.shiftDate) : formatMandaueDate(duty.shiftDate)) : variant === "compact" ? "Shift status" : "Server-aligned shift status"}
               </p>
             </div>
             <span
@@ -625,8 +662,8 @@ export function SmartDutyClock({
             </div>
           ) : (
             <>
-              <div className="mt-7 text-center">
-                <p className="font-mono text-4xl font-semibold tracking-tight tabular-ledger text-foreground" data-testid="smart-duty-time">
+              <div className={`${variant === "compact" ? "mt-3 text-left" : "mt-7 text-center"}`}>
+                <p className={`font-mono ${variant === "compact" ? "text-2xl" : "text-4xl"} font-semibold tracking-tight tabular-ledger text-foreground`} data-testid="smart-duty-time">
                   {serverClockLabel}
                 </p>
                 <p className="mt-1 text-sm text-muted-foreground">Philippine time · confirmed by server</p>
@@ -643,7 +680,7 @@ export function SmartDutyClock({
                 )}
               </div>
 
-              <div className="mt-6 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
+              <div className={`${variant === "compact" ? "mt-3" : "mt-6"} rounded-lg border border-border bg-muted/40 px-3.5 py-3`}>
                 <div className="flex min-w-0 items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold" data-testid="smart-duty-shift">
@@ -670,7 +707,7 @@ export function SmartDutyClock({
               </div>
 
               {duty.warning && (
-                <p className="mt-3 rounded-lg border border-warning-surface/35 bg-warning-surface/10 px-3 py-2.5 text-sm text-warning" role="status" data-testid="smart-duty-warning">
+                <p className={`${variant === "compact" ? "mt-2 px-3 py-2 text-xs" : "mt-3 px-3 py-2.5 text-sm"} rounded-lg border border-warning-surface/35 bg-warning-surface/10 text-warning`} role="status" data-testid="smart-duty-warning">
                   {duty.warning}
                 </p>
               )}
@@ -728,7 +765,7 @@ export function SmartDutyClock({
                   </div>
                 </div>
               ) : (
-                <div className="mt-5 space-y-2.5">
+                <div className={`${variant === "compact" ? "mt-3" : "mt-5"} space-y-2.5`}>
                   <Button
                     type="button"
                     className="min-h-12 w-full sm:min-h-12"
@@ -758,25 +795,47 @@ export function SmartDutyClock({
           )}
         </div>
 
-        <div className="min-w-0 border-t border-border lg:border-t-0">
+        <div className={`min-w-0 border-t border-border ${variant === "compact" ? "" : "lg:border-t-0"}`}>
+          {variant === "compact" ? (
+            <section aria-label="Attendance summary" className="p-3 sm:p-4" data-testid="smart-duty-progress">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
+                  <p className="text-xs text-muted-foreground">Credited</p>
+                  <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.creditedHours.toFixed(2)}h` : "—"}</p>
+                </div>
+                <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
+                  <p className="text-xs text-muted-foreground">Pending</p>
+                  <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.pendingHours.toFixed(2)}h` : "—"}</p>
+                </div>
+                <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
+                  <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Sessions"}</p>
+                  <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{sessionCount === undefined ? progressReady ? `${progress.remainingHours.toFixed(2)}h` : "—" : sessionCount}</p>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                <p className="text-xs text-muted-foreground" data-testid="smart-duty-lock-reason">
+                  {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? "Required hours and task acceptance complete." : progress.remainingHours > 0 ? `${progress.remainingHours.toFixed(2)}h remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
+                </p>
+                {isAccreditationUnlocked ? (
+                  <a href={`/api/attendance/accreditation-pdf?studentId=${encodeURIComponent(studentId)}`} className={buttonVariants({ variant: "outline", className: "min-h-11" })} data-testid="smart-duty-accreditation-link">Download log</a>
+                ) : progressReady && progress.remainingHours <= 0 && !allAssignedTasksAccepted ? (
+                  <Link href="/tasks" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Review tasks</Link>
+                ) : <Button type="button" variant="outline" className="min-h-11" disabled title="Accreditation unlocks after the credited-hour requirement and task acceptance are complete.">Accreditation PDF locked</Button>}
+              </div>
+            </section>
+          ) : (
+            <>
           <section aria-label="Pre-OJT progress" className="p-4 sm:p-5 lg:p-6" data-testid="smart-duty-progress">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-sm font-semibold">Pre-OJT progress</h3>
-              <p className="font-mono text-sm font-semibold tabular-ledger">
-                {progress.creditedHours.toFixed(2)} / {progress.requiredHours.toFixed(0)} hrs
-              </p>
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Pre-OJT hour summary">
+              <div className="min-w-0 border-r border-border pr-2"><p className="text-xs text-muted-foreground">Credited</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.creditedHours.toFixed(2)} hrs` : "—"}</p></div>
+              <div className="min-w-0 border-r border-border px-2"><p className="text-xs text-muted-foreground">Pending</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.pendingHours.toFixed(2)} hrs` : "—"}</p></div>
+              <div className="min-w-0 pl-2"><p className="text-xs text-muted-foreground">Remaining</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.remainingHours.toFixed(2)} hrs` : "—"}</p></div>
             </div>
             {progressReady ? (
-              <>
-                <Progress value={progress.percentCredited} className="mt-3 h-2.5 w-full" aria-label="Credited hours toward the Pre-OJT requirement" />
-                <div className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                  <span>{progress.creditedHours.toFixed(2)} hrs credited</span>
-                  <span>{progress.pendingHours.toFixed(2)} hrs pending review</span>
-                </div>
-                <p className="mt-3 text-xs text-muted-foreground">
-                  {progress.remainingHours.toFixed(2)} credited hours remaining
-                </p>
-              </>
+              <Progress value={progress.percentCredited} className="mt-3 h-2.5 w-full" aria-label="Credited hours toward the Pre-OJT requirement" />
             ) : (
               <p className="mt-3 text-sm text-muted-foreground" role="status">{progressError ?? "Loading attendance and task totals…"}</p>
             )}
@@ -794,7 +853,7 @@ export function SmartDutyClock({
                         : "Finish all assigned tasks and meet your credited-hour requirement."}
                 </p>
               </div>
-              {isAccreditationUnlocked ? (
+                {isAccreditationUnlocked ? (
                 <a
                   href={"/api/attendance/accreditation-pdf?studentId=" + encodeURIComponent(studentId)}
                   className={buttonVariants({ variant: "outline", className: "min-h-11" })}
@@ -802,7 +861,11 @@ export function SmartDutyClock({
                 >
                   Download log <ChevronRight className="size-4" aria-hidden="true" />
                 </a>
-              ) : (
+                ) : progressReady && progress.remainingHours <= 0 && !allAssignedTasksAccepted ? (
+                  <Link href="/tasks" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>
+                    Review outstanding tasks <ChevronRight className="size-4" aria-hidden="true" />
+                  </Link>
+                ) : (
                 <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" disabled title="Accreditation unlocks after the credited-hour requirement and task acceptance are complete.">
                   Locked
                 </Button>
@@ -810,7 +873,7 @@ export function SmartDutyClock({
             </div>
           </section>
 
-          <section aria-label="Recent attendance" className="border-t border-border p-4 sm:p-5 lg:p-6" data-testid="smart-duty-recent-records">
+          {showRecentAttendance && <section aria-label="Recent attendance" className="border-t border-border p-4 sm:p-5 lg:p-6" data-testid="smart-duty-recent-records">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold">Recent attendance</h3>
               {showViewAll && (
@@ -846,89 +909,146 @@ export function SmartDutyClock({
                 ))}
               </ul>
             )}
-          </section>
+          </section>}
+            </>
+          )}
         </div>
       </div>
 
       <Dialog open={captureOpen} onOpenChange={closeCapture}>
         <DialogContent
-          className="fixed inset-0 top-0 left-0 flex h-[100dvh] max-h-[100dvh] max-w-none -translate-x-0 -translate-y-0 flex-col gap-4 overflow-y-auto rounded-none px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl sm:p-6"
+          className="fixed inset-0 top-0 left-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-none -translate-x-0 -translate-y-0 flex-col gap-0 overflow-hidden overscroll-contain rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:right-auto sm:bottom-auto sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-[540px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl [&_[data-slot=dialog-close]]:min-h-11 [&_[data-slot=dialog-close]]:min-w-11"
           showCloseButton={!isSubmitting}
           data-testid="smart-duty-capture-dialog"
         >
-          <DialogHeader>
-            <DialogTitle>{captureAction === "TIME_IN" ? "Time-In evidence" : "Time-Out evidence"}</DialogTitle>
-            <DialogDescription>
-              {(duty?.warning ? duty.warning + " " : "") + "The preview stays on this device. Your photo is sent only when you confirm the punch."}
+          <DialogHeader className="min-w-0 shrink-0 px-4 pt-[max(1rem,env(safe-area-inset-top))] pr-14 pb-3 sm:px-6 sm:pt-5 sm:pr-14">
+            <DialogTitle
+              aria-label={captureAction === "TIME_IN" ? "Time-In evidence" : "Time-Out evidence"}
+              className="flex min-w-0 items-center gap-3 text-base font-semibold leading-tight"
+            >
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
+                <Camera className="size-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">{captureAction === "TIME_IN" ? "Time in" : "Time out"}</span>
+            </DialogTitle>
+            <DialogDescription className="min-w-0 break-words text-pretty leading-5">
+              {duty?.warning ?? "Capture your attendance evidence."}
             </DialogDescription>
           </DialogHeader>
 
-          <p className="text-xs text-muted-foreground">
-            Show your duty area, lab workstation, or event setup in the frame.
-          </p>
-
-          <div className="relative flex min-h-48 flex-1 items-center justify-center overflow-hidden rounded-lg bg-slate-950 sm:aspect-video sm:flex-none">
-            {cameraStream ? (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedData={() => setCameraReady(true)}
-                className={`h-full max-h-[55dvh] w-full object-cover sm:max-h-72 ${mirrorCamera ? "-scale-x-100" : ""}`}
-                aria-label="Live evidence camera preview"
-              />
-            ) : (
-              <div className="max-w-xs px-6 py-8 text-center text-sm text-slate-200">
-                <Camera className="mx-auto mb-3 size-8 text-slate-400" aria-hidden="true" />
-                {photoFile ? "Photo selected. Confirm below to send it." : "Allow camera access to open the live preview."}
-              </div>
-            )}
-          </div>
-
-          {cameraError && <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive" role="alert">{cameraError}</p>}
-          {submitError && <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive" role="alert">{submitError}</p>}
-          {photoError && <p className="text-sm text-destructive" role="alert">{photoError}</p>}
-          {photoFile && <p className="truncate text-sm text-muted-foreground">Selected: {photoFile.name}</p>}
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => void requestCamera()} disabled={isSubmitting || Boolean(cameraStream)}>
-                Retry camera
-              </Button>
-              {cameraStream && (
-                <Button
-                  type="button"
-                  variant={mirrorCamera ? "secondary" : "outline"}
-                  className="min-h-11 sm:min-h-11"
-                  aria-pressed={mirrorCamera}
-                  onClick={() => setMirrorCamera((current) => !current)}
-                  disabled={isSubmitting}
-                >
-                  <FlipHorizontal2 className="size-4" aria-hidden="true" />
-                  Mirror
-                </Button>
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-6 sm:pb-4">
+            <div className="relative aspect-video min-h-40 w-full shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-950 sm:h-60 sm:aspect-auto">
+              {cameraStarting ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-slate-200" role="status">
+                  <Loader2 className="size-6 animate-spin text-slate-300" aria-hidden="true" />
+                  Starting camera…
+                </div>
+              ) : cameraStream ? (
+                <>
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    onLoadedData={() => setCameraReady(true)}
+                    className={`absolute inset-0 h-full w-full object-cover ${mirrorCamera ? "-scale-x-100" : ""}`}
+                    aria-label="Live evidence camera preview"
+                  />
+                  {!cameraReady && (
+                    <div className="absolute inset-0 flex items-end justify-center bg-slate-950/55 px-4 pb-4 text-xs text-white" role="status">
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                        Starting camera…
+                      </span>
+                    </div>
+                  )}
+                  {cameraReady && (
+                    <span className="absolute top-3 left-3 inline-flex min-h-7 items-center gap-2 rounded-full border border-white/30 bg-slate-950/75 px-2.5 text-xs font-medium text-white">
+                      <span className="size-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                      Camera preview
+                    </span>
+                  )}
+                  <div className="pointer-events-none absolute inset-4" aria-hidden="true">
+                    <span className="absolute top-0 left-0 size-5 rounded-tl-sm border-t-2 border-l-2 border-white/70" />
+                    <span className="absolute top-0 right-0 size-5 rounded-tr-sm border-t-2 border-r-2 border-white/70" />
+                    <span className="absolute bottom-0 left-0 size-5 rounded-bl-sm border-b-2 border-l-2 border-white/70" />
+                    <span className="absolute right-0 bottom-0 size-5 rounded-br-sm border-r-2 border-b-2 border-white/70" />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="absolute top-3 right-3 z-10 min-h-11 min-w-11 rounded-lg border border-border bg-card p-0 shadow-xs hover:bg-muted lg:min-h-11 lg:min-w-11"
+                    aria-label="Mirror"
+                    aria-pressed={mirrorCamera}
+                    onClick={() => {
+                      const next = !mirrorCamera;
+                      setMirrorCamera(next);
+                      try {
+                        window.localStorage.setItem("techtracker-camera-mirror", String(next));
+                      } catch {
+                        // Mirroring still works for this session when browser storage is disabled.
+                      }
+                    }}
+                    disabled={isSubmitting}
+                  >
+                    <FlipHorizontal2 className="size-4" aria-hidden="true" />
+                    <span className="sr-only">Mirror</span>
+                  </Button>
+                </>
+              ) : (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-5 text-center text-sm text-slate-200">
+                  {photoFile ? (
+                    <>
+                      <Upload className="size-7 text-slate-300" aria-hidden="true" />
+                      <p className="max-w-full truncate font-medium" title={photoFile.name}>Photo selected: {photoFile.name}</p>
+                      <p className="text-xs text-slate-300">Confirm below to send it.</p>
+                    </>
+                  ) : (
+                    <>
+                      <CameraOff className="size-7 text-slate-300" aria-hidden="true" />
+                      <p className="font-medium">Camera unavailable</p>
+                      <p className="text-xs text-slate-300">Allow camera access or upload a photo.</p>
+                    </>
+                  )}
+                </div>
               )}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              onClick={() => photoInputRef.current?.click()}
-              disabled={isSubmitting}
-            >
-              <Upload className="size-4" aria-hidden="true" />
-              {photoFile ? "Choose a different photo (max 5 MB)" : "Upload instead (max 5 MB)"}
-            </Button>
+
+            {cameraError && (
+              <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 sm:flex-row sm:items-center sm:justify-between" role="alert">
+                <p className="min-w-0 flex-1 break-words text-sm text-destructive">{cameraError}</p>
+                <Button type="button" variant="outline" className="min-h-11 shrink-0" onClick={() => void requestCamera()} disabled={isSubmitting || cameraStarting}>
+                  Retry camera
+                </Button>
+              </div>
+            )}
+            {submitError && <p className="break-words rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{submitError}</p>}
+            {photoError && <p className="break-words text-sm text-destructive" role="alert">{photoError}</p>}
+
+            <div className="flex min-w-0 items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 min-w-0 flex-1 justify-start"
+                onClick={() => photoInputRef.current?.click()}
+                disabled={isSubmitting}
+              >
+                <Upload className="size-4 shrink-0" aria-hidden="true" />
+                {photoFile ? "Change photo" : "Upload photo instead"}
+              </Button>
+              <span className="shrink-0 text-xs text-muted-foreground">Max. 5 MB</span>
+            </div>
+
+            <p className="flex min-w-0 items-center gap-2 text-xs leading-5 text-muted-foreground">
+              <ShieldCheck className="size-4 shrink-0 text-success" aria-hidden="true" />
+              <span>Your photo is sent only when you confirm.</span>
+            </p>
           </div>
 
-          <DialogFooter className="sticky bottom-0 z-10 -mx-4 -mb-4 mt-auto border-t border-border bg-card px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:mx-0 sm:mb-0 sm:mt-0 sm:border-0 sm:bg-transparent sm:p-0">
-            <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={() => closeCapture(false)} disabled={isSubmitting}>
-              Cancel
-            </Button>
+          <DialogFooter className="mx-0 mb-0 w-full shrink-0 flex-col gap-2 rounded-none border-0 bg-transparent px-4 pt-0 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-col sm:rounded-b-xl sm:px-6 sm:pb-5">
             <Button
               type="button"
-              className="min-h-11 sm:min-h-11"
+              className="h-12 min-h-12 w-full sm:min-h-12"
               data-testid="smart-duty-capture-confirm"
               onClick={() => {
                 if (photoFile) void submitSelectedPhoto(captureAction);
@@ -938,6 +1058,9 @@ export function SmartDutyClock({
             >
               {isSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Camera className="size-4" aria-hidden="true" />}
               {isSubmitting ? "Recording…" : photoFile ? uploadSubmitLabel : captureLabel}
+            </Button>
+            <Button type="button" variant="ghost" className="min-h-11 w-full" onClick={() => closeCapture(false)} disabled={isSubmitting}>
+              Cancel
             </Button>
           </DialogFooter>
         </DialogContent>

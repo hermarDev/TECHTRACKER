@@ -39,6 +39,7 @@ type Room = { id: string; name: string; building: string; units: RoomUnit[] };
 type DraftItem = {
   condition: Condition;
   remarks: string;
+  reviewed?: boolean;
   photoKey?: string;
   photoName?: string;
 };
@@ -60,6 +61,8 @@ export default function RoomChecklistPage() {
   const [roomError, setRoomError] = React.useState<string | null>(null);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [photoErrors, setPhotoErrors] = React.useState<Record<string, string>>({});
+  const [unitFilter, setUnitFilter] = React.useState<"ALL" | "FLAGGED_INCOMPLETE">("ALL");
+  const [selectedUnitId, setSelectedUnitId] = React.useState<string | null>(null);
   const [submitted, setSubmitted] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
@@ -67,6 +70,7 @@ export default function RoomChecklistPage() {
   const uploadingUnitsRef = React.useRef<Set<string>>(new Set());
   const submittingRef = React.useRef(false);
   const remarksRefs = React.useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const conditionRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
 
   const setUnitUploading = (unitId: string, uploading: boolean) => {
     const next = new Set(uploadingUnitsRef.current);
@@ -133,7 +137,7 @@ export default function RoomChecklistPage() {
 
   const itemFor = React.useCallback(
     (unit: RoomUnit): DraftItem =>
-      draft.values.items[unit.id] ?? { condition: unit.condition as Condition, remarks: "" },
+      draft.values.items[unit.id] ?? { condition: unit.condition as Condition, remarks: "", reviewed: false },
     [draft.values.items],
   );
 
@@ -142,8 +146,20 @@ export default function RoomChecklistPage() {
     if (!unit) return;
     draft.setValues((prev) => ({
       ...prev,
-      items: { ...prev.items, [unitId]: { ...(prev.items[unit.id] ?? { condition: unit.condition as Condition, remarks: "" }), ...patch } },
+      items: { ...prev.items, [unitId]: { ...(prev.items[unit.id] ?? { condition: unit.condition as Condition, remarks: "", reviewed: false }), ...patch } },
     }));
+  };
+
+  const focusUnitCondition = (unitId: string) => {
+    setUnitFilter("ALL");
+    setSelectedUnitId(unitId);
+    window.requestAnimationFrame(() => conditionRefs.current[unitId]?.focus());
+  };
+
+  const focusUnitRemarks = (unitId: string) => {
+    setUnitFilter("ALL");
+    setSelectedUnitId(unitId);
+    window.requestAnimationFrame(() => remarksRefs.current[unitId]?.focus());
   };
 
   const uploadPhoto = async (unitId: string, file: File) => {
@@ -208,6 +224,14 @@ export default function RoomChecklistPage() {
       };
     });
 
+    const unreviewed = room.units.filter((unit) => !itemFor(unit).reviewed);
+    if (unreviewed.length > 0) {
+      const firstUnreviewed = unreviewed[0];
+      setSubmitError(`Review every unit before submitting. ${unreviewed.length} unit${unreviewed.length === 1 ? " is" : "s are"} still unchecked.`);
+      focusUnitCondition(firstUnreviewed.id);
+      return;
+    }
+
     // Charter: defect remarks are mandatory for NEEDS_MAINTENANCE / NEEDS_REPAIR.
     const missingRemarks = room.units.filter((unit, index) => {
       const item = items[index];
@@ -218,8 +242,8 @@ export default function RoomChecklistPage() {
       setSubmitError(message);
       toast.error(message);
       const firstMissing = missingRemarks[0];
-      remarksRefs.current[firstMissing.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
-      remarksRefs.current[firstMissing.id]?.focus();
+      focusUnitRemarks(firstMissing.id);
+      window.requestAnimationFrame(() => remarksRefs.current[firstMissing.id]?.scrollIntoView({ behavior: "smooth", block: "center" }));
       return;
     }
 
@@ -313,10 +337,42 @@ export default function RoomChecklistPage() {
   }
 
   const flaggedCount = room.units.filter((unit) => itemFor(unit).condition !== "FUNCTIONING").length;
+  const reviewedCount = room.units.filter((unit) => itemFor(unit).reviewed).length;
   const missingRemarksCount = room.units.filter(
     (unit) => itemFor(unit).condition !== "FUNCTIONING" && itemFor(unit).remarks.trim() === "",
   ).length;
   const photoCount = room.units.filter((unit) => Boolean(itemFor(unit).photoKey)).length;
+  const visibleUnits = room.units.filter((unit) =>
+    unitFilter === "ALL" ||
+    itemFor(unit).condition !== "FUNCTIONING" ||
+    !itemFor(unit).reviewed ||
+    (itemFor(unit).condition !== "FUNCTIONING" && !itemFor(unit).remarks.trim()),
+  );
+  const selectedUnit = visibleUnits.find((unit) => unit.id === selectedUnitId) ?? visibleUnits[0] ?? null;
+  const selectedUnitIndex = selectedUnit ? room.units.findIndex((unit) => unit.id === selectedUnit.id) : -1;
+  const selectedItem = selectedUnit ? itemFor(selectedUnit) : null;
+  const selectedNeedsRemarks = Boolean(selectedItem && selectedItem.condition !== "FUNCTIONING");
+  const selectedRemarksInvalid = Boolean(selectedNeedsRemarks && !selectedItem?.remarks.trim());
+
+  const confirmAndNextUnit = () => {
+    if (!selectedUnit || !selectedItem) return;
+    if (!selectedItem.reviewed) {
+      setSubmitError(`Choose a condition for ${selectedUnit.unitCode} before moving to the next unit.`);
+      conditionRefs.current[selectedUnit.id]?.focus();
+      return;
+    }
+    if (selectedNeedsRemarks && selectedRemarksInvalid) {
+      setSubmitError(`Add defect remarks for ${selectedUnit.unitCode} before moving to the next unit.`);
+      remarksRefs.current[selectedUnit.id]?.focus();
+      return;
+    }
+    setSubmitError(null);
+    const nextUnit = room.units[selectedUnitIndex + 1];
+    if (nextUnit) {
+      setUnitFilter("ALL");
+      setSelectedUnitId(nextUnit.id);
+    }
+  };
 
   return (
     <AppShell
@@ -342,10 +398,10 @@ export default function RoomChecklistPage() {
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">
-              <Link href="/inspections" className={buttonVariants({ size: "sm" })}>
+              <Link href="/inspections" className={buttonVariants({ size: "sm", className: "min-h-11" })}>
                 Back to room selection
               </Link>
-              <Button type="button" variant="outline" size="sm" onClick={() => setSubmitted(false)}>
+              <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => setSubmitted(false)}>
                 <RotateCcw className="size-4" />
                 Start another inspection
               </Button>
@@ -365,7 +421,7 @@ export default function RoomChecklistPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="mt-2"
+                className="mt-2 min-h-11"
                 onClick={() => draft.clearDraft()}
               >
                 <Trash2 className="size-4" />
@@ -376,10 +432,14 @@ export default function RoomChecklistPage() {
         )}
 
         {/* Summary strip */}
-        <section className="grid gap-3 rounded-xl border border-border bg-card p-5 shadow-xs sm:grid-cols-4">
+        <section className="grid gap-3 rounded-xl border border-border bg-card p-5 shadow-xs sm:grid-cols-5">
           <div>
             <p className="text-xs text-muted-foreground">Units in room</p>
             <p className="text-lg font-semibold tabular-ledger">{room.units.length}</p>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">Units reviewed</p>
+            <p className="text-lg font-semibold tabular-ledger">{reviewedCount} / {room.units.length}</p>
           </div>
           <div>
             <p className="text-xs text-muted-foreground">Flagged this session</p>
@@ -413,138 +473,136 @@ export default function RoomChecklistPage() {
           )}
         </section>
 
-        {/* Unit-by-unit checklist (units arrive sorted A–Z by unitCode) */}
-        <section aria-label="Unit checklist" className="grid gap-3">
-          {room.units.map((unit, index) => {
-            const item = itemFor(unit);
-            const needsRemarks = item.condition !== "FUNCTIONING";
-            const remarksInvalid = needsRemarks && item.remarks.trim() === "";
-            return (
-              <article
-                key={unit.id}
-                className={`grid gap-3 rounded-xl border bg-card p-5 shadow-xs ${
-                  item.condition === "NEEDS_REPAIR"
-                    ? "border-destructive/50"
-                    : item.condition === "NEEDS_MAINTENANCE"
-                      ? "border-warning-surface/60"
-                      : "border-border"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <span className="flex size-8 items-center justify-center rounded-md bg-muted font-mono text-xs tabular-ledger">
-                      {index + 1}
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="font-mono text-sm font-semibold tabular-ledger">{unit.unitCode}</p>
-                        <StatusBadge status={item.condition} />
-                      </div>
-                      <p className="text-xs text-muted-foreground">Workstation unit</p>
-                    </div>
+        <section aria-label="Unit checklist" className="grid gap-4 xl:grid-cols-[minmax(16rem,0.85fr)_minmax(0,1.6fr)]">
+          <div className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">Workstation units</h2>
+                <p className="mt-1 text-xs text-muted-foreground">Choose each unit, then record its condition.</p>
+              </div>
+              <div className="inline-flex min-h-11 rounded-lg border border-border bg-muted/50 p-1" role="group" aria-label="Filter unit checklist">
+                <button type="button" aria-pressed={unitFilter === "ALL"} onClick={() => setUnitFilter("ALL")} className={`min-h-11 rounded-md px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${unitFilter === "ALL" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"}`}>All</button>
+                <button type="button" aria-pressed={unitFilter === "FLAGGED_INCOMPLETE"} onClick={() => setUnitFilter("FLAGGED_INCOMPLETE")} className={`min-h-11 rounded-md px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${unitFilter === "FLAGGED_INCOMPLETE" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"}`}>Flagged &amp; incomplete</button>
+              </div>
+            </div>
+            {room.units.length === 0 ? (
+              <p className="mt-4 rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">No workstation units are configured for this room yet.</p>
+            ) : visibleUnits.length === 0 ? (
+              <p className="mt-4 rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">No flagged or incomplete units. Choose All to review the full checklist.</p>
+            ) : (
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3" data-testid="unit-grid">
+                {visibleUnits.map((unit) => {
+                  const item = itemFor(unit);
+                  const needsRemarks = item.condition !== "FUNCTIONING";
+                  const remarksMissing = needsRemarks && !item.remarks.trim();
+                  const conditionLabel = item.condition === "FUNCTIONING" ? "Functioning" : item.condition === "NEEDS_MAINTENANCE" ? "Maint." : "Repair";
+                  const status = !item.reviewed ? "Not reviewed" : remarksMissing ? "Remarks needed" : "Reviewed";
+                  const selected = selectedUnit?.id === unit.id;
+                  return (
+                    <button
+                      key={unit.id}
+                      type="button"
+                      data-testid="unit-grid-item"
+                      aria-label={`${unit.unitCode}, ${status}, ${item.condition.replaceAll("_", " ")}`}
+                      aria-pressed={selected}
+                      onClick={() => setSelectedUnitId(unit.id)}
+                      className={`flex min-h-16 min-w-0 flex-col items-start justify-center gap-1.5 rounded-lg border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"}`}
+                    >
+                      <span className="flex w-full min-w-0 items-center justify-between gap-1">
+                        <span className="truncate font-mono text-sm font-semibold tabular-ledger">{unit.unitCode}</span>
+                        <StatusBadge status={item.condition} label={conditionLabel} />
+                      </span>
+                      <span className={`text-xs ${remarksMissing ? "font-medium text-warning" : "text-muted-foreground"}`}>{status}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {selectedUnit && selectedItem ? (
+            <article className={`min-w-0 rounded-xl border bg-card p-4 shadow-xs sm:p-5 ${selectedItem.condition === "NEEDS_REPAIR" ? "border-destructive/50" : selectedItem.condition === "NEEDS_MAINTENANCE" ? "border-warning-surface/60" : "border-border"}`}>
+              <header className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Unit {selectedUnitIndex + 1} of {room.units.length}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <h3 className="font-mono text-lg font-semibold tabular-ledger">{selectedUnit.unitCode}</h3>
+                    <StatusBadge status={selectedItem.condition} />
+                    <span className="text-xs text-muted-foreground">{selectedItem.reviewed ? "Reviewed this session" : "Not reviewed this session"}</span>
                   </div>
                 </div>
-
-                <div role="group" aria-label={`Condition for unit ${unit.unitCode}`} className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/50 p-1">
-                  {CONDITIONS.map((condition) => {
-                    const selected = item.condition === condition;
-                    const label = condition === "FUNCTIONING" ? "Functioning" : condition === "NEEDS_MAINTENANCE" ? "Maint." : "Repair";
-                    return (
-                      <button
-                        key={condition}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => updateItem(unit.id, { condition })}
-                        className={`min-h-11 min-w-0 rounded-md px-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm ${selected ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-card"}`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" className="min-h-11" disabled={selectedUnitIndex <= 0} onClick={() => setSelectedUnitId(room.units[selectedUnitIndex - 1]?.id ?? null)}>Prev</Button>
+                  <Button type="button" variant="outline" className="min-h-11" disabled={selectedUnitIndex >= room.units.length - 1} onClick={() => setSelectedUnitId(room.units[selectedUnitIndex + 1]?.id ?? null)}>Next</Button>
                 </div>
+              </header>
 
-                <div className="grid gap-1.5">
-                  <Label htmlFor={`remarks-${unit.id}`}>
-                    Defect remarks{" "}
-                    {needsRemarks ? (
-                      <span className="text-destructive">(required)</span>
-                    ) : (
-                      <span className="font-normal text-muted-foreground">(optional)</span>
-                    )}
-                  </Label>
-                  <Textarea
-                    id={`remarks-${unit.id}`}
-                    ref={(element) => { remarksRefs.current[unit.id] = element; }}
-                    aria-invalid={remarksInvalid}
-                    placeholder={
-                      needsRemarks ? "Describe the observed defect —" : "Only needed when the unit is flagged —"
-                    }
-                    value={item.remarks}
-                    onChange={(e) => updateItem(unit.id, { remarks: e.target.value })}
-                    aria-describedby={remarksInvalid ? `remarks-${unit.id}-error` : undefined}
-                    className={remarksInvalid ? "border-destructive/50" : undefined}
-                  />
-                  {remarksInvalid && (
-                    <InlineError
-                      message="Defect remarks are mandatory for this condition."
-                      id={`remarks-${unit.id}-error`}
-                    />
-                  )}
-                </div>
+              <div role="group" aria-label={`Condition for unit ${selectedUnit.unitCode}`} className="mt-5 grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/50 p-1">
+                {CONDITIONS.map((condition) => {
+                  const selected = selectedItem.condition === condition;
+                  const label = condition === "FUNCTIONING" ? "Functioning" : condition === "NEEDS_MAINTENANCE" ? "Maint." : "Repair";
+                  return (
+                    <button
+                      key={condition}
+                      ref={(element) => { if (condition === "FUNCTIONING") conditionRefs.current[selectedUnit.id] = element; }}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => updateItem(selectedUnit.id, { condition, reviewed: true })}
+                      className={`min-h-11 min-w-0 rounded-md px-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm ${selected ? "bg-primary text-primary-foreground" : "text-foreground hover:bg-card"}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted focus-within:outline-none focus-within:ring-2 focus-within:ring-ring">
-                    <ImageUp className="size-4" />
-                    {uploadingUnits.has(unit.id) ? "Uploading…" : item.photoKey ? "Replace photo (≤ 5 MB)" : "Add photo proof (≤ 5 MB)"}
-                    <input
-                      type="file"
-                      className="sr-only"
-                      disabled={submitting || uploadingUnits.has(unit.id)}
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (file) void uploadPhoto(unit.id, file);
-                      }}
-                      aria-invalid={Boolean(photoErrors[unit.id])}
-                      aria-describedby={photoErrors[unit.id] ? `photo-${unit.id}-error` : undefined}
-                    />
-                  </label>
-                  {photoErrors[unit.id] && (
-                    <InlineError message={photoErrors[unit.id]} id={`photo-${unit.id}-error`} />
-                  )}
-                  {item.photoKey && (
-                    <>
-                      <a
-                        href={`/api/files/${item.photoKey}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted"
-                      >
-                        <Paperclip className="size-4" />
-                        <span className="max-w-40 truncate">{item.photoName ?? "View attachment"}</span>
-                      </a>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={submitting || uploadingUnits.has(unit.id)}
-                        onClick={() => updateItem(unit.id, { photoKey: undefined, photoName: undefined })}
-                      >
-                        <Trash2 className="size-4" />
-                        Remove
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-          {room.units.length === 0 && (
-            <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              No workstation units are configured for this room yet.
-            </p>
-          )}
+              {selectedNeedsRemarks && (
+                <p className="mt-3 rounded-lg border border-warning-surface/40 bg-warning-surface/10 px-3 py-2 text-sm font-medium text-warning" role="status">
+                  Defect remarks are required for {selectedItem.condition === "NEEDS_REPAIR" ? "repair" : "maintenance"}.
+                </p>
+              )}
+              <div className="mt-3 grid gap-1.5">
+                <Label htmlFor={`remarks-${selectedUnit.id}`}>
+                  Defect remarks {selectedNeedsRemarks ? <span className="text-destructive">(required)</span> : <span className="font-normal text-muted-foreground">(optional)</span>}
+                </Label>
+                <Textarea
+                  id={`remarks-${selectedUnit.id}`}
+                  ref={(element) => { remarksRefs.current[selectedUnit.id] = element; }}
+                  aria-invalid={selectedRemarksInvalid}
+                  placeholder={selectedNeedsRemarks ? "Describe the observed defect —" : "Only needed when the unit is flagged —"}
+                  value={selectedItem.remarks}
+                  onChange={(event) => updateItem(selectedUnit.id, { remarks: event.target.value })}
+                  aria-describedby={selectedRemarksInvalid ? `remarks-${selectedUnit.id}-error` : undefined}
+                  className={selectedRemarksInvalid ? "border-destructive/50" : undefined}
+                />
+                {selectedRemarksInvalid && <InlineError message="Defect remarks are mandatory for this condition." id={`remarks-${selectedUnit.id}-error`} />}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-muted focus-within:outline-none focus-within:ring-2 focus-within:ring-ring">
+                  <ImageUp className="size-4" aria-hidden="true" />
+                  {uploadingUnits.has(selectedUnit.id) ? "Uploading…" : selectedItem.photoKey ? "Replace photo (≤ 5 MB)" : "Add photo proof (≤ 5 MB)"}
+                  <input type="file" className="sr-only" disabled={submitting || uploadingUnits.has(selectedUnit.id)} accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void uploadPhoto(selectedUnit.id, file); }} aria-invalid={Boolean(photoErrors[selectedUnit.id])} aria-describedby={photoErrors[selectedUnit.id] ? `photo-${selectedUnit.id}-error` : undefined} />
+                </label>
+                {photoErrors[selectedUnit.id] && <InlineError message={photoErrors[selectedUnit.id]} id={`photo-${selectedUnit.id}-error`} />}
+                {selectedItem.photoKey && (
+                  <>
+                    <a href={`/api/files/${selectedItem.photoKey}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border px-3 text-sm hover:bg-muted">
+                      <Paperclip className="size-4" aria-hidden="true" /><span className="max-w-40 truncate">{selectedItem.photoName ?? "View attachment"}</span>
+                    </a>
+                    <Button type="button" variant="ghost" className="min-h-11" disabled={submitting || uploadingUnits.has(selectedUnit.id)} onClick={() => updateItem(selectedUnit.id, { photoKey: undefined, photoName: undefined })}>
+                      <Trash2 className="size-4" aria-hidden="true" />Remove
+                    </Button>
+                  </>
+                )}
+              </div>
+              <div className="mt-5 flex justify-end border-t border-border pt-4">
+                <Button type="button" className="min-h-11 w-full sm:w-auto" onClick={confirmAndNextUnit} disabled={submitting || uploadingUnits.has(selectedUnit.id)}>
+                  Confirm &amp; next unit
+                </Button>
+              </div>
+            </article>
+          ) : null}
         </section>
 
         {submitError && (
@@ -557,7 +615,7 @@ export default function RoomChecklistPage() {
 
         <StickyActionBar className="shadow-md" contentClassName="sm:items-center sm:justify-between">
           <div className="text-sm text-muted-foreground">
-            <span className="tabular-ledger">{room.units.length}</span> units ·{" "}
+            <span className="tabular-ledger">{reviewedCount}/{room.units.length}</span> reviewed ·{" "}
             <span className="tabular-ledger">{flaggedCount}</span> flagged ·{" "}
             <span className="tabular-ledger">{missingRemarksCount}</span> missing remarks
           </div>

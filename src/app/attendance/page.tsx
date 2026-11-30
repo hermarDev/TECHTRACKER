@@ -135,6 +135,8 @@ export default function AttendancePage() {
           requiredHours={user.requiredHours ?? 100}
           preOjtCompleted={user.preOjtCompleted}
           showViewAll={false}
+          variant="compact"
+          sessionCount={total}
         />
 
         <section aria-labelledby="attendance-history-heading" className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5">

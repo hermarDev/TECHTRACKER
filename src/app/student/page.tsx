@@ -5,27 +5,16 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowRight,
-  CalendarClock,
   ClipboardCheck,
-  Laptop,
-  MessageSquare,
 } from "lucide-react";
 import type { Role, TaskAssignmentStatus } from "@/lib/types";
 import { formatSafeDate } from "@/lib/task-format";
 import { toast } from "sonner";
 import { AppShell } from "@/components/shell/AppShell";
-import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 
-const QUICK_LINKS = [
-  { href: "/attendance", label: "Time In / Time Out", icon: CalendarClock, description: "Photo-assisted attendance punch" },
-  { href: "/tasks", label: "My Tasks", icon: ClipboardCheck, description: "Start, document and resubmit assigned tasks" },
-  { href: "/inspections", label: "Lab Audit", icon: Laptop, description: "Room-by-unit condition checklist" },
-  { href: "/messages", label: "Messages", icon: MessageSquare, description: "Coordinate with your Admin" },
-] as const;
-
-const OPEN_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED"];
+const ACTIONABLE_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "RETURNED"];
 
 type User = {
   id: string;
@@ -180,7 +169,7 @@ export default function StudentDashboardPage() {
     );
   }
 
-  const activeTasks = taskAssignments.filter((assignment) => OPEN_TASK_STATUSES.includes(assignment.status as TaskAssignmentStatus));
+  const activeTasks = taskAssignments.filter((assignment) => ACTIONABLE_TASK_STATUSES.includes(assignment.status as TaskAssignmentStatus));
 
   return (
     <AppShell
@@ -189,33 +178,34 @@ export default function StudentDashboardPage() {
       title="Your Pre-OJT progress"
       subtitle={"Track attendance, technical tasks and accreditation" + (user.section ? " — " + user.section : "")}
     >
-      <div className="grid min-w-0 gap-6">
+      <div className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1.65fr)_minmax(18rem,0.85fr)]">
         <SmartDutyClock
           studentId={user.id}
           requiredHours={user.requiredHours ?? 100}
           preOjtCompleted={user.preOjtCompleted}
+          variant="compact"
+          showRecentAttendance={false}
         />
 
-        <section aria-label="Active tasks" className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-border bg-card p-5 shadow-xs">
+        <section aria-label="Tasks requiring attention" className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-border bg-card p-5 shadow-xs">
           <div className="flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-base font-semibold">
               <ClipboardCheck className="size-4 text-primary" aria-hidden="true" />
-              Active Tasks
+              Tasks requiring attention
             </h2>
-            <Link href="/tasks" className="-mr-2 inline-flex min-h-11 items-center px-2 text-sm font-medium text-primary underline-offset-4 hover:underline">
-              View all
+            <Link href="/tasks" className="-mr-2 inline-flex min-h-11 items-center gap-1 px-2 text-sm font-medium text-primary underline-offset-4 hover:underline">
+              View all <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
           </div>
-          <p className="text-sm text-muted-foreground">Assigned, in-progress, submitted or returned assignments.</p>
           {activeTasks.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">No active task assignments yet. New assignments will appear here.</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">No tasks need your attention right now.</p>
           ) : (
             <ul className="divide-y divide-border">
               {activeTasks.slice(0, 5).map((assignment) => (
                 <li key={assignment.id} className="min-w-0 py-3 first:pt-0 last:pb-0">
                   <Link
                     href={`/tasks/${assignment.task.id}`}
-                    className="flex min-h-11 min-w-0 flex-col items-start justify-between gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-row sm:items-center"
+                    className="flex min-h-11 min-w-0 flex-col items-start justify-between gap-2 rounded-md py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-row sm:items-center"
                   >
                     <div className="min-w-0 w-full sm:w-auto sm:flex-1">
                       <p className="truncate text-sm font-medium">{assignment.task.title}</p>
@@ -223,36 +213,15 @@ export default function StudentDashboardPage() {
                         {assignment.task.category} · Due {formatSafeDate(assignment.task.deadline)}
                       </p>
                     </div>
-                    <StatusBadge status={assignment.status} />
+                    <span className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-semibold text-primary">
+                      {assignment.status === "ASSIGNED" ? "Start" : assignment.status === "IN_PROGRESS" ? "Continue" : "Revise"}
+                      <ArrowRight className="size-4" aria-hidden="true" />
+                    </span>
                   </Link>
                 </li>
               ))}
             </ul>
           )}
-        </section>
-
-        <section aria-label="Quick links">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {QUICK_LINKS.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="group flex min-h-24 flex-col justify-between rounded-xl border border-border bg-card px-4 py-4 shadow-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  <span className="flex items-center gap-2 text-sm font-semibold">
-                    <Icon className="size-4 text-primary" aria-hidden="true" />
-                    {item.label}
-                  </span>
-                  <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span className="line-clamp-2">{item.description}</span>
-                    <ArrowRight className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
         </section>
       </div>
     </AppShell>

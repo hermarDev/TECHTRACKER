@@ -4,13 +4,13 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, BellRing, CheckCheck, CheckCircle2, CircleAlert, MailOpen } from "lucide-react";
+import { ArrowRight, BellRing, CheckCheck, CheckCircle2, CircleAlert } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
@@ -24,6 +24,9 @@ type Notification = {
   isRead: boolean;
   createdAt: string;
 };
+type NotificationPageResult =
+  | { kind: "category"; data: Notification[]; unread: number; allTotal: number }
+  | { kind: "page"; data: Notification[]; page: number; pageSize: number; total: number; unread: number };
 
 const TYPE_LABELS: Record<string, string> = {
   ASSIGNMENT: "Assignment",
@@ -35,6 +38,52 @@ const TYPE_LABELS: Record<string, string> = {
   SYSTEM_ALERT: "System Alert",
 };
 
+type NotificationFilter = "ALL" | "UNREAD" | "ATTENDANCE" | "TASKS" | "INSPECTIONS";
+
+function manilaDateKey(value: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const part = (type: "year" | "month" | "day") => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function safeInternalHref(value: string | null): string | null {
+  if (!value?.startsWith("/") || value.startsWith("//")) return null;
+  try {
+    const base = "https://techtracker.invalid";
+    const url = new URL(value, base);
+    return url.origin === base ? `${url.pathname}${url.search}${url.hash}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function filterNotifications(rows: Notification[], filter: NotificationFilter): Notification[] {
+  if (filter === "ATTENDANCE") return rows.filter((notification) => notification.type === "ATTENDANCE");
+  if (filter === "TASKS") return rows.filter((notification) => notification.type === "ASSIGNMENT" || notification.type === "TASK_REVIEW");
+  if (filter === "INSPECTIONS") return rows.filter((notification) => notification.type === "INSPECTION");
+  return rows;
+}
+
+function useManilaTodayKey(): string {
+  return React.useSyncExternalStore(
+    React.useCallback((onChange) => {
+      const timer = window.setInterval(onChange, 60_000);
+      window.addEventListener("focus", onChange);
+      return () => {
+        window.clearInterval(timer);
+        window.removeEventListener("focus", onChange);
+      };
+    }, []),
+    () => manilaDateKey(new Date().toISOString()),
+    () => "",
+  );
+}
+
 export default function NotificationsPage() {
   const router = useRouter();
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
@@ -42,11 +91,15 @@ export default function NotificationsPage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
-  const [unreadOnly, setUnreadOnly] = React.useState(false);
+  const [allTotal, setAllTotal] = React.useState(0);
+  const [notificationFilter, setNotificationFilter] = React.useState<NotificationFilter>("ALL");
+  const todayKey = useManilaTodayKey();
   const [unread, setUnread] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
+  const [allNotifications, setAllNotifications] = React.useState<Notification[] | null>(null);
+  const [refreshKey, setRefreshKey] = React.useState(0);
 
   const load = React.useCallback(async () => {
     setError(null);
@@ -68,38 +121,45 @@ export default function NotificationsPage() {
     }
   }, [router]);
 
-  const loadNotifications = React.useCallback(
-    async (targetPage: number, targetSize: number, unreadOnlyFilter: boolean) => {
-      setIsLoading(true);
-      setError(null);
-      const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
-      if (unreadOnlyFilter) params.set("unreadOnly", "true");
-      try {
-        const res = await fetch("/api/notifications?" + params.toString());
+  const fetchNotifications = React.useCallback(
+    async (targetPage: number, targetSize: number, filter: NotificationFilter, signal: AbortSignal) => {
+      await Promise.resolve();
+      if (signal.aborted) return null;
+      const fetchPage = async (pageNumber: number, pageSize: number, unreadOnly = false) => {
+        const params = new URLSearchParams({ page: String(pageNumber), pageSize: String(pageSize) });
+        if (unreadOnly) params.set("unreadOnly", "true");
+        const res = await fetch("/api/notifications?" + params.toString(), { signal });
         if (res.status === 401) {
           router.replace("/login?session=inactive");
-          return;
+          throw new Error("Your session has expired.");
         }
         if (!res.ok) throw new Error("Notifications could not be loaded. Please retry.");
-        const body = (await res.json()) as {
+        return await res.json() as {
           data: Notification[];
           page: number;
           pageSize: number;
           total: number;
           unread: number;
         };
-        setRows(body.data);
-        setPage(body.page);
-        setPageSize(body.pageSize);
-        setTotal(body.total);
-        setUnread(body.unread);
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : "Notifications could not be loaded.";
-        setError(message);
-        toast.error(message);
-      } finally {
-        setIsLoading(false);
+      };
+
+      if (filter === "ATTENDANCE" || filter === "TASKS" || filter === "INSPECTIONS") {
+        const firstPage = await fetchPage(1, 50);
+        let allRows = firstPage.data;
+        const pageCount = Math.ceil(firstPage.total / firstPage.pageSize);
+        for (let batchStart = 2; batchStart <= pageCount; batchStart += 4) {
+          const batchEnd = Math.min(batchStart + 3, pageCount);
+          const pages = await Promise.all(
+            Array.from({ length: batchEnd - batchStart + 1 }, (_, index) => fetchPage(batchStart + index, 50)),
+          );
+          allRows = allRows.concat(...pages.map((result) => result.data));
+        }
+        return { kind: "category", data: allRows, unread: firstPage.unread, allTotal: firstPage.total } satisfies NotificationPageResult;
       }
+
+      const body = await fetchPage(targetPage, targetSize, filter === "UNREAD");
+      if (signal.aborted) return null;
+      return { kind: "page", ...body } satisfies NotificationPageResult;
     },
     [router],
   );
@@ -113,11 +173,35 @@ export default function NotificationsPage() {
 
   React.useEffect(() => {
     if (!user) return;
-    const loadData = async () => {
-      void loadNotifications(page, pageSize, unreadOnly);
-    };
-    loadData();
-  }, [loadNotifications, page, pageSize, unreadOnly, user]);
+    const hasCategoryFilter = notificationFilter === "ATTENDANCE" || notificationFilter === "TASKS" || notificationFilter === "INSPECTIONS";
+    if (hasCategoryFilter && allNotifications !== null) return;
+    const controller = new AbortController();
+    void fetchNotifications(page, pageSize, notificationFilter, controller.signal)
+      .then((result) => {
+        if (!result || controller.signal.aborted) return;
+        setUnread(result.unread);
+        if (result.kind === "category") {
+          setAllNotifications(result.data);
+          setAllTotal(result.allTotal);
+        } else {
+          setRows(result.data);
+          setPage(result.page);
+          setPageSize(result.pageSize);
+          setTotal(result.total);
+          if (notificationFilter === "ALL") setAllTotal(result.total);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : "Notifications could not be loaded.";
+        setError(message);
+        toast.error(message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoading(false);
+      });
+    return () => controller.abort();
+  }, [allNotifications, fetchNotifications, page, pageSize, notificationFilter, refreshKey, user]);
 
   const markRead = async (ids: string[], all = false) => {
     if (!all && ids.length === 0) return;
@@ -140,7 +224,9 @@ export default function NotificationsPage() {
       toast.success(
         body.markedRead === 1 ? "Notification marked as read." : `${body.markedRead ?? 0} notifications marked as read.`,
       );
-      await loadNotifications(page, pageSize, unreadOnly);
+      setAllNotifications(null);
+      setIsLoading(true);
+      setRefreshKey((current) => current + 1);
     } catch {
       toast.error("Notifications could not be marked as read. Check your connection and retry.");
     } finally {
@@ -166,8 +252,26 @@ export default function NotificationsPage() {
     );
   }
 
-  // The alerts API returns the newest entries per page; the unread filter is applied
-  const visible = rows;
+  const categoryFiltered = allNotifications && (notificationFilter === "ATTENDANCE" || notificationFilter === "TASKS" || notificationFilter === "INSPECTIONS")
+    ? filterNotifications(allNotifications, notificationFilter)
+    : null;
+  const visible = categoryFiltered
+    ? categoryFiltered.slice((page - 1) * pageSize, page * pageSize)
+    : notificationFilter === "UNREAD" ? rows.filter((notification) => !notification.isRead) : rows;
+  const visibleTotal = categoryFiltered?.length ?? total;
+  const [year, month, day] = (todayKey || "1970-01-01").split("-").map(Number);
+  const yesterdayKey = new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10);
+  const groupedVisible = [
+    { title: "Today", dateKey: todayKey },
+    { title: "Yesterday", dateKey: yesterdayKey },
+    { title: "Earlier", dateKey: null },
+  ].map((group) => ({
+    ...group,
+    items: visible.filter((notification) => {
+      const dateKey = manilaDateKey(notification.createdAt);
+      return group.dateKey ? dateKey === group.dateKey : dateKey !== todayKey && dateKey !== yesterdayKey;
+    }),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <AppShell
@@ -191,7 +295,7 @@ export default function NotificationsPage() {
             <div>
               <p className="text-sm font-semibold">
                 <span className="tabular-ledger">{unread}</span> unread ·{" "}
-                <span className="tabular-ledger">{total}</span> total notices
+                <span className="tabular-ledger">{allTotal}</span> total notices
               </p>
               <p className="text-xs text-muted-foreground">Newest first — open a notice to follow its deep link.</p>
             </div>
@@ -199,18 +303,9 @@ export default function NotificationsPage() {
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
-              variant={unreadOnly ? "default" : "outline"}
-              size="sm"
-              aria-pressed={unreadOnly}
-              onClick={() => { setPage(1); setUnreadOnly((v) => !v); }}
-            >
-              <Bell className="size-4" />
-              {unreadOnly ? "Showing unread only" : "Show unread only"}
-            </Button>
-            <Button
-              type="button"
               variant="outline"
               size="sm"
+              className="min-h-11"
               disabled={busy || unread === 0}
               onClick={() => void markRead([], true)}
             >
@@ -220,11 +315,23 @@ export default function NotificationsPage() {
           </div>
         </section>
 
+        <div className="flex min-w-0 flex-wrap gap-1 border-b border-border" role="group" aria-label="Filter notifications">
+          {([
+            ["ALL", "All"],
+            ["UNREAD", "Unread"],
+            ["ATTENDANCE", "Attendance"],
+            ["TASKS", "Tasks"],
+            ["INSPECTIONS", "Inspections"],
+          ] as const).map(([filter, label]) => (
+            <button key={filter} type="button" aria-pressed={notificationFilter === filter} className={`min-h-11 rounded-t-md border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => { if (notificationFilter === filter) return; setError(null); setPage(1); setNotificationFilter(filter); if (filter === "ALL" || filter === "UNREAD" || allNotifications === null) setIsLoading(true); }}>{label}</button>
+          ))}
+        </div>
+
         <section aria-label="Notification inbox" className="grid gap-3">
           {error ? (
             <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
               <p className="text-sm text-destructive">{error}</p>
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadNotifications(page, pageSize, unreadOnly)}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => { setError(null); setIsLoading(true); setRefreshKey((current) => current + 1); }}>
                 Retry loading notifications
               </Button>
             </div>
@@ -232,57 +339,40 @@ export default function NotificationsPage() {
             <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading notifications…</p>
           ) : visible.length === 0 ? (
             <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              {unreadOnly
-                ? "No unread notifications — you are all caught up."
-                : "No notifications yet. Activity notices will appear here as your duty records are processed."}
+              {notificationFilter === "UNREAD" ? "No unread notifications — you are all caught up." : notificationFilter === "ALL" ? "No notifications yet. Activity notices will appear here as your duty records are processed." : `No ${notificationFilter.toLowerCase()} notifications.`}
             </p>
           ) : (
-            visible.map((notification) => (
-              <article
-                key={notification.id}
-                className={`grid grid-cols-[minmax(0,1fr)] gap-2 rounded-xl border bg-card p-5 shadow-xs [&_a]:max-w-full [&_a]:whitespace-normal [&_button]:max-w-full [&_button]:whitespace-normal ${
-                  notification.isRead ? "border-border" : "border-primary/30 bg-primary/[0.04]"
-                }`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {!notification.isRead && (
-                    <span aria-label="Unread" className="size-2 shrink-0 rounded-full bg-primary" />
-                  )}
-                  <StatusBadge status={notification.type} label={TYPE_LABELS[notification.type] ?? notification.type} />
-                  <span className="text-xs tabular-ledger text-muted-foreground">
-                    {formatMandaueDateTime(notification.createdAt)}
-                  </span>
-                </div>
-                <p className={`text-sm ${notification.isRead ? "font-medium" : "font-semibold"}`}>
-                  {notification.title}
-                </p>
-                <p className="text-sm text-muted-foreground">{notification.body}</p>
-                <div className="flex flex-wrap gap-2">
-                  {notification.link && (
-                    <Link
-                      href={notification.link}
-                      className={buttonVariants({ variant: "outline", size: "sm" })}
-                      onClick={() => {
-                        if (!notification.isRead) void markRead([notification.id]);
-                      }}
-                    >
-                      Open linked record
-                    </Link>
-                  )}
-                  {!notification.isRead && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void markRead([notification.id])}
-                    >
-                      <MailOpen className="size-4" />
-                      Mark as read
-                    </Button>
-                  )}
-                </div>
-              </article>
+            groupedVisible.map((group) => (
+              <section key={group.title} aria-labelledby={`notifications-${group.title.toLowerCase()}-heading`} className="grid gap-2">
+                <h2 id={`notifications-${group.title.toLowerCase()}-heading`} className="px-1 text-sm font-semibold">{group.title}</h2>
+                <ul className="divide-y divide-border rounded-xl border border-border bg-card shadow-xs">
+                  {group.items.map((notification) => {
+                    const link = safeInternalHref(notification.link);
+                    const rowClass = `grid min-h-20 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring hover:bg-muted/40 ${notification.isRead ? "" : "bg-primary/[0.035]"}`;
+                    const content = <>
+                      <span className="min-w-0">
+                        <span className="flex min-w-0 flex-wrap items-center gap-2">
+                          {!notification.isRead && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />}
+                          <StatusBadge status={notification.type} label={TYPE_LABELS[notification.type] ?? notification.type} />
+                          <span className="text-xs tabular-ledger text-muted-foreground">{formatMandaueDateTime(notification.createdAt)}</span>
+                        </span>
+                        <span className={`mt-1 block break-words text-sm ${notification.isRead ? "font-medium" : "font-semibold"}`}>{notification.title}</span>
+                        <span className="mt-0.5 block break-words text-sm text-muted-foreground">{notification.body}</span>
+                      </span>
+                      {link ? <span className="inline-flex min-h-11 items-center gap-1 whitespace-nowrap text-sm font-medium text-primary">Open<ArrowRight className="size-4" aria-hidden="true" /></span> : !notification.isRead ? <span className="min-h-11 self-center text-xs font-medium text-primary">Mark as read</span> : null}
+                    </>;
+                    return <li key={notification.id}>
+                      {link ? (
+                        <Link href={link} className={rowClass} onClick={() => { if (!notification.isRead) void markRead([notification.id]); }}>{content}</Link>
+                      ) : !notification.isRead ? (
+                        <button type="button" className={`${rowClass} w-full`} disabled={busy} aria-label={`Mark as read: ${notification.title}`} onClick={() => void markRead([notification.id])}>{content}</button>
+                      ) : (
+                        <div className={`${rowClass} cursor-default hover:bg-transparent`}>{content}</div>
+                      )}
+                    </li>;
+                  })}
+                </ul>
+              </section>
             ))
           )}
         </section>
@@ -291,11 +381,12 @@ export default function NotificationsPage() {
           <DataTablePagination
             page={page}
             pageSize={pageSize}
-            total={total}
-            onPageChange={setPage}
+            total={visibleTotal}
+            onPageChange={(nextPage) => { setPage(nextPage); if (categoryFiltered === null) setIsLoading(true); }}
             onPageSizeChange={(size) => {
               setPage(1);
               setPageSize(size);
+              if (categoryFiltered === null) setIsLoading(true);
             }}
           />
         </section>

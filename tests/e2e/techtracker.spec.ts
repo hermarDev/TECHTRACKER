@@ -230,7 +230,7 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await loginAs(page, STUDENT_EMAIL, "/student");
   await expect(page.getByTestId("smart-duty-clock")).toBeVisible();
   await expect(page.getByTestId("smart-duty-progress")).toBeVisible();
-  await expect(page.getByTestId("smart-duty-recent-records")).toBeVisible();
+  await expect(page.getByTestId("smart-duty-recent-records")).toHaveCount(0);
   await assertNoHorizontalOverflow(page, "/student");
   await expect(Boolean(await page.evaluate(() => Boolean((window as Window & { __geoRequested?: boolean }).__geoRequested)))).toBe(false);
 
@@ -250,20 +250,30 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
 
   await visit(page, "/inspections");
   await expect(page.getByRole("heading", { name: /Laboratory rooms/i })).toBeVisible();
-  const roomLink = page.getByRole("link", { name: "Open unit checklist" }).first();
+  const roomLink = page.getByRole("link", { name: "Open checklist" }).first();
   await expect(roomLink).toBeVisible();
   await roomLink.click();
   await expect(page).toHaveURL(/\/inspections\/[^/]+$/);
   await expect(page.getByRole("heading", { name: /Checklist —/ })).toBeVisible();
-  const unitConditions = page.getByRole("group", { name: /Condition for unit/ });
-  await unitConditions.nth(0).getByRole("button", { name: "Repair", exact: true }).click();
-  await unitConditions.nth(3).getByRole("button", { name: "Maint.", exact: true }).click();
+  const unitTiles = page.getByTestId("unit-grid-item");
+  const unitCount = await unitTiles.count();
+  for (let index = 0; index < unitCount; index += 1) {
+    const tile = unitTiles.nth(index);
+    const code = (await tile.getAttribute("aria-label"))?.split(",")[0] ?? "";
+    const originalCondition = (await tile.getAttribute("aria-label"))?.split(",").at(-1) ?? "";
+    const conditionLabel = index === 0 ? "Repair" : index === 3 ? "Maint." : originalCondition.includes("NEEDS MAINTENANCE") ? "Maint." : originalCondition.includes("NEEDS REPAIR") ? "Repair" : "Functioning";
+    await tile.click();
+    await page.getByRole("group", { name: `Condition for unit ${code}` }).getByRole("button", { name: conditionLabel, exact: true }).click();
+  }
   await page.getByRole("button", { name: "Submit room inspection", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Cannot submit yet" })).toContainText(/Defect remarks are required/i);
-  const defectRemarks = page.getByLabel(/Defect remarks/);
-  await defectRemarks.nth(0).fill("QA inspection defect remark");
-  await defectRemarks.nth(3).fill("QA maintenance remark");
-  await defectRemarks.nth(6).fill("QA seeded repair remark");
+  for (const [index, remark] of [[0, "QA inspection defect remark"], [3, "QA maintenance remark"], [6, "QA seeded repair remark"]] as const) {
+    const tile = unitTiles.nth(index);
+    const code = (await tile.getAttribute("aria-label"))?.split(",")[0] ?? "";
+    await tile.click();
+    await page.getByLabel(/Defect remarks/).fill(remark);
+    await expect(page.getByRole("group", { name: `Condition for unit ${code}` })).toBeVisible();
+  }
   await page.getByRole("button", { name: "Submit room inspection", exact: true }).click();
   await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
   await expect(page.getByText(/No repair tickets or urgent dispatches/i)).toBeVisible();

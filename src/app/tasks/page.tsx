@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
+import { ArrowRight, Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "lucide-react";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
@@ -44,6 +44,7 @@ type Task = {
 };
 
 type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
+type WorkflowTab = "ALL" | "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "COMPLETED";
 const OTHER_ROOM = "__other_room__";
 const SELF_TASK_UPLOAD_LIMIT = 5 * 1024 * 1024;
 const SELF_TASK_UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
@@ -78,6 +79,7 @@ export default function TasksPage() {
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [workflowTab, setWorkflowTab] = React.useState<WorkflowTab>("ALL");
   const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
@@ -112,10 +114,17 @@ export default function TasksPage() {
   const teammateIds = selfTask.teammateIds;
   const [attachments, setAttachments] = React.useState<File[]>([]);
   const [attachmentError, setAttachmentError] = React.useState("");
+  const [showLocationOptions, setShowLocationOptions] = React.useState(false);
+  const [showTeammateOptions, setShowTeammateOptions] = React.useState(false);
+  const [teammateSearch, setTeammateSearch] = React.useState("");
   const [isSelfTaskSubmitting, setIsSelfTaskSubmitting] = React.useState(false);
   const [confirmingTaskId, setConfirmingTaskId] = React.useState<string | null>(null);
   const [declineTarget, setDeclineTarget] = React.useState<Task | null>(null);
   const selfTaskFormRef = React.useRef<HTMLFormElement>(null);
+  const attachmentInputRef = React.useRef<HTMLInputElement>(null);
+  const categoryTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const titleInputRef = React.useRef<HTMLInputElement>(null);
+  const summaryInputRef = React.useRef<HTMLTextAreaElement>(null);
 
   const setSelfTask = (patch: Partial<Pick<SelfTaskDraft, "title" | "category" | "summary">>) => {
     selfTaskDraft.setValues(patch);
@@ -232,8 +241,19 @@ export default function TasksPage() {
 
   const handleSelfTaskSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!selfTask.title.trim()) {
+      toast.error("Enter a task title.");
+      titleInputRef.current?.focus();
+      return;
+    }
+    if (!selfTask.summary.trim()) {
+      toast.error("Describe the work completed.");
+      summaryInputRef.current?.focus();
+      return;
+    }
     if (!taskCategories.includes(selfTask.category)) {
       toast.error("Choose a task category.");
+      categoryTriggerRef.current?.focus();
       return;
     }
     const invalidAttachment = attachments.find((file) =>
@@ -243,10 +263,12 @@ export default function TasksPage() {
       toast.error(invalidAttachment.size > SELF_TASK_UPLOAD_LIMIT
         ? `${invalidAttachment.name} is larger than 5 MB.`
         : `${invalidAttachment.name} must be a JPEG, PNG, WebP, or PDF file.`);
+      attachmentInputRef.current?.focus();
       return;
     }
-    if (requireSelfTaskEvidence && attachments.length === 0) {
+    if (attachments.length === 0) {
       toast.error("Attach photo or file evidence before submitting.");
+      attachmentInputRef.current?.focus();
       return;
     }
 
@@ -304,8 +326,27 @@ export default function TasksPage() {
     setAttachments([]);
     setAttachmentError("");
     setSelfTaskPreset("");
+    setShowLocationOptions(false);
+    setShowTeammateOptions(false);
+    setTeammateSearch("");
     selfTaskFormRef.current?.reset();
   };
+
+  const setWorkflow = (tab: WorkflowTab) => {
+    setPage(1);
+    setWorkflowTab(tab);
+    setStatusFilter(tab === "TODO" ? "ASSIGNED" : tab === "IN_PROGRESS" ? "IN_PROGRESS" : tab === "IN_REVIEW" ? "SUBMITTED" : tab === "COMPLETED" ? "ACCEPTED" : "");
+  };
+
+  const taskStatus = (task: Task) =>
+    (task.assignments.find((assignment) => assignment.studentId === user?.id) ?? task.assignments[0])?.status ?? "ASSIGNED";
+  const taskAction = (status: string) =>
+    status === "ASSIGNED" ? "Start" : status === "IN_PROGRESS" ? "Continue" : status === "RETURNED" ? "Revise" : "View";
+
+  const visibleBatchmates = batchmates.filter((batchmate) => {
+    const query = teammateSearch.trim().toLowerCase();
+    return !query || batchmate.fullName.toLowerCase().includes(query) || (batchmate.studentIdNo ?? "").toLowerCase().includes(query);
+  });
 
   const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
   if (!user) {
@@ -338,8 +379,9 @@ export default function TasksPage() {
               onOpenChange={(open) => {
                 setIsSelfTaskDialogOpen(open);
                 if (!open) {
-                  setAttachments([]);
-                  setAttachmentError("");
+                  setShowLocationOptions(false);
+                  setShowTeammateOptions(false);
+                  setTeammateSearch("");
                 }
               }}
             >
@@ -347,224 +389,127 @@ export default function TasksPage() {
                 <Plus className="mr-2 size-4" aria-hidden="true" />
                 Log Unassigned Task
               </DialogTrigger>
-              <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-                <DialogHeader>
-                  <DialogTitle>Log Unassigned Task</DialogTitle>
+              <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0 sm:w-[calc(100vw-2rem)]">
+                <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-14 sm:px-6">
+                  <DialogTitle>Log technical work</DialogTitle>
                   <DialogDescription>
                     Record technical work you completed outside a coordinator assignment.
                   </DialogDescription>
                 </DialogHeader>
-                <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="grid gap-4">
-                  {taskTemplates.length > 0 && (
+                <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
                     <div className="grid gap-1.5">
-                      <Label htmlFor="self-task-preset">Start from a preset</Label>
-                      <Select
-                        items={taskTemplates.map((template, index) => ({ value: String(index), label: template.title }))}
-                        value={selfTaskPreset || null}
-                        onValueChange={(value) => {
-                          setSelfTaskPreset(value ?? "");
-                          const preset = value === null ? undefined : taskTemplates[Number(value)];
-                          if (preset) {
-                            setSelfTask({ title: preset.title, category: preset.category, summary: preset.instructions });
-                          }
-                          setSelfTaskPreset("");
-                        }}
-                      >
-                        <SelectTrigger id="self-task-preset" aria-label="Start from a task preset" className="min-h-11">
-                          <SelectValue placeholder="Choose a preset to fill the form" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {taskTemplates.map((template, index) => (
-                            <SelectItem key={`${template.title}-${index}`} value={String(index)}>
-                              {template.title}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
+                      <Label htmlFor="self-task-preset">Use a task preset</Label>
+                      <Select items={taskTemplates.map((template, index) => ({ value: String(index), label: template.title }))} value={selfTaskPreset || null} onValueChange={(value) => {
+                        setSelfTaskPreset(value ?? "");
+                        const preset = value === null ? undefined : taskTemplates[Number(value)];
+                        if (preset) setSelfTask({ title: preset.title, category: preset.category, summary: preset.instructions });
+                        setSelfTaskPreset("");
+                      }}>
+                        <SelectTrigger id="self-task-preset" aria-label="Use a task preset" className="min-h-11"><SelectValue placeholder={taskTemplates.length ? "Choose a preset to fill the form" : "No presets available"} /></SelectTrigger>
+                        <SelectContent>{taskTemplates.map((template, index) => <SelectItem key={`${template.title}-${index}`} value={String(index)}>{template.title}</SelectItem>)}</SelectContent>
                       </Select>
                     </div>
-                  )}
 
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-title">Task title</Label>
-                    <Input
-                      id="self-task-title"
-                      name="title"
-                      required
-                      maxLength={160}
-                      className="min-h-11"
-                      value={selfTask.title}
-                      onChange={(event) => setSelfTask({ title: event.target.value })}
-                    />
-                  </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-category">Category</Label>
-                    <Select
-                      items={taskCategories.map((category) => ({ value: category, label: category }))}
-                      value={selfTask.category || null}
-                      onValueChange={(value) => setSelfTask({ category: value ?? "" })}
-                      disabled={taskCategories.length === 0}
-                    >
-                      <SelectTrigger id="self-task-category" aria-label="Task category" className="min-h-11">
-                        <SelectValue placeholder={taskCategories.length ? "Choose a category" : "No categories configured"} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {taskCategories.map((category) => (
-                          <SelectItem key={category} value={category}>{category}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-summary">Work summary</Label>
-                    <Textarea
-                      id="self-task-summary"
-                      name="summary"
-                      required
-                      maxLength={4000}
-                      rows={4}
-                      value={selfTask.summary}
-                      onChange={(event) => setSelfTask({ summary: event.target.value })}
-                      placeholder="Describe the work completed and its outcome."
-                    />
-                  </div>
-
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-room">Lab room or location (optional)</Label>
-                    {rooms.length > 0 ? (
-                      <>
-                        <Select
-                          items={[
-                            ...rooms.map((room) => ({ value: room.id, label: `${room.name} — ${room.building}` })),
-                            { value: OTHER_ROOM, label: "Other location" },
-                          ]}
-                          value={roomSelection || null}
-                          onValueChange={(value) => setRoomSelection(value ?? "")}
-                        >
-                          <SelectTrigger id="self-task-room" aria-label="Lab room or location" className="min-h-11">
-                            <SelectValue placeholder="Choose a room or enter a location" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {rooms.map((room) => (
-                              <SelectItem key={room.id} value={room.id}>{room.name} — {room.building}</SelectItem>
-                            ))}
-                            <SelectItem value={OTHER_ROOM}>Other location</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {roomSelection === OTHER_ROOM && (
-                          <Input
-                            aria-label="Other lab location"
-                            value={otherTargetLab}
-                            className="min-h-11"
-                            onChange={(event) => setOtherTargetLab(event.target.value)}
-                            maxLength={120}
-                            placeholder="Enter lab or work location"
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <Input
-                        id="self-task-room"
-                        name="targetLab"
-                        value={otherTargetLab}
-                        className="min-h-11"
-                        onChange={(event) => setOtherTargetLab(event.target.value)}
-                        maxLength={120}
-                        placeholder="Enter lab or work location"
-                      />
-                    )}
-                  </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-units">Units or area (optional)</Label>
-                    <Input
-                      id="self-task-units"
-                      name="targetUnits"
-                      value={targetUnits}
-                      className="min-h-11"
-                      onChange={(event) => setTargetUnits(event.target.value)}
-                      maxLength={500}
-                      placeholder="For example, PC-12 or networking area"
-                    />
-                  </div>
-
-                  <fieldset className="grid gap-2">
-                    <legend className="text-sm font-medium">Batchmates to tag (optional)</legend>
-                    {batchmates.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">No batchmates are available to tag.</p>
-                    ) : (
-                      <div className="grid max-h-44 gap-1 overflow-y-auto rounded-lg border border-border p-2 sm:grid-cols-2">
-                        {batchmates.map((batchmate) => (
-                          <label key={batchmate.id} className="flex min-h-11 items-center gap-2 rounded-md px-2 text-sm">
-                            <input
-                              type="checkbox"
-                              name="teammateIds"
-                              value={batchmate.id}
-                              disabled={!batchmate.onDuty}
-                              checked={teammateIds.includes(batchmate.id)}
-                              onChange={(event) => updateTeammateIds((current) => event.target.checked
-                                ? [...current, batchmate.id]
-                                : current.filter((id) => id !== batchmate.id))}
-                              className="size-4 accent-primary"
-                            />
-                            <span className="min-w-0 flex-1 truncate">{batchmate.fullName}</span>
-                            {batchmate.studentIdNo && <span className="text-xs text-muted-foreground">{batchmate.studentIdNo}</span>}
-                            {!batchmate.onDuty && (
-                              <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-                                Offline
-                              </span>
-                            )}
-                          </label>
-                        ))}
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="self-task-title">Task title <span className="text-destructive">*</span></Label>
+                        <Input ref={titleInputRef} id="self-task-title" name="title" required maxLength={160} className="min-h-11" value={selfTask.title} onChange={(event) => setSelfTask({ title: event.target.value })} />
                       </div>
-                    )}
-                  </fieldset>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="self-task-category">Category <span className="text-destructive">*</span></Label>
+                        <Select items={taskCategories.map((category) => ({ value: category, label: category }))} value={selfTask.category || null} onValueChange={(value) => setSelfTask({ category: value ?? "" })} disabled={taskCategories.length === 0}>
+                          <SelectTrigger ref={categoryTriggerRef} id="self-task-category" aria-label="Task category" aria-required="true" className="min-h-11"><SelectValue placeholder={taskCategories.length ? "Choose a category" : "No categories configured"} /></SelectTrigger>
+                          <SelectContent>{taskCategories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent>
+                        </Select>
+                      </div>
+                    </div>
 
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="self-task-attachments">Photo or file evidence{requireSelfTaskEvidence ? " (required)" : " (optional)"}</Label>
-                    <Input
-                      id="self-task-attachments"
-                      name="attachments"
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      multiple
-                      required={requireSelfTaskEvidence}
-                      aria-describedby="self-task-evidence-help"
-                      className="min-h-11"
-                      onChange={(event) => {
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="self-task-summary">Work summary <span className="text-destructive">*</span></Label>
+                      <Textarea ref={summaryInputRef} id="self-task-summary" name="summary" required maxLength={4000} rows={4} className="min-h-24" value={selfTask.summary} onChange={(event) => setSelfTask({ summary: event.target.value })} placeholder="Describe the work completed and its outcome." />
+                    </div>
+
+                    <div className="grid gap-2">
+                      <Label htmlFor="self-task-attachments">Supporting evidence <span className="text-destructive">*</span></Label>
+                      <Input ref={attachmentInputRef} id="self-task-attachments" name="attachments" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple required aria-describedby="self-task-evidence-help" className="min-h-11" onChange={(event) => {
                         const selected = Array.from(event.target.files ?? []);
                         const invalid = selected.find((file) => file.size > SELF_TASK_UPLOAD_LIMIT || !SELF_TASK_UPLOAD_TYPES.includes(file.type));
                         if (invalid) {
                           setAttachments([]);
-                          setAttachmentError(invalid.size > SELF_TASK_UPLOAD_LIMIT
-                            ? `${invalid.name} is larger than 5 MB.`
-                            : `${invalid.name} must be a JPEG, PNG, WebP, or PDF file.`);
+                          setAttachmentError(invalid.size > SELF_TASK_UPLOAD_LIMIT ? `${invalid.name} is larger than 5 MB.` : `${invalid.name} must be a JPEG, PNG, WebP, or PDF file.`);
                           event.currentTarget.value = "";
                           return;
                         }
                         setAttachmentError("");
                         setAttachments(selected);
-                      }}
-                    />
-                    <p id="self-task-evidence-help" className="text-xs text-muted-foreground">
-                      {requireSelfTaskEvidence
-                        ? "Attach at least one photo or PDF, up to 5 MB each, before submitting."
-                        : "You can attach JPEG, PNG, WebP photos or a PDF, up to 5 MB each."}
-                    </p>
-                    {attachmentError && <p className="text-sm text-destructive" role="alert">{attachmentError}</p>}
+                      }} />
+                      <p id="self-task-evidence-help" className="text-xs text-muted-foreground">{requireSelfTaskEvidence ? "Required by school policy · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit." : "Required for every unassigned task · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit."}</p>
+                      {attachmentError && <p className="text-sm text-destructive" role="alert">{attachmentError}</p>}
+                      {attachments.length > 0 && <ul className="grid gap-2 sm:grid-cols-2" aria-label="Selected supporting evidence" data-testid="self-task-evidence-previews">
+                        {attachments.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2">
+                          <span className="min-w-0 flex-1 truncate text-sm">{file.name}<span className="ml-2 text-xs text-muted-foreground">{(file.size / 1024 / 1024).toFixed(2)} MB</span></span>
+                          <Button type="button" variant="ghost" className="min-h-11 min-w-11 shrink-0 px-2" aria-label={`Remove ${file.name}`} onClick={() => {
+                            const next = attachments.filter((_, fileIndex) => fileIndex !== index);
+                            setAttachments(next);
+                            if (next.length === 0 && attachmentInputRef.current) attachmentInputRef.current.value = "";
+                          }}><X className="size-4" aria-hidden="true" /></Button>
+                        </li>)}
+                      </ul>}
+                    </div>
+
+                    <section className="grid gap-2 border-t border-border pt-3">
+                      <Button type="button" variant="outline" className="min-h-11 w-full justify-start whitespace-normal text-left" aria-expanded={showLocationOptions} aria-controls="self-task-location-options" onClick={() => setShowLocationOptions((open) => !open)}>
+                        <span className="inline-flex min-w-0 items-center gap-2"><Plus className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0">Add location or workstation</span><span className="shrink-0 text-xs text-muted-foreground">Optional</span></span>
+                      </Button>
+                      {showLocationOptions && <div id="self-task-location-options" className="grid gap-4 sm:grid-cols-2">
+                        <div className="grid gap-1.5">
+                          <Label htmlFor="self-task-room">Lab room or location</Label>
+                          {rooms.length > 0 ? <>
+                            <Select items={[...rooms.map((room) => ({ value: room.id, label: `${room.name} — ${room.building}` })), { value: OTHER_ROOM, label: "Other location" }]} value={roomSelection || null} onValueChange={(value) => setRoomSelection(value ?? "")}>
+                              <SelectTrigger id="self-task-room" aria-label="Lab room or location" className="min-h-11"><SelectValue placeholder="Choose a room or enter a location" /></SelectTrigger>
+                              <SelectContent>{rooms.map((room) => <SelectItem key={room.id} value={room.id}>{room.name} — {room.building}</SelectItem>)}<SelectItem value={OTHER_ROOM}>Other location</SelectItem></SelectContent>
+                            </Select>
+                            {roomSelection === OTHER_ROOM && <Input aria-label="Other lab location" value={otherTargetLab} className="min-h-11" onChange={(event) => setOtherTargetLab(event.target.value)} maxLength={120} placeholder="Enter lab or work location" />}
+                          </> : <Input id="self-task-room" name="targetLab" value={otherTargetLab} className="min-h-11" onChange={(event) => setOtherTargetLab(event.target.value)} maxLength={120} placeholder="Enter lab or work location" />}
+                        </div>
+                        <div className="grid gap-1.5"><Label htmlFor="self-task-units">Workstation or area</Label><Input id="self-task-units" name="targetUnits" value={targetUnits} className="min-h-11" onChange={(event) => setTargetUnits(event.target.value)} maxLength={500} placeholder="For example, PC-12 or networking area" /></div>
+                      </div>}
+                    </section>
+
+                    <section className="grid gap-2 border-t border-border pt-3">
+                      <Button type="button" variant="outline" className="min-h-11 w-full justify-start whitespace-normal text-left" aria-expanded={showTeammateOptions} aria-controls="self-task-teammate-options" onClick={() => setShowTeammateOptions((open) => !open)}>
+                        <span className="inline-flex min-w-0 items-center gap-2"><Plus className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0">Add teammates</span><span className="shrink-0 text-xs text-muted-foreground">{teammateIds.length ? `${teammateIds.length} selected` : "Optional"}</span></span>
+                      </Button>
+                      {showTeammateOptions && <div id="self-task-teammate-options" className="grid gap-3">
+                        {teammateIds.length > 0 && <ul className="flex flex-wrap gap-2" aria-label="Selected teammates">{teammateIds.map((id) => {
+                          const teammate = batchmates.find((batchmate) => batchmate.id === id);
+                          if (!teammate) return null;
+                          return <li key={id} className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border bg-muted/40 pl-3 pr-1 text-sm">{teammate.fullName}<Button type="button" variant="ghost" className="min-h-11 min-w-11 rounded-full px-0" aria-label={`Remove ${teammate.fullName}`} onClick={() => updateTeammateIds((current) => current.filter((teammateId) => teammateId !== id))}><X className="size-4" aria-hidden="true" /></Button></li>;
+                        })}</ul>}
+                        <Input value={teammateSearch} onChange={(event) => setTeammateSearch(event.target.value)} placeholder="Search teammates…" aria-label="Search teammates" className="min-h-11" />
+                        {visibleBatchmates.length === 0 ? <p className="text-sm text-muted-foreground">No teammates match this search.</p> : <fieldset className="grid max-h-52 gap-1 overflow-y-auto rounded-lg border border-border p-2 sm:grid-cols-2"><legend className="sr-only">Choose teammates</legend>
+                          {visibleBatchmates.map((batchmate) => <label key={batchmate.id} className="flex min-h-11 items-center gap-2 rounded-md px-2 text-sm">
+                            <input type="checkbox" name="teammateIds" value={batchmate.id} disabled={!batchmate.onDuty} checked={teammateIds.includes(batchmate.id)} onChange={(event) => updateTeammateIds((current) => event.target.checked ? [...current, batchmate.id] : current.filter((id) => id !== batchmate.id))} className="size-4 accent-primary" />
+                            <span className="min-w-0 flex-1 truncate">{batchmate.fullName}</span>{!batchmate.onDuty && <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">Offline</span>}
+                          </label>)}
+                        </fieldset>}
+                      </div>}
+                    </section>
                   </div>
-                  <DialogFooter>
-                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsSelfTaskDialogOpen(false)}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" className="min-h-11" disabled={isSelfTaskSubmitting || taskCategories.length === 0}>
+                  <DialogFooter className="mx-0 mb-0 flex-col shrink-0 items-center rounded-b-xl border-t border-border bg-card px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:flex-row sm:px-6">
+                    <span className="mr-auto min-h-11 self-center text-xs text-muted-foreground" role="status">{selfTaskDraft.isDirty ? "Draft saved on this device" : "Draft"}</span>
+                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsSelfTaskDialogOpen(false)}>Cancel</Button>
+                    <Button type="submit" className="min-h-11" disabled={isSelfTaskSubmitting}>
                       {isSelfTaskSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
-                      {isSelfTaskSubmitting ? "Logging…" : "Log task"}
+                      {isSelfTaskSubmitting ? "Submitting…" : "Submit task"}
                     </Button>
                   </DialogFooter>
                 </form>
               </DialogContent>
             </Dialog>
           )}
-          <Link href="/inspections" className={buttonVariants({ variant: "outline" })}>
+          <Link href="/inspections" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>
             <ClipboardCheck className="size-4" aria-hidden="true" />
             Go to Lab Audit
           </Link>
@@ -576,6 +521,17 @@ export default function TasksPage() {
           <CardTitle>My Tasks</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="flex min-w-0 flex-wrap gap-1 border-b border-border" role="group" aria-label="Task workflow">
+            {([
+              ["ALL", "All tasks"],
+              ["TODO", "To do"],
+              ["IN_PROGRESS", "In progress"],
+              ["IN_REVIEW", "In review"],
+              ["COMPLETED", "Completed"],
+            ] as const).map(([tab, label]) => (
+              <button key={tab} type="button" aria-pressed={workflowTab === tab} className={`min-h-11 rounded-t-md border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${workflowTab === tab ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => setWorkflow(tab)}>{label}</button>
+            ))}
+          </div>
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
@@ -588,9 +544,14 @@ export default function TasksPage() {
                     label: status === "ALL" ? "All Statuses" : status.replaceAll("_", " "),
                   }))}
                   value={statusFilter || "ALL"}
-                  onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
+                  onValueChange={(value) => {
+                    const next = value === "ALL" ? "" : value ?? "";
+                    setPage(1);
+                    setStatusFilter(next);
+                    setWorkflowTab(next === "ASSIGNED" ? "TODO" : next === "IN_PROGRESS" ? "IN_PROGRESS" : next === "SUBMITTED" ? "IN_REVIEW" : next === "ACCEPTED" ? "COMPLETED" : "ALL");
+                  }}
                 >
-                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by status">
+                  <SelectTrigger size="sm" className="min-h-11 w-40" aria-label="Filter by status">
                     <SelectValue placeholder="All statuses" />
                   </SelectTrigger>
                   <SelectContent>
@@ -613,7 +574,7 @@ export default function TasksPage() {
                     setOriginFilter((value as TaskOriginFilter | null) ?? "ALL");
                   }}
                 >
-                  <SelectTrigger size="sm" className="w-40" aria-label="Filter by task origin">
+                  <SelectTrigger size="sm" className="min-h-11 w-40" aria-label="Filter by task origin">
                     <SelectValue placeholder="All origins" />
                   </SelectTrigger>
                   <SelectContent>
@@ -672,6 +633,14 @@ export default function TasksPage() {
                       return <StatusBadge status={assignment?.status ?? "ASSIGNED"} />;
                     },
                   },
+                  {
+                    key: "action",
+                    header: "Action",
+                    render: (task) => {
+                      const action = taskAction(taskStatus(task));
+                      return <Link href={`/tasks/${task.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{action}<ArrowRight className="size-4" aria-hidden="true" /></Link>;
+                    },
+                  },
                   { key: "origin", header: "Origin", render: (task) => <OriginBadge origin={task.origin} /> },
                   {
                     key: "participation",
@@ -684,7 +653,7 @@ export default function TasksPage() {
                           <Button
                             type="button"
                             size="sm"
-                            className="max-w-full whitespace-normal"
+                            className="min-h-11 max-w-full whitespace-normal"
                             disabled={confirmingTaskId === task.id}
                             onClick={() => void confirmParticipation(task, "CONFIRM")}
                           >
@@ -695,7 +664,7 @@ export default function TasksPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="max-w-full whitespace-normal"
+                            className="min-h-11 max-w-full whitespace-normal"
                             disabled={confirmingTaskId === task.id}
                             onClick={() => setDeclineTarget(task)}
                           >

@@ -190,8 +190,8 @@ test("SmartDutyClock shows photo upload only after camera failure inside the cap
   await clock.getByTestId("smart-duty-primary").click();
 
   const dialog = page.getByTestId("smart-duty-capture-dialog");
-  await expect(dialog.getByText("Show your duty area, lab workstation, or event setup in the frame.")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Upload instead (max 5 MB)" })).toBeVisible();
+  await expect(dialog.getByText("Capture your attendance evidence.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Upload photo instead" })).toBeVisible();
 });
 
 test("SmartDutyClock records Time-Out against the open session", async ({ page }) => {

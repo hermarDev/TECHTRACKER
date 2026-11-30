@@ -15,7 +15,6 @@ import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -65,7 +64,9 @@ function InspectionsContent() {
   const [reviewTarget, setReviewTarget] = React.useState<InspectionRow | null>(null);
   const [roomSearch, setRoomSearch] = React.useState("");
   const [roomScope, setRoomScope] = React.useState<"ALL" | "ASSIGNED" | "OPEN">("ALL");
-  const [showAllRooms, setShowAllRooms] = React.useState(false);
+  const [buildingFilter, setBuildingFilter] = React.useState("ALL");
+  const [roomPage, setRoomPage] = React.useState(1);
+  const [roomPageSize, setRoomPageSize] = React.useState(15);
   const [inspectionSearch, setInspectionSearch] = React.useState("");
 
   const visibleInspections = React.useMemo(() => {
@@ -76,12 +77,25 @@ function InspectionsContent() {
     );
   }, [inspectionSearch, rows]);
 
+  const assignedRooms = React.useMemo(
+    () => user?.role === "STUDENT" ? rooms.filter((room) => room.isAssigned !== false) : [],
+    [rooms, user?.role],
+  );
+  const directoryRooms = React.useMemo(
+    () => user?.role === "STUDENT" ? rooms.filter((room) => room.isAssigned === false) : rooms,
+    [rooms, user?.role],
+  );
+  const buildingOptions = React.useMemo(
+    () => Array.from(new Set(directoryRooms.map((room) => room.building))).sort((a, b) => a.localeCompare(b)),
+    [directoryRooms],
+  );
   const filteredRooms = React.useMemo(() => {
     const query = roomSearch.trim().toLowerCase();
-    return rooms
+    return directoryRooms
       .filter((room) => {
-        if (roomScope === "ASSIGNED" && room.isAssigned === false) return false;
-        if (roomScope === "OPEN" && room.isAssigned !== false) return false;
+        if (user?.role !== "STUDENT" && roomScope === "ASSIGNED" && room.isAssigned === false) return false;
+        if (user?.role !== "STUDENT" && roomScope === "OPEN" && room.isAssigned !== false) return false;
+        if (buildingFilter !== "ALL" && room.building !== buildingFilter) return false;
         if (!query) return true;
         return (
           room.name.toLowerCase().includes(query) ||
@@ -95,11 +109,11 @@ function InspectionsContent() {
         if (unitDiff !== 0) return unitDiff;
         return a.name.localeCompare(b.name);
       });
-  }, [rooms, roomSearch, roomScope]);
+  }, [directoryRooms, roomSearch, roomScope, buildingFilter, user?.role]);
 
   const visibleRooms = React.useMemo(
-    () => (showAllRooms ? filteredRooms : filteredRooms.slice(0, 6)),
-    [filteredRooms, showAllRooms],
+    () => filteredRooms.slice((roomPage - 1) * roomPageSize, roomPage * roomPageSize),
+    [filteredRooms, roomPage, roomPageSize],
   );
 
   const canReview = user !== null && user.role !== "STUDENT";
@@ -248,134 +262,89 @@ function InspectionsContent() {
           </Alert>
         )}
 
-        {/* 09W — Room selection, sorted A–Z by the API */}
-        <section aria-labelledby="rooms-heading" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        {user.role === "STUDENT" && (
+          <section aria-labelledby="assigned-rooms-heading" className="grid min-w-0 gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="assigned-rooms-heading" className="text-base font-semibold">Assigned to you</h2>
+              <p className="text-xs text-muted-foreground">{assignedRooms.length} assigned room{assignedRooms.length === 1 ? "" : "s"}</p>
+            </div>
+            {assignedRooms.length === 0 ? (
+              <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">No lab room is currently assigned to your account.</p>
+            ) : (
+              <ul className="grid min-w-0 gap-2">
+                {assignedRooms.map((room) => {
+                  const functioning = room.units.filter((unit) => unit.condition === "FUNCTIONING").length;
+                  const maintenance = room.units.filter((unit) => unit.condition === "NEEDS_MAINTENANCE").length;
+                  const repair = room.units.filter((unit) => unit.condition === "NEEDS_REPAIR").length;
+                  return (
+                    <li key={room.id} className="min-w-0">
+                      <Link href={`/inspections/${room.id}`} className="grid min-h-20 min-w-0 gap-3 rounded-xl border border-primary/25 bg-card p-4 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                        <div className="min-w-0">
+                          <p className="font-semibold">{room.name}</p>
+                          <p className="text-sm text-muted-foreground">{room.building} · {room.units.length} units</p>
+                          <p className="mt-1 text-xs text-muted-foreground">{functioning} functioning · {maintenance} maintenance · {repair} repair</p>
+                        </div>
+                        <span className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border px-3 text-sm font-medium">
+                          <Wrench className="size-4" aria-hidden="true" />Open checklist
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
+
+        <section aria-labelledby="rooms-heading" className="grid min-w-0 gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="rooms-heading" className="text-base font-semibold">
-              Laboratory rooms <span className="text-muted-foreground">(A–Z)</span>
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              {rooms.length} active room{rooms.length === 1 ? "" : "s"} available
-            </p>
+            <h2 id="rooms-heading" className="text-base font-semibold">Browse laboratory rooms</h2>
+            <p className="text-xs text-muted-foreground">{directoryRooms.length} active room{directoryRooms.length === 1 ? "" : "s"}</p>
           </div>
-          <p className="text-xs text-muted-foreground" role="status">
-            {allowOpenLabInspections
-              ? "Open lab inspections are enabled for all active rooms."
-              : "Only rooms assigned to your account are available."}
-          </p>
+          {allowOpenLabInspections && user.role !== "STUDENT" && <p className="text-xs text-muted-foreground" role="status">Open lab inspections are enabled for all active rooms.</p>}
           {rooms.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="relative w-full sm:max-w-xs">
+            <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)_auto]">
+              <div className="relative min-w-0">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                <Input
-                  value={roomSearch}
-                  onChange={(e) => {
-                    setRoomSearch(e.target.value);
-                    setShowAllRooms(false);
-                  }}
-                  placeholder="Search rooms or building..."
-                  aria-label="Search laboratory rooms"
-                  className="h-11 min-h-11 pl-9 sm:h-11 sm:min-h-11 lg:h-9 lg:min-h-9"
-                />
+                <Input value={roomSearch} onChange={(event) => { setRoomPage(1); setRoomSearch(event.target.value); }} placeholder="Search room or building…" aria-label="Search laboratory rooms" className="min-h-11 pl-9" />
               </div>
-              {allowOpenLabInspections && (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1" role="group" aria-label="Filter rooms by assignment">
-                  {(["ALL", "ASSIGNED", "OPEN"] as const).map((scope) => (
-                    <Button
-                      key={scope}
-                      type="button"
-                      size="sm"
-                      variant={roomScope === scope ? "secondary" : "ghost"}
-                      aria-pressed={roomScope === scope}
-                      className="min-h-11 px-3 text-xs"
-                      onClick={() => {
-                        setRoomScope(scope);
-                        setShowAllRooms(false);
-                      }}
-                    >
-                      {scope === "ALL" ? "All" : scope === "ASSIGNED" ? "Assigned" : "Open Lab"}
-                    </Button>
-                  ))}
+              <Select items={[{ value: "ALL", label: "All buildings" }, ...buildingOptions.map((building) => ({ value: building, label: building }))]} value={buildingFilter} onValueChange={(value) => { setRoomPage(1); setBuildingFilter(value ?? "ALL"); }}>
+                <SelectTrigger className="min-h-11 w-full sm:w-48" aria-label="Filter by building"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="ALL">All buildings</SelectItem>{buildingOptions.map((building) => <SelectItem key={building} value={building}>{building}</SelectItem>)}</SelectContent>
+              </Select>
+              {allowOpenLabInspections && user.role !== "STUDENT" && (
+                <div className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border bg-card p-1" role="group" aria-label="Filter rooms by assignment">
+                  {(["ALL", "ASSIGNED", "OPEN"] as const).map((scope) => <Button key={scope} type="button" size="sm" variant={roomScope === scope ? "secondary" : "ghost"} aria-pressed={roomScope === scope} className="min-h-11 px-3 text-xs" onClick={() => { setRoomPage(1); setRoomScope(scope); }}>{scope === "ALL" ? "All" : scope === "ASSIGNED" ? "Assigned" : "Open Lab"}</Button>)}
                 </div>
               )}
             </div>
           )}
           {filteredRooms.length === 0 ? (
-            <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              {rooms.length === 0
-                ? "No active laboratory rooms are available."
-                : "No laboratory rooms match your current search or filter."}
-            </p>
+            <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">{directoryRooms.length === 0 ? "No other laboratory rooms are available to browse." : "No laboratory rooms match your current search or filter."}</p>
           ) : (
             <>
-              <ul className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <ul className="divide-y divide-border rounded-xl border border-border bg-card shadow-xs">
                 {visibleRooms.map((room) => {
-                const functioning = room.units.filter((u) => u.condition === "FUNCTIONING").length;
-                const maintenance = room.units.filter((u) => u.condition === "NEEDS_MAINTENANCE").length;
-                const repair = room.units.filter((u) => u.condition === "NEEDS_REPAIR").length;
-                return (
-                  <li
-                    key={room.id}
-                    className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 shadow-xs [&_a]:max-w-full [&_a]:whitespace-normal"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-semibold">{room.name}</p>
-                        <p className="text-xs text-muted-foreground">{room.building}</p>
-                      </div>
-                      <Badge variant={room.isAssigned === false ? "secondary" : "outline"}>
-                        {room.isAssigned === false ? "Open Lab" : "Assigned"}
-                      </Badge>
-                    </div>
-                    <p className="text-xs tabular-ledger text-muted-foreground">
-                      {room.units.length} workstation unit{room.units.length === 1 ? "" : "s"}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      <span className="rounded-full border border-success-surface/35 bg-success-surface/12 px-2 py-0.5 text-success">
-                        {functioning} functioning
-                      </span>
-                      <span
-                        className={
-                          maintenance === 0
-                            ? "rounded-full border border-border px-2 py-0.5 text-muted-foreground"
-                            : "rounded-full border border-warning-surface/40 bg-warning-surface/12 px-2 py-0.5 text-warning"
-                        }
-                      >
-                        {maintenance} maintenance
-                      </span>
-                      <span
-                        className={
-                          repair === 0
-                            ? "rounded-full border border-border px-2 py-0.5 text-muted-foreground"
-                            : "rounded-full border border-destructive/45 bg-destructive/12 px-2 py-0.5 text-destructive"
-                        }
-                      >
-                        {repair} repair
-                      </span>
-                    </div>
-                    <div className="flex justify-end border-t border-border pt-3">
-                      <Link href={`/inspections/${room.id}`} className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11`}>
-                        <Wrench className="size-4" />
-                        Open unit checklist
+                  const functioning = room.units.filter((unit) => unit.condition === "FUNCTIONING").length;
+                  const maintenance = room.units.filter((unit) => unit.condition === "NEEDS_MAINTENANCE").length;
+                  const repair = room.units.filter((unit) => unit.condition === "NEEDS_REPAIR").length;
+                  return (
+                    <li key={room.id} className="min-w-0">
+                      <Link href={`/inspections/${room.id}`} className="grid min-h-20 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring hover:bg-muted/40">
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{room.name}</span>
+                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">{room.building} · {room.units.length} units</span>
+                          <span className="mt-1 block text-xs text-muted-foreground">{functioning} functioning · {maintenance} maintenance · {repair} repair</span>
+                        </span>
+                        <span className="inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-primary">Open checklist <Wrench className="size-4" aria-hidden="true" /></span>
                       </Link>
-                    </div>
-                  </li>
-                );
-              })}
+                    </li>
+                  );
+                })}
               </ul>
-              {filteredRooms.length > 6 && (
-                <div className="flex justify-center pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="min-h-11"
-                    onClick={() => setShowAllRooms((prev) => !prev)}
-                  >
-                    {showAllRooms ? "Show fewer rooms" : `Show all ${filteredRooms.length} rooms`}
-                  </Button>
-                </div>
-              )}
+              <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
+                <DataTablePagination page={roomPage} pageSize={roomPageSize} total={filteredRooms.length} onPageChange={setRoomPage} onPageSizeChange={(size) => { setRoomPage(1); setRoomPageSize(size); }} />
+              </div>
             </>
           )}
         </section>

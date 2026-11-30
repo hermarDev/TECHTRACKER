@@ -144,7 +144,7 @@ test("task status filter returns only matching assignments", async ({ page }) =>
         .toEqual({ count: filtered.items.length, allMatch: true });
     } else {
       await expect
-        .poll(async () => page.locator('a[href^="/tasks/"]:visible').count())
+        .poll(async () => page.getByTestId("responsive-table-row").count())
         .toBe(filtered.items.length);
       if (filtered.items.length > 0) {
         await expect(page.locator("main").getByText(label, { exact: true }).locator("visible=true").first()).toBeVisible();
@@ -331,7 +331,7 @@ test("notifications can be marked read individually and in bulk", async ({ page 
   await page.goto("/notifications");
   await expect(page.getByRole("button", { name: "Mark all as read" })).toBeEnabled();
 
-  await page.getByRole("button", { name: "Mark as read" }).first().click();
+  await page.getByRole("button", { name: /^Mark as read/ }).first().click();
   await expect.poll(() => patches.length).toBe(1);
   expect(patches[0].ids).toEqual(["n-1"]);
 
@@ -353,6 +353,7 @@ test("Reset session asks for confirmation before discarding unit data", async ({
 
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/inspections/room-1");
+  await page.getByRole("button", { name: /BENCH-01/ }).click();
   const unitCard = page.locator("article").filter({ hasText: "BENCH-01" });
   const condition = unitCard.getByRole("group", { name: "Condition for unit BENCH-01" });
   const maintenanceButton = condition.getByRole("button", { name: "Maint.", exact: true });

@@ -79,6 +79,12 @@ export default function ProfilePage() {
   }, [reloadKey, router]);
 
   const isStudent = user?.role === "STUDENT";
+  const detailsDirty = Boolean(user && (
+    fullName.trim() !== user.fullName.trim() ||
+    phone.trim() !== (user.phone ?? "") ||
+    (isStudent && (program.trim() !== (user.program ?? "") || section.trim() !== (user.section ?? "")))
+  ));
+  const detailsValid = fullName.trim().length > 0 && (!isStudent || (program.trim().length > 0 && section.trim().length > 0));
 
   const handleDetailsSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -215,6 +221,7 @@ export default function ProfilePage() {
 
   const hasMinLength = newPassword.length >= 8;
   const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
+  const passwordValid = currentPassword.length > 0 && hasMinLength && passwordsMatch;
 
   return (
     <AppShell
@@ -222,9 +229,9 @@ export default function ProfilePage() {
       title="Account Settings"
       subtitle="View your details, update contact information and change your password"
     >
-      <div className="grid items-stretch gap-5 lg:grid-cols-2">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         {/* Profile details */}
-        <Card className="flex flex-col">
+        <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <UserCog className="size-4 text-primary" aria-hidden="true" />
@@ -236,7 +243,7 @@ export default function ProfilePage() {
                 : "Update your name and phone number. Your email address is managed by the system administrator."}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-1 flex-col">
+          <CardContent>
             {detailsMode === "success" && (
               <div
                 role="status"
@@ -256,12 +263,14 @@ export default function ProfilePage() {
               </div>
             )}
 
-            <form onSubmit={handleDetailsSubmit} className="flex flex-1 flex-col gap-4" noValidate>
+            <form onSubmit={handleDetailsSubmit} className="grid gap-4" noValidate>
               <div className="space-y-2">
                 <Label htmlFor="fullName">Full name</Label>
                 <Input
                   id="fullName"
-                  className="h-11"
+                  name="fullName"
+                  autoComplete="name"
+                  className="min-h-11"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -269,15 +278,18 @@ export default function ProfilePage() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="email">Email address</Label>
-                  <Input id="email" className="h-11 bg-muted/60" value={user?.email ?? ""} readOnly disabled />
+                  <Label htmlFor="email">Email</Label>
+                  <Input id="email" name="email" autoComplete="email" className="min-h-11 bg-muted/60" value={user.email} readOnly aria-describedby="email-managed" />
+                  <p id="email-managed" className="text-xs text-muted-foreground">Read only · Managed by {isStudent ? "school" : "the system administrator"}.</p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="phone">Phone number</Label>
                   <Input
                     id="phone"
-                    className="h-11"
+                    name="phone"
+                    className="min-h-11"
                     type="tel"
+                    autoComplete="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                   />
@@ -290,17 +302,23 @@ export default function ProfilePage() {
                       <Label htmlFor="studentIdNo">Student ID number</Label>
                       <Input
                         id="studentIdNo"
-                        className="h-11 bg-muted/60"
+                        name="studentIdNo"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="min-h-11 bg-muted/60"
                         value={user?.studentIdNo ?? "—"}
                         readOnly
-                        disabled
+                        aria-describedby="student-id-managed"
                       />
+                      <p id="student-id-managed" className="text-xs text-muted-foreground">Read only · Managed by school.</p>
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="program">Program</Label>
                       <Input
                         id="program"
-                        className="h-11"
+                        name="program"
+                        autoComplete="off"
+                        className="min-h-11"
                         required
                         value={program}
                         onChange={(e) => setProgram(e.target.value)}
@@ -311,7 +329,9 @@ export default function ProfilePage() {
                     <Label htmlFor="section">Section</Label>
                     <Input
                       id="section"
-                      className="h-11"
+                      name="section"
+                      autoComplete="off"
+                      className="min-h-11"
                       required
                       value={section}
                       onChange={(e) => setSection(e.target.value)}
@@ -319,8 +339,8 @@ export default function ProfilePage() {
                   </div>
                 </>
               )}
-              <div className="mt-auto pt-2">
-                <Button type="submit" className="h-11 gap-2" disabled={detailsSubmitting || !user}>
+              <div className="pt-2">
+                <Button type="submit" className="min-h-11 gap-2" disabled={detailsSubmitting || !detailsDirty || !detailsValid}>
                   <Save className="size-4" aria-hidden="true" />
                   <span>{detailsSubmitting ? "Saving..." : "Save changes"}</span>
                 </Button>
@@ -330,7 +350,7 @@ export default function ProfilePage() {
         </Card>
 
         {/* Change password */}
-        <Card className="flex flex-col">
+        <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <KeyRound className="size-4 text-primary" aria-hidden="true" />
@@ -341,7 +361,7 @@ export default function ProfilePage() {
               match the confirmation.
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-1 flex-col">
+          <CardContent>
             {passwordMode === "success" && (
               <div
                 role="status"
@@ -361,7 +381,7 @@ export default function ProfilePage() {
               </div>
             )}
 
-            <form onSubmit={handlePasswordSubmit} className="flex flex-1 flex-col gap-4" noValidate>
+            <form onSubmit={handlePasswordSubmit} className="grid gap-4" noValidate>
               <PasswordInput
                 id="currentPassword"
                 label="Current password"
@@ -396,8 +416,8 @@ export default function ProfilePage() {
                   <span>Passwords match</span>
                 </li>
               </ul>
-              <div className="mt-auto pt-2">
-                <Button type="submit" className="h-11 gap-2" disabled={passwordSubmitting || !user}>
+              <div className="pt-2">
+                <Button type="submit" className="min-h-11 gap-2" disabled={passwordSubmitting || !passwordValid}>
                   <KeyRound className="size-4" aria-hidden="true" />
                   <span>{passwordSubmitting ? "Updating..." : "Change password"}</span>
                 </Button>
