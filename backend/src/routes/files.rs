@@ -72,7 +72,18 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
         .bind(&user.role)
         .fetch_optional(&state.db)
         .await?;
-        return Ok(in_inspection.is_some());
+        if in_inspection.is_some() {
+            return Ok(true);
+        }
+        let in_self_task = sqlx::query(
+            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE t.origin='UNASSIGNED' AND ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+        )
+        .bind(key)
+        .bind(&user.sub)
+        .bind(&user.role)
+        .fetch_optional(&state.db)
+        .await?;
+        return Ok(in_self_task.is_some());
     }
 
     if key.starts_with("attendance/") {
@@ -89,7 +100,7 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
 
     if key.starts_with("tasks/") {
         let row = sqlx::query(
-            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2)) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)

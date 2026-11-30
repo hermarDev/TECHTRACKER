@@ -18,6 +18,21 @@ fn can_access_messages(role: &str) -> bool {
     role == "STUDENT" || role == "ADMIN"
 }
 
+fn student_direct_recipient_in_scope(
+    role: &str,
+    status: &str,
+    recipient_batch_id: Option<&str>,
+    student_batch_id: Option<&str>,
+    coordinates_batch: bool,
+) -> bool {
+    status == "ACTIVE"
+        && match role {
+            "ADMIN" => coordinates_batch,
+            "STUDENT" => student_batch_id.is_some() && recipient_batch_id == student_batch_id,
+            _ => false,
+        }
+}
+
 /// An attachment must be an upload owned by the caller. This stops a user
 /// from referencing someone else's unattached file and then reading it back.
 fn owns_attachment_key(user_id: &str, key: Option<&String>) -> bool {
@@ -141,7 +156,7 @@ async fn list(
     let mut members_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for m in sqlx::query("SELECT cm.id,cm.\"conversationId\",cm.\"userId\",cm.\"joinedAt\"::timestamptz,u.\"fullName\",u.email,u.role::text FROM \"ConversationMember\" cm JOIN \"User\" u ON cm.\"userId\"=u.id WHERE cm.\"conversationId\" = ANY($1)")
-        .bind(&conv_ids).fetch_all(&state.db).await.unwrap_or_default()
+        .bind(&conv_ids).fetch_all(&state.db).await?
     {
         let cid: String = m.try_get("conversationId").unwrap_or_default();
         members_by_conv.entry(cid).or_default().push(json!({
@@ -160,7 +175,7 @@ async fn list(
     let mut messages_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for m in sqlx::query("SELECT id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn <= 50 ORDER BY \"conversationId\", \"createdAt\" DESC")
-        .bind(&conv_ids).fetch_all(&state.db).await.unwrap_or_default()
+        .bind(&conv_ids).fetch_all(&state.db).await?
     {
         let cid: String = m.try_get("conversationId").unwrap_or_default();
         messages_by_conv.entry(cid).or_default().push(json!({
@@ -180,8 +195,7 @@ async fn list(
     for b in sqlx::query("SELECT id,name,section FROM \"Batch\" WHERE id = ANY($1)")
         .bind(&batch_ids)
         .fetch_all(&state.db)
-        .await
-        .unwrap_or_default()
+        .await?
     {
         let id: String = b.try_get("id").unwrap_or_default();
         batches_by_id.insert(
@@ -444,8 +458,7 @@ async fn create_or_send(
         let students = sqlx::query("SELECT id FROM \"User\" WHERE \"batchId\"=$1")
             .bind(&bid)
             .fetch_all(&state.db)
-            .await
-            .unwrap_or_default();
+            .await?;
         sqlx::query("INSERT INTO \"Conversation\" (id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
             .bind(&conv_id).bind(&bid).execute(&mut *tx).await?;
         // members: coordinator + students
@@ -470,9 +483,28 @@ async fn create_or_send(
         }
         // validate recipients
         for rid in &rids {
-            let r = sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text IN ('ADMIN','STUDENT') AND status::text='ACTIVE'")
-                .bind(rid).fetch_optional(&state.db).await?;
-            if r.is_none() {
+            let recipient = sqlx::query("SELECT u.role::text AS role,u.status::text AS status,u.\"batchId\",EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$2 AND b.\"coordinatorId\"=u.id) AS \"coordinatesBatch\" FROM \"User\" u WHERE u.id=$1")
+                .bind(rid).bind(auth.0.batch_id.as_deref()).fetch_optional(&state.db).await?;
+            let Some(recipient) = recipient else {
+                return Err(AppError::NotFound);
+            };
+            let recipient_role: String = recipient.try_get("role")?;
+            let recipient_status: String = recipient.try_get("status")?;
+            let recipient_batch_id: Option<String> = recipient.try_get("batchId")?;
+            if auth.0.role == "STUDENT" {
+                let coordinates_batch: bool = recipient.try_get("coordinatesBatch")?;
+                if !student_direct_recipient_in_scope(
+                    &recipient_role,
+                    &recipient_status,
+                    recipient_batch_id.as_deref(),
+                    auth.0.batch_id.as_deref(),
+                    coordinates_batch,
+                ) {
+                    return Err(AppError::Forbidden);
+                }
+            } else if recipient_status != "ACTIVE"
+                || !matches!(recipient_role.as_str(), "ADMIN" | "STUDENT")
+            {
                 return Err(AppError::NotFound);
             }
         }
@@ -673,7 +705,7 @@ async fn conversation_with_members(
 
 #[cfg(test)]
 mod tests {
-    use super::{can_access_messages, parse_message_cursor};
+    use super::{can_access_messages, parse_message_cursor, student_direct_recipient_in_scope};
     use chrono::SecondsFormat;
 
     #[test]
@@ -699,5 +731,65 @@ mod tests {
         assert!(can_access_messages("STUDENT"));
         assert!(can_access_messages("ADMIN"));
         assert!(!can_access_messages("SUPERADMIN"));
+    }
+
+    #[test]
+    fn student_direct_recipients_must_be_active_coordinator_or_batchmate() {
+        let cases = [
+            (
+                "ADMIN",
+                "ACTIVE",
+                Some("batch-1"),
+                Some("batch-1"),
+                true,
+                true,
+            ),
+            (
+                "ADMIN",
+                "ACTIVE",
+                Some("batch-2"),
+                Some("batch-1"),
+                false,
+                false,
+            ),
+            (
+                "STUDENT",
+                "ACTIVE",
+                Some("batch-1"),
+                Some("batch-1"),
+                false,
+                true,
+            ),
+            (
+                "STUDENT",
+                "ACTIVE",
+                Some("batch-2"),
+                Some("batch-1"),
+                false,
+                false,
+            ),
+            (
+                "STUDENT",
+                "INACTIVE",
+                Some("batch-1"),
+                Some("batch-1"),
+                false,
+                false,
+            ),
+            ("STUDENT", "ACTIVE", Some("batch-1"), None, false, false),
+            ("SUPERADMIN", "ACTIVE", None, Some("batch-1"), false, false),
+        ];
+        for (role, status, recipient_batch, student_batch, coordinates_batch, expected) in cases {
+            assert_eq!(
+                student_direct_recipient_in_scope(
+                    role,
+                    status,
+                    recipient_batch,
+                    student_batch,
+                    coordinates_batch,
+                ),
+                expected,
+            );
+        }
     }
 }

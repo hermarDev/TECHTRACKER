@@ -457,7 +457,7 @@ async fn create_self(
     let task_id = Uuid::new_v4().to_string();
     let attachment_keys = uploads
         .iter()
-        .map(|(_, ext)| format!("uploads/{}/{}{}", auth.0.sub, Uuid::new_v4(), ext))
+        .map(|(_, ext)| format!("tasks/{}{}", Uuid::new_v4(), ext))
         .collect::<Vec<_>>();
     for ((bytes, _), key) in uploads.iter().zip(&attachment_keys) {
         if let Err(error) = crate::storage::save_bytes(key, bytes).await {
@@ -749,10 +749,10 @@ async fn list(
     if !task_ids.is_empty() {
         let assigns = if auth.0.role == "STUDENT" {
             sqlx::query("SELECT ta.id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz, u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON ta.\"studentId\"=u.id WHERE ta.\"taskId\" = ANY($1) AND ta.\"studentId\"=$2")
-                .bind(&task_ids).bind(&auth.0.sub).fetch_all(&state.db).await.unwrap_or_default()
+                .bind(&task_ids).bind(&auth.0.sub).fetch_all(&state.db).await?
         } else {
             sqlx::query("SELECT ta.id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz, u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON ta.\"studentId\"=u.id WHERE ta.\"taskId\" = ANY($1)")
-                .bind(&task_ids).fetch_all(&state.db).await.unwrap_or_default()
+                .bind(&task_ids).fetch_all(&state.db).await?
         };
         for a in assigns {
             let tid: String = a.try_get("taskId").unwrap_or_default();
@@ -958,7 +958,7 @@ async fn get_one(
             query.push(" AND tr.visibility::text='STUDENT_VISIBLE'");
         }
         query.push(" ORDER BY tr.\"createdAt\"::timestamptz ASC");
-        for rm in query.build().fetch_all(&state.db).await.unwrap_or_default() {
+        for rm in query.build().fetch_all(&state.db).await? {
             let aid: String = rm.try_get("assignmentId").unwrap_or_default();
             remarks_by_assign.entry(aid.clone()).or_default().push(json!({
                 "id": rm.try_get::<String,_>("id").unwrap_or_default(),
@@ -974,7 +974,7 @@ async fn get_one(
             }));
         }
         for s in sqlx::query("SELECT id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE \"assignmentId\" = ANY($1) ORDER BY version DESC")
-            .bind(&assignment_ids).fetch_all(&state.db).await.unwrap_or_default()
+            .bind(&assignment_ids).fetch_all(&state.db).await?
         {
             let aid: String = s.try_get("assignmentId").unwrap_or_default();
             subs_by_assign.entry(aid.clone()).or_default().push(json!({
