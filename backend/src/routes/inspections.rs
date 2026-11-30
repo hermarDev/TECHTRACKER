@@ -22,6 +22,7 @@ struct InspQuery {
     #[serde(rename = "roomId")]
     room_id: Option<String>,
     status: Option<String>,
+    search: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -83,10 +84,10 @@ async fn list(
         true
     };
     let mut count_query = QueryBuilder::new(
-        "SELECT COUNT(*) as c FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" WHERE TRUE",
+        "SELECT COUNT(*) as c FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT i.id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" WHERE TRUE",
+        "SELECT i.id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
     );
     match auth.0.role.as_str() {
         "STUDENT" => {
@@ -126,6 +127,24 @@ async fn list(
         if s == "SUBMITTED" || s == "REVIEWED" {
             count_query.push(" AND i.status::text=").push_bind(s);
             data_query.push(" AND i.status::text=").push_bind(s);
+        }
+    }
+    if let Some(search) = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pattern = inspection_search_pattern(search);
+        for query in [&mut count_query, &mut data_query] {
+            query
+                .push(" AND (r.name ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR r.building ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR inspector.\"fullName\" ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!')");
         }
     }
     let total: i64 = count_query
@@ -231,6 +250,16 @@ async fn list(
     Ok(Json(
         json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
     ))
+}
+
+fn inspection_search_pattern(search: &str) -> String {
+    format!(
+        "%{}%",
+        search
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_")
+    )
 }
 
 async fn create(
@@ -759,4 +788,14 @@ async fn review(
             "createdAt": room.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339(),
         },
     }})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inspection_search_pattern;
+
+    #[test]
+    fn inspection_search_escapes_like_wildcards() {
+        assert_eq!(inspection_search_pattern("lab_%!"), "%lab!_!%!!%");
+    }
 }

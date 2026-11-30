@@ -24,6 +24,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 type RoomUnit = { id: string; unitCode: string; condition: string };
 type Room = { id: string; name: string; building: string; isAssigned?: boolean; units: RoomUnit[] };
@@ -68,14 +74,7 @@ function InspectionsContent() {
   const [roomPage, setRoomPage] = React.useState(1);
   const [roomPageSize, setRoomPageSize] = React.useState(15);
   const [inspectionSearch, setInspectionSearch] = React.useState("");
-
-  const visibleInspections = React.useMemo(() => {
-    const query = inspectionSearch.trim().toLowerCase();
-    if (!query) return rows;
-    return rows.filter((row) =>
-      [row.room.name, row.room.building, row.inspector.fullName].some((value) => value.toLowerCase().includes(query)),
-    );
-  }, [inspectionSearch, rows]);
+  const visibleInspections = rows;
 
   const assignedRooms = React.useMemo(
     () => user?.role === "STUDENT" ? rooms.filter((room) => room.isAssigned !== false) : [],
@@ -160,11 +159,12 @@ function InspectionsContent() {
   }, [router]);
 
   const loadInspections = React.useCallback(
-    async (targetPage: number, targetSize: number, status: string) => {
+    async (targetPage: number, targetSize: number, status: string, search: string) => {
       setIsLoadingInspections(true);
       setQueueError(null);
       const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
       if (status) params.set("status", status);
+      if (search.trim()) params.set("search", search.trim());
       try {
         const res = await fetch("/api/inspections?" + params.toString());
         if (res.status === 401) {
@@ -200,11 +200,11 @@ function InspectionsContent() {
 
   React.useEffect(() => {
     if (!user) return;
-    const loadData = async () => {
-      void loadInspections(page, pageSize, statusFilter);
-    };
-    loadData();
-  }, [loadInspections, page, pageSize, statusFilter, user]);
+    const timer = window.setTimeout(() => {
+      void loadInspections(page, pageSize, statusFilter, inspectionSearch);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [loadInspections, page, pageSize, statusFilter, inspectionSearch, user]);
 
   const review = async (id: string) => {
     setBusyId(id);
@@ -220,7 +220,7 @@ function InspectionsContent() {
         return;
       }
       toast.success("Inspection marked as Reviewed.");
-      await loadInspections(page, pageSize, statusFilter);
+      await loadInspections(page, pageSize, statusFilter, inspectionSearch);
     } catch {
       toast.error("Review could not be recorded. Check your connection and retry.");
     } finally {
@@ -296,7 +296,140 @@ function InspectionsContent() {
           </section>
         )}
 
-        <section aria-labelledby="rooms-heading" className="grid min-w-0 gap-3">
+        {/* 09W — Recent inspection submissions (prioritized first for reviewers) */}
+        <section aria-labelledby="recent-heading" className={`rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6 ${canReview ? "order-1" : "order-2"}`}>
+          <div className="flex flex-wrap items-center justify-between gap-3 [&>label]:min-w-0 [&>label]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
+            <h2 id="recent-heading" className="text-base font-semibold">
+              Recent inspections
+            </h2>
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input
+                  value={inspectionSearch}
+                  onChange={(event) => {
+                    setPage(1);
+                    setInspectionSearch(event.target.value);
+                  }}
+                  placeholder="Search by room, building, or inspector"
+                  aria-label="Search inspections by room, building, or inspector"
+                  className="min-h-11 pl-9"
+                />
+              </div>
+              <span className="text-xs text-muted-foreground">Status</span>
+              <Select
+                items={[
+                  { value: "ALL", label: "All statuses" },
+                  { value: "SUBMITTED", label: "Submitted" },
+                  { value: "REVIEWED", label: "Reviewed" },
+                ]}
+                value={statusFilter || "ALL"}
+                onValueChange={(value) => {
+                  setPage(1);
+                  setStatusFilter(value === "ALL" ? "" : (value ?? ""));
+                }}
+              >
+                <SelectTrigger className="min-h-11 w-36" aria-label="Filter by status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All statuses</SelectItem>
+                  <SelectItem value="SUBMITTED">Submitted</SelectItem>
+                  <SelectItem value="REVIEWED">Reviewed</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {queueError ? (
+            <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
+              <p className="text-sm text-destructive">{queueError}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadInspections(page, pageSize, statusFilter, inspectionSearch)}>
+                Retry loading inspections
+              </Button>
+            </div>
+          ) : isLoadingInspections ? (
+            <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading inspections…</p>
+          ) : rows.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+              <ClipboardList className="size-8 text-muted-foreground" aria-hidden="true" />
+              <p className="text-sm font-medium">
+                {inspectionSearch.trim()
+                  ? "No inspections match your search."
+                  : statusFilter
+                    ? "No inspections match the selected status."
+                    : "No inspections recorded yet"}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {inspectionSearch.trim() || statusFilter
+                  ? "Change or clear the filters to see more inspections."
+                  : "Open a room checklist below to submit the first audit."}
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 min-w-0 space-y-3">
+              <ResponsiveTable
+                caption="Recent inspections"
+                rows={visibleInspections}
+                getRowKey={(row) => row.id}
+                columns={[
+                  { key: "room", header: "Room", rowHeader: true, render: (row) => <span className="font-medium">{row.room.name}<span className="block text-xs font-normal text-muted-foreground">{row.room.building}</span></span> },
+                  { key: "inspector", header: "Inspector", render: (row) => row.inspector.fullName },
+                  { key: "units", header: "Units flagged", render: (row) => {
+                    const flagged = row.items.filter((item) => item.condition !== "FUNCTIONING").length;
+                    return <><span className="tabular-ledger">{flagged}</span><span className="text-muted-foreground"> of </span><span className="tabular-ledger">{row.items.length}</span></>;
+                  } },
+                  { key: "submitted", header: "Submitted", render: (row) => <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
+                  { key: "status", header: "Status", render: (row) => <StatusBadge status={row.status} /> },
+                  { key: "actions", header: "Actions", render: (row) => (
+                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="min-h-11" aria-label={`Export inspection for ${row.room.name}`} />}>
+                          <FileDown className="size-4" /> Export
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem render={<a href={`/api/inspections/${row.id}/export?format=csv`} download />}>
+                            <FileDown className="size-4" /> CSV
+                          </DropdownMenuItem>
+                          <DropdownMenuItem render={<a href={`/api/inspections/${row.id}/export?format=pdf`} download />}>
+                            <FileText className="size-4" /> PDF
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      {canReview && row.status === "SUBMITTED" && (
+                        <Button type="button" size="sm" className="min-h-11" disabled={busyId === row.id} onClick={() => setReviewTarget(row)}>
+                          <CheckCircle2 className="size-4" />
+                          {busyId === row.id ? "Marking…" : "Admin Review"}
+                        </Button>
+                      )}
+                    </div>
+                  ) },
+                ] satisfies ResponsiveTableColumn<InspectionRow>[]}
+                emptyState={<p className="py-8 text-center text-sm text-muted-foreground">No inspections match the current filters.</p>}
+              />
+
+              <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
+                <DataTablePagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={total}
+                  onPageChange={setPage}
+                  onPageSizeChange={(size) => {
+                    setPage(1);
+                    setPageSize(size);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          {visibleInspections.length > 0 && withPhotoCount(visibleInspections) > 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {withPhotoCount(visibleInspections)} submission{withPhotoCount(visibleInspections) === 1 ? "" : "s"} include photo evidence.
+            </p>
+          )}
+        </section>
+        {/* 09W — Room selection, sorted A–Z by the API */}
+        <section aria-labelledby="rooms-heading" className={`grid min-w-0 gap-3 ${canReview ? "order-2" : "order-1"}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="rooms-heading" className="text-base font-semibold">Browse laboratory rooms</h2>
             <p className="text-xs text-muted-foreground">{directoryRooms.length} active room{directoryRooms.length === 1 ? "" : "s"}</p>
@@ -349,126 +482,6 @@ function InspectionsContent() {
           )}
         </section>
 
-        {/* 09W — Recent inspection submissions */}
-        <section aria-labelledby="recent-heading" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 [&>label]:min-w-0 [&>label]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
-            <h2 id="recent-heading" className="text-base font-semibold">
-              Recent inspections
-            </h2>
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                <Input
-                  value={inspectionSearch}
-                  onChange={(event) => setInspectionSearch(event.target.value)}
-                  placeholder="Search this page by room or inspector"
-                  aria-label="Search inspections on this page by room or inspector"
-                  className="min-h-11 pl-9"
-                />
-              </div>
-              <span className="text-xs text-muted-foreground">Status</span>
-              <Select
-                items={[
-                  { value: "ALL", label: "All statuses" },
-                  { value: "SUBMITTED", label: "Submitted" },
-                  { value: "REVIEWED", label: "Reviewed" },
-                ]}
-                value={statusFilter || "ALL"}
-                onValueChange={(value) => {
-                  setPage(1);
-                  setStatusFilter(value === "ALL" ? "" : (value ?? ""));
-                }}
-              >
-                <SelectTrigger className="min-h-11 w-36" aria-label="Filter by status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All statuses</SelectItem>
-                  <SelectItem value="SUBMITTED">Submitted</SelectItem>
-                  <SelectItem value="REVIEWED">Reviewed</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {queueError ? (
-            <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
-              <p className="text-sm text-destructive">{queueError}</p>
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadInspections(page, pageSize, statusFilter)}>
-                Retry loading inspections
-              </Button>
-            </div>
-          ) : isLoadingInspections ? (
-            <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading inspections…</p>
-          ) : rows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <ClipboardList className="size-8 text-muted-foreground" aria-hidden="true" />
-              <p className="text-sm font-medium">No inspections recorded yet</p>
-              <p className="text-sm text-muted-foreground">
-                {statusFilter
-                  ? "No inspections match the selected status."
-                  : "Open a room checklist above to submit the first audit."}
-              </p>
-            </div>
-          ) : visibleInspections.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground" role="status">
-              No inspections on this page match “{inspectionSearch}”.
-            </p>
-          ) : (
-            <div className="mt-4 min-w-0 space-y-3">
-              <ResponsiveTable
-                caption="Recent inspections"
-                rows={visibleInspections}
-                getRowKey={(row) => row.id}
-                columns={[
-                  { key: "room", header: "Room", rowHeader: true, render: (row) => <span className="font-medium">{row.room.name}<span className="block text-xs font-normal text-muted-foreground">{row.room.building}</span></span> },
-                  { key: "inspector", header: "Inspector", render: (row) => row.inspector.fullName },
-                  { key: "units", header: "Units flagged", render: (row) => {
-                    const flagged = row.items.filter((item) => item.condition !== "FUNCTIONING").length;
-                    return <><span className="tabular-ledger">{flagged}</span><span className="text-muted-foreground"> of </span><span className="tabular-ledger">{row.items.length}</span></>;
-                  } },
-                  { key: "submitted", header: "Submitted", render: (row) => <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
-                  { key: "status", header: "Status", render: (row) => <StatusBadge status={row.status} /> },
-                  { key: "actions", header: "Actions", render: (row) => (
-                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
-                      <a href={`/api/inspections/${row.id}/export?format=csv`} download className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11` }>
-                        <FileDown className="size-4" /> CSV
-                      </a>
-                      <a href={`/api/inspections/${row.id}/export?format=pdf`} download className={`${buttonVariants({ variant: "outline", size: "sm" })} min-h-11` }>
-                        <FileText className="size-4" /> PDF
-                      </a>
-                      {canReview && row.status === "SUBMITTED" && (
-                        <Button type="button" size="sm" className="min-h-11" disabled={busyId === row.id} onClick={() => setReviewTarget(row)}>
-                          <CheckCircle2 className="size-4" />
-                          {busyId === row.id ? "Marking…" : "Admin Review"}
-                        </Button>
-                      )}
-                    </div>
-                  ) },
-                ] satisfies ResponsiveTableColumn<InspectionRow>[]}
-                emptyState={<p className="py-8 text-center text-sm text-muted-foreground">No inspections match this page search.</p>}
-              />
-
-              <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
-                <DataTablePagination
-                  page={page}
-                  pageSize={pageSize}
-                  total={total}
-                  onPageChange={setPage}
-                  onPageSizeChange={(size) => {
-                    setPage(1);
-                    setPageSize(size);
-                  }}
-                />
-              </div>
-            </div>
-          )}
-          {visibleInspections.length > 0 && withPhotoCount(visibleInspections) > 0 && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              {withPhotoCount(visibleInspections)} submission{withPhotoCount(visibleInspections) === 1 ? "" : "s"} on this page include photo evidence.
-            </p>
-          )}
-        </section>
       </div>
       <ConfirmDialog
         open={reviewTarget !== null}

@@ -5,14 +5,14 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
-  BellRing,
+  ArrowRight,
   CalendarClock,
   CircleAlert,
   FileDown,
   Gavel,
   Laptop,
-  Layers,
   ScrollText,
+  Shield,
   SlidersHorizontal,
   UserCog,
 } from "lucide-react";
@@ -21,9 +21,7 @@ import type { Role } from "@/lib/types";
 import { AppShell } from "@/components/shell/AppShell";
 import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { AdminsPanel } from "./_components/AdminsPanel";
-import { AlertsPanel } from "./_components/AlertsPanel";
 import { AuditPanel } from "./_components/AuditPanel";
-import { BatchesPanel } from "./_components/BatchesPanel";
 import { ConfigPanel } from "./_components/ConfigPanel";
 import { EscalationsPanel } from "./_components/EscalationsPanel";
 import { RoomsPanel } from "./_components/RoomsPanel";
@@ -37,14 +35,13 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const TAB_META = [
-  { value: "admins", label: "Admins", icon: UserCog },
-  { value: "config", label: "100-Hr Config", icon: SlidersHorizontal },
-  { value: "batches", label: "Batches", icon: Layers },
-  { value: "escalations", label: "Rulings", icon: Gavel },
-  { value: "audit", label: "Audit Log", icon: ScrollText },
-  { value: "rooms", label: "Lab Rooms", icon: Laptop },
-  { value: "alerts", label: "Alerts", icon: BellRing },
+  { value: "overview", label: "Overview", icon: Shield },
   { value: "live-duty", label: "Live Duty", icon: CalendarClock },
+  { value: "admins", label: "Coordinators", icon: UserCog },
+  { value: "escalations", label: "Escalations", icon: Gavel },
+  { value: "config", label: "Policies & Rules", icon: SlidersHorizontal },
+  { value: "rooms", label: "Lab Rooms", icon: Laptop },
+  { value: "audit", label: "Audit Log", icon: ScrollText },
 ] as const;
 
 type TabValue = (typeof TAB_META)[number]["value"];
@@ -62,7 +59,7 @@ function SuperAdminContent() {
   const [error, setError] = React.useState<string | null>(null);
 
   const qTab = searchParams.get("tab");
-  const tab: TabValue = qTab && TAB_META.some((t) => t.value === qTab) ? (qTab as TabValue) : "admins";
+  const tab: TabValue = qTab && TAB_META.some((t) => t.value === qTab) ? (qTab as TabValue) : "overview";
 
   const refreshOverview = React.useCallback(async () => {
     const { ok, body } = await jsonFetch<Overview>("/api/superadmin/overview");
@@ -141,13 +138,10 @@ function SuperAdminContent() {
     overview?.escalationsByStatus.find((e) => e.status === "OPEN")?._count.id ?? 0;
 
   const summaryCards = [
-    { label: "SuperAdmins", value: roleCounts("SUPERADMIN") },
-    { label: "Coordinators", value: roleCounts("ADMIN") },
     { label: "Students", value: roleCounts("STUDENT") },
+    { label: "Coordinators", value: roleCounts("ADMIN") },
     { label: "Batches", value: overview?.batchCount ?? null },
     { label: "Inspections", value: overview?.inspectionCount ?? null },
-    { label: "Open escalations", value: overview ? openEscalationsCount : null },
-    { label: "Unread alerts", value: overview?.unreadNotifications ?? null },
   ];
 
   const exportOverviewCsv = async () => {
@@ -157,9 +151,14 @@ function SuperAdminContent() {
     }
     try {
       const { generateCsv } = await import("@/lib/reports-export");
-      const csv = generateCsv(
-        summaryCards.map((c) => ({ metric: c.label, value: c.value ?? 0 })),
-      );
+      const csv = generateCsv([
+        ...summaryCards.map((c) => ({ metric: c.label, value: c.value ?? 0 })),
+        { metric: "SuperAdmins", value: roleCounts("SUPERADMIN") ?? 0 },
+        { metric: "Open escalations", value: openEscalationsCount },
+        { metric: "Prior-day open sessions", value: overview.priorDayOpenCount ?? 0 },
+        { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unread },
+        { metric: "System-wide unread alerts (all users)", value: overview.systemUnreadNotifications ?? overview.unreadNotifications },
+      ]);
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -175,14 +174,42 @@ function SuperAdminContent() {
 
   const selectTab = (value: string) => {
     const next = value as TabValue;
-    router.replace(next === "admins" ? "/superadmin" : `/superadmin?tab=${next}`, { scroll: false });
+    router.replace(next === "overview" ? "/superadmin" : `/superadmin?tab=${next}`, { scroll: false });
   };
+
+  const activeMeta = TAB_META.find((meta) => meta.value === tab) ?? TAB_META[0];
+  const attentionItems = [
+    {
+      label: "Open escalations",
+      value: overview ? openEscalationsCount : "—",
+      hint: "Flagged attendance and task rulings awaiting review",
+      href: "/superadmin?tab=escalations",
+    },
+    {
+      label: "Prior-day open sessions",
+      value: overview?.priorDayOpenCount ?? "—",
+      hint: "Unclosed attendance logs from earlier Manila dates",
+      href: "/superadmin?tab=live-duty",
+    },
+    {
+      label: "Personal unread notifications",
+      value: overview?.personalUnreadNotifications ?? unread,
+      hint: "Unread items in your SuperAdmin inbox",
+      href: "/notifications",
+    },
+    {
+      label: "System-wide unread alerts (all users)",
+      value: overview?.systemUnreadNotifications ?? overview?.unreadNotifications ?? "—",
+      hint: "Institution-wide unread notifications across all accounts",
+      href: "/notifications",
+    },
+  ];
 
   return (
     <AppShell
       user={user}
       unreadNotifications={unread}
-      title="SuperAdmin Console"
+      title={activeMeta.label}
       subtitle="Executive oversight — accounts, rules, escalations, audit, and lab configuration"
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
@@ -209,21 +236,6 @@ function SuperAdminContent() {
           </Select>
         </div>
 
-        <SectionCard
-          title="Executive summary"
-          description="Current system totals across accounts, batches, inspections, escalations, and alerts."
-          action={
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportOverviewCsv()} disabled={!overview}>
-              <FileDown className="size-4" />
-              Export summary CSV
-            </Button>
-          }
-        >
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 xl:grid-cols-7">
-            {summaryCards.map((metric) => <KeyValue key={metric.label} label={metric.label} value={metric.value ?? "—"} valueClassName="font-mono tabular-ledger" />)}
-          </dl>
-        </SectionCard>
-
         <Tabs
           value={tab}
           onValueChange={selectTab}
@@ -241,16 +253,57 @@ function SuperAdminContent() {
           </TabsList>
         </Tabs>
 
-        <section aria-label="Subsystem workspace" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-          {tab === "admins" && <AdminsPanel onMutate={refreshOverview} />}
-          {tab === "config" && <ConfigPanel />}
-          {tab === "batches" && <BatchesPanel />}
-          {tab === "escalations" && <EscalationsPanel onMutate={refreshOverview} />}
-          {tab === "audit" && <AuditPanel />}
-          {tab === "rooms" && <RoomsPanel />}
-          {tab === "alerts" && <AlertsPanel overview={overview} />}
-          {tab === "live-duty" && <LiveDutyPanel role="SUPERADMIN" />}
-        </section>
+        {tab === "overview" ? (
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
+            <SectionCard
+              title="System overview"
+              description="Current institutional totals across students, coordinators, batches, and inspections."
+              action={
+                <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportOverviewCsv()} disabled={!overview}>
+                  <FileDown className="size-4" />
+                  Export summary CSV
+                </Button>
+              }
+            >
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+                {summaryCards.map((metric) => <KeyValue key={metric.label} label={metric.label} value={metric.value ?? "—"} valueClassName="font-mono tabular-ledger" />)}
+              </dl>
+            </SectionCard>
+
+            <SectionCard
+              title="Requires attention"
+              description="Actionable governance queues and scoped notification totals."
+            >
+              <div className="grid gap-3 sm:grid-cols-2">
+                {attentionItems.map((item) => (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    className="flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border bg-card p-4 shadow-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{item.label}</p>
+                      <p className="text-xs text-muted-foreground">{item.hint}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="font-mono text-xl font-semibold tabular-ledger">{item.value}</span>
+                      <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </SectionCard>
+          </div>
+        ) : (
+          <section aria-label="Subsystem workspace" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
+            {tab === "admins" && <AdminsPanel onMutate={refreshOverview} />}
+            {tab === "config" && <ConfigPanel />}
+            {tab === "escalations" && <EscalationsPanel onMutate={refreshOverview} />}
+            {tab === "audit" && <AuditPanel />}
+            {tab === "rooms" && <RoomsPanel />}
+            {tab === "live-duty" && <LiveDutyPanel role="SUPERADMIN" />}
+          </section>
+        )}
       </div>
     </AppShell>
   );

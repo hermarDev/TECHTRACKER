@@ -28,6 +28,8 @@ type NotificationPageResult =
   | { kind: "category"; data: Notification[]; unread: number; allTotal: number }
   | { kind: "page"; data: Notification[]; page: number; pageSize: number; total: number; unread: number };
 
+type NotificationFilter = "ALL" | "UNREAD" | "ATTENDANCE" | "TASKS" | "INSPECTIONS" | "ESCALATION" | "SYSTEM";
+
 const TYPE_LABELS: Record<string, string> = {
   ASSIGNMENT: "Assignment",
   TASK_REVIEW: "Task Review",
@@ -37,8 +39,6 @@ const TYPE_LABELS: Record<string, string> = {
   ESCALATION: "Escalation",
   SYSTEM_ALERT: "System Alert",
 };
-
-type NotificationFilter = "ALL" | "UNREAD" | "ATTENDANCE" | "TASKS" | "INSPECTIONS";
 
 function manilaDateKey(value: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -66,6 +66,8 @@ function filterNotifications(rows: Notification[], filter: NotificationFilter): 
   if (filter === "ATTENDANCE") return rows.filter((notification) => notification.type === "ATTENDANCE");
   if (filter === "TASKS") return rows.filter((notification) => notification.type === "ASSIGNMENT" || notification.type === "TASK_REVIEW");
   if (filter === "INSPECTIONS") return rows.filter((notification) => notification.type === "INSPECTION");
+  if (filter === "ESCALATION") return rows.filter((notification) => notification.type === "ESCALATION");
+  if (filter === "SYSTEM") return rows.filter((notification) => notification.type === "SYSTEM_ALERT");
   return rows;
 }
 
@@ -252,7 +254,7 @@ export default function NotificationsPage() {
     );
   }
 
-  const categoryFiltered = allNotifications && (notificationFilter === "ATTENDANCE" || notificationFilter === "TASKS" || notificationFilter === "INSPECTIONS")
+  const categoryFiltered = allNotifications && ["ATTENDANCE", "TASKS", "INSPECTIONS", "ESCALATION", "SYSTEM"].includes(notificationFilter)
     ? filterNotifications(allNotifications, notificationFilter)
     : null;
   const visible = categoryFiltered
@@ -322,6 +324,8 @@ export default function NotificationsPage() {
             ["ATTENDANCE", "Attendance"],
             ["TASKS", "Tasks"],
             ["INSPECTIONS", "Inspections"],
+            ["ESCALATION", "Escalations"],
+            ["SYSTEM", "System"],
           ] as const).map(([filter, label]) => (
             <button key={filter} type="button" aria-pressed={notificationFilter === filter} className={`min-h-11 rounded-t-md border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => { if (notificationFilter === filter) return; setError(null); setPage(1); setNotificationFilter(filter); if (filter === "ALL" || filter === "UNREAD" || allNotifications === null) setIsLoading(true); }}>{label}</button>
           ))}

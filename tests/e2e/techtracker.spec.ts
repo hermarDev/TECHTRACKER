@@ -383,13 +383,18 @@ test("coordinator screenshot", async ({ page }, testInfo) => {
   });
 });
 
-test("SuperAdmin tabs render and Messages is available", async ({ page }) => {
+test("SuperAdmin Overview is the default, removed tabs stay absent, and Messages is blocked", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
   await expect(page.getByRole("heading", { name: "SuperAdmin Console" })).toBeVisible();
-  const tabNames = ["Admins", "100-Hr Config", "Batches", "Rulings", "Audit Log", "Lab Rooms", "Alerts"];
+  const tabNames = ["Admins", "100-Hr Config", "Rulings", "Audit Log", "Lab Rooms", "Live Duty"];
   if ((page.viewportSize()?.width ?? 1280) < 1024) {
     const panelSelect = page.getByRole("combobox", { name: "Choose SuperAdmin panel" });
     await expect(panelSelect).toBeVisible();
+    await expect(panelSelect).toContainText("Overview");
+    await panelSelect.click();
+    await expect(page.getByRole("option", { name: "Batches", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "Alerts", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     for (const tabName of tabNames) {
       await panelSelect.click();
       await page.getByRole("option", { name: new RegExp(tabName, "i") }).click();
@@ -397,6 +402,9 @@ test("SuperAdmin tabs render and Messages is available", async ({ page }) => {
       await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
     }
   } else {
+    await expect(page.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Batches", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Alerts", exact: true })).toHaveCount(0);
     for (const tabName of tabNames) {
       const tab = page.getByRole("tab", { name: new RegExp(tabName, "i") });
       await expect(tab).toBeVisible();
@@ -406,8 +414,11 @@ test("SuperAdmin tabs render and Messages is available", async ({ page }) => {
   }
 
   await visit(page, "/messages");
-  await expect(page.getByRole("heading", { name: "Messages", exact: true })).toBeVisible();
-  await expect(page.getByText("Alerts Only — No Chat Access", { exact: true })).toHaveCount(0);
+  const messageStatus = await page.evaluate(async () => {
+    const response = await fetch("/api/messages?page=1&pageSize=5");
+    return response.status;
+  });
+  expect(messageStatus).toBe(403);
   await assertNoHorizontalOverflow(page, "/messages");
 });
 

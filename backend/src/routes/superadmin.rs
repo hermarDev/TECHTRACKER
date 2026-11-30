@@ -1,14 +1,16 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
+use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
+use sqlx::postgres::PgPoolCopyExt;
 use sqlx::{QueryBuilder, Row};
 use uuid::Uuid;
 
@@ -31,6 +33,24 @@ struct AdminsQ {
     status: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct RoomsQ {
+    page: Option<i64>,
+    #[serde(rename = "pageSize")]
+    page_size: Option<i64>,
+    search: Option<String>,
+    building: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct AuditExportQ {
+    search: Option<String>,
+    #[serde(rename = "entityType")]
+    entity_type: Option<String>,
+    action: Option<String>,
+}
+
 fn require_sa(auth: &AuthUser) -> Result<()> {
     if auth.0.role != "SUPERADMIN" {
         return Err(AppError::Forbidden);
@@ -50,6 +70,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/superadmin/overview", get(overview))
         .route("/api/superadmin/audit", get(audit))
+        .route("/api/superadmin/audit/export", get(audit_export))
         .route(
             "/api/superadmin/rooms",
             get(rooms_list).post(rooms_create).patch(rooms_patch),
@@ -89,9 +110,27 @@ async fn overview(
         sqlx::query_scalar("SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"isRead\"=false")
             .fetch_one(&state.db)
             .await?;
-    Ok(Json(
-        json!({"usersByRole": users_by_role, "batchCount": batch_count, "escalationsByStatus": escalations_by_status, "inspectionCount": inspection_count, "unreadNotifications": unread_notifications}),
-    ))
+    let personal_unread_notifications: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"userId\"=$1 AND \"isRead\"=false",
+    )
+    .bind(&auth.0.sub)
+    .fetch_one(&state.db)
+    .await?;
+    let prior_day_open_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE \"timeOut\" IS NULL AND \"shiftDate\"::date < (NOW() AT TIME ZONE 'Asia/Manila')::date",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Json(json!({
+        "usersByRole": users_by_role,
+        "batchCount": batch_count,
+        "escalationsByStatus": escalations_by_status,
+        "inspectionCount": inspection_count,
+        "systemUnreadNotifications": unread_notifications,
+        "unreadNotifications": unread_notifications,
+        "personalUnreadNotifications": personal_unread_notifications,
+        "priorDayOpenCount": prior_day_open_count,
+    })))
 }
 
 async fn audit(
@@ -103,12 +142,189 @@ async fn audit(
     Ok(Json(super::query_audit_logs(&state.db, &q, None).await?))
 }
 
+async fn audit_export(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AuditExportQ>,
+) -> Result<Response> {
+    require_sa(&auth)?;
+    let mut query = format!(
+        "COPY (SELECT {} AS id,{} AS \"actorId\",{} AS \"actorName\",{} AS \"actorEmail\",{} AS action,{} AS \"entityType\",{} AS \"entityId\",{} AS details,{} AS \"createdAt\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
+        csv_sql_cell("a.id"),
+        csv_sql_cell("a.\"actorId\""),
+        csv_sql_cell("u.\"fullName\""),
+        csv_sql_cell("u.email"),
+        csv_sql_cell("a.action"),
+        csv_sql_cell("a.\"entityType\""),
+        csv_sql_cell("a.\"entityId\""),
+        csv_sql_cell("a.details"),
+        csv_sql_cell("to_char(a.\"createdAt\"::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"),
+    );
+    if let Some(search) = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if search.contains('\0') {
+            return Err(AppError::BadRequest("Invalid audit search".into()));
+        }
+        let pattern = pg_text_expr(&like_pattern(search));
+        query.push_str(&format!(
+            " AND (a.action ILIKE {pattern} ESCAPE '!' OR a.\"entityType\" ILIKE {pattern} ESCAPE '!' OR a.\"entityId\" ILIKE {pattern} ESCAPE '!' OR u.\"fullName\" ILIKE {pattern} ESCAPE '!' OR u.email ILIKE {pattern} ESCAPE '!' OR u.section ILIKE {pattern} ESCAPE '!')"
+        ));
+    }
+    if let Some(entity_type) = q
+        .entity_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if entity_type.contains('\0') {
+            return Err(AppError::BadRequest("Invalid audit entity type".into()));
+        }
+        query.push_str(&format!(
+            " AND a.\"entityType\"={}",
+            pg_text_expr(entity_type)
+        ));
+    }
+    if let Some(action) = q
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if action.contains('\0') {
+            return Err(AppError::BadRequest("Invalid audit action".into()));
+        }
+        query.push_str(&format!(" AND a.action={}", pg_text_expr(action)));
+    }
+    query.push_str(
+        " ORDER BY a.\"createdAt\" DESC,a.id ASC) TO STDOUT WITH (FORMAT CSV, HEADER TRUE)",
+    );
+    let stream = state.db.copy_out_raw(&query).await?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"audit.csv\"",
+        )
+        .body(Body::from_stream(stream))
+        .map_err(|error| AppError::Internal(error.to_string()))
+}
+
+fn like_pattern(value: &str) -> String {
+    format!(
+        "%{}%",
+        value
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_")
+    )
+}
+
+fn pg_text_expr(value: &str) -> String {
+    // COPY accepts raw SQL only; hex encoding keeps filter values outside SQL syntax.
+    format!(
+        "convert_from(decode('{}','hex'),'UTF8')",
+        hex::encode(value)
+    )
+}
+
+fn csv_sql_cell(value: &str) -> String {
+    let value = format!("COALESCE(({value})::text, '')");
+    format!(
+        "CASE WHEN LEFT({value},1) IN ('=', '+', '-', '@', CHR(9), CHR(13)) THEN '''' || {value} ELSE {value} END"
+    )
+}
+
 async fn rooms_list(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(q): Query<RoomsQ>,
 ) -> Result<Json<serde_json::Value>> {
     require_sa(&auth)?;
-    let rows = sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" ORDER BY name ASC").fetch_all(&state.db).await?;
+    let paginated = q.page.is_some() || q.page_size.is_some();
+    let page = q.page.unwrap_or(1);
+    let page_size = q.page_size.unwrap_or(15);
+    if page < 1 || page_size < 1 {
+        return Err(AppError::BadRequest("Invalid pagination params".into()));
+    }
+    let page_size = page_size.min(100);
+    let skip = page.saturating_sub(1).saturating_mul(page_size);
+    let mut count_query =
+        QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*)::bigint FROM \"LabRoom\" WHERE TRUE");
+    let mut data_query = QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE TRUE",
+    );
+    if let Some(search) = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pattern = like_pattern(search);
+        for query in [&mut count_query, &mut data_query] {
+            query
+                .push(" AND (name ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!' OR building ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '!')");
+        }
+    }
+    if let Some(building) = q
+        .building
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pattern = like_pattern(building);
+        count_query
+            .push(" AND building ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '!' ");
+        data_query
+            .push(" AND building ILIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '!' ");
+    }
+    if let Some(status) = q.status.as_deref() {
+        let active = match status.to_ascii_uppercase().as_str() {
+            "ACTIVE" => true,
+            "INACTIVE" => false,
+            _ => return Err(AppError::BadRequest("Invalid room status".into())),
+        };
+        count_query.push(" AND \"isActive\"=").push_bind(active);
+        data_query.push(" AND \"isActive\"=").push_bind(active);
+    }
+    let total = if paginated {
+        Some(
+            count_query
+                .build_query_scalar::<i64>()
+                .fetch_one(&state.db)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let rows = if paginated {
+        data_query
+            .push(" ORDER BY name ASC LIMIT ")
+            .push_bind(page_size)
+            .push(" OFFSET ")
+            .push_bind(skip)
+            .build()
+            .fetch_all(&state.db)
+            .await?
+    } else {
+        data_query
+            .push(" ORDER BY name ASC")
+            .build()
+            .fetch_all(&state.db)
+            .await?
+    };
     let room_ids: Vec<String> = rows
         .iter()
         .filter_map(|r| r.try_get::<String, _>("id").ok())
@@ -131,7 +347,17 @@ async fn rooms_list(
         let units = units_by_room.remove(&room_id).unwrap_or_default();
         rooms.push(room_json(&row, units));
     }
-    Ok(Json(json!({"rooms": rooms})))
+    Ok(Json(if let Some(total) = total {
+        json!({
+            "rooms": rooms,
+            "page": page,
+            "pageSize": page_size,
+            "total": total,
+            "totalPages": (total as f64 / page_size as f64).ceil() as i64,
+        })
+    } else {
+        json!({"rooms": rooms})
+    }))
 }
 
 async fn rooms_create(
@@ -508,7 +734,7 @@ async fn esc_list(
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"EscalationCase\" WHERE TRUE");
-    let mut data_query = QueryBuilder::new("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.id=e.\"studentId\" JOIN \"User\" rb ON rb.id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.id=e.\"ruledById\" WHERE TRUE");
+    let mut data_query = QueryBuilder::new("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.id=e.\"studentId\" JOIN \"User\" rb ON rb.id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE WHERE TRUE");
     if let Some(status) = q
         .status
         .as_deref()
@@ -690,12 +916,18 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "ruledBy": ruled_by,
         "ruledAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("ruledAt").ok().flatten().map(|d| d.to_rfc3339()),
         "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "timeIn": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeIn").ok().flatten().map(|d| d.to_rfc3339()),
+        "timeOut": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
+        "photoInKey": row.try_get::<Option<String>,_>("photoInKey").unwrap_or(None),
+        "photoOutKey": row.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
+        "coordinatorRemarks": row.try_get::<Option<String>,_>("coordinatorRemarks").unwrap_or(None),
+        "taskTitle": row.try_get::<Option<String>,_>("taskTitle").unwrap_or(None),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::escalation_notification_link;
+    use super::{csv_sql_cell, escalation_notification_link, like_pattern, pg_text_expr};
 
     #[test]
     fn escalation_notification_links_respect_recipient_roles() {
@@ -705,6 +937,31 @@ mod tests {
         );
         assert_eq!(escalation_notification_link("ADMIN"), "/admin/attendance");
         assert_eq!(escalation_notification_link("STUDENT"), "/notifications");
+    }
+
+    #[test]
+    fn audit_export_filter_values_are_hex_encoded() {
+        let value = "x' OR 1=1 --";
+        assert_eq!(
+            pg_text_expr(value),
+            format!(
+                "convert_from(decode('{}','hex'),'UTF8')",
+                hex::encode(value)
+            )
+        );
+    }
+
+    #[test]
+    fn audit_csv_cells_neutralize_spreadsheet_formulas() {
+        let expression = csv_sql_cell("a.action");
+        assert!(expression.contains("LEFT(COALESCE((a.action)::text, ''),1)"));
+        assert!(expression.contains("THEN '''' ||"));
+        assert!(expression.contains("CHR(9), CHR(13)"));
+    }
+
+    #[test]
+    fn search_patterns_treat_wildcards_as_literal_text() {
+        assert_eq!(like_pattern("lab_%!"), "%lab!_!%!!%");
     }
 }
 

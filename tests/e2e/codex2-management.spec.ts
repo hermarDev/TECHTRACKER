@@ -278,6 +278,9 @@ test("Admin can approve all clean pending attendance in one action", async ({ pa
 
   await page.goto("/admin/attendance");
   await page.getByRole("button", { name: "Approve All Clean (3)" }).click();
+  const confirm = page.getByTestId("confirm-dialog");
+  await expect(confirm).toContainText("3 clean pending records will be credited");
+  await confirm.getByTestId("confirm-dialog-confirm").click();
   await expect(page.getByText("3 clean attendance records approved.", { exact: true })).toBeVisible();
   expect(approvedRequest).toBe(true);
 });
@@ -343,8 +346,11 @@ test("student and SuperAdmin management boundaries remain enforced", async ({ pa
 
   await login(page, SUPERADMIN_EMAIL, "/superadmin");
   await page.goto("/messages");
-  await expect(page.getByRole("heading", { name: "Messages", exact: true })).toBeVisible();
-  await expect(page.getByText("Alerts Only — No Chat Access", { exact: true })).toHaveCount(0);
+  const messageStatus = await page.evaluate(async () => {
+    const response = await fetch("/api/messages?page=1&pageSize=5");
+    return response.status;
+  });
+  expect(messageStatus).toBe(403);
 });
 
 test("Admin and SuperAdmin management views fit 320px and 430px and save screenshots", async ({ page }, testInfo) => {
@@ -358,7 +364,7 @@ test("Admin and SuperAdmin management views fit 320px and 430px and save screens
     "/admin/reports",
     "/admin/logs",
   ];
-  const superadminTabs = ["admins", "config", "batches", "escalations", "audit", "rooms", "alerts"];
+  const superadminTabs = ["overview", "admins", "config", "escalations", "audit", "rooms", "live-duty"];
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
   await login(page, ADMIN_EMAIL, "/admin");
