@@ -39,6 +39,14 @@ type Student = { id: string; fullName: string; studentIdNo: string | null };
 type Batch = { id: string; name: string; section: string };
 type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
 
+const TASK_STATUS_TABS = [
+  { value: "SUBMITTED", label: "Needs review" },
+  { value: "ASSIGNED", label: "Assigned" },
+  { value: "IN_PROGRESS", label: "In progress" },
+  { value: "OVERDUE", label: "Overdue" },
+  { value: "ACCEPTED", label: "Completed" },
+] as const;
+
 function AdminTasksContent() {
   const searchParams = useSearchParams();
   const [user, setUser] = React.useState<User | null>(null);
@@ -48,8 +56,10 @@ function AdminTasksContent() {
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>(() => {
     const status = searchParams.get("status") ?? "";
-    return ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"].includes(status) ? status : "";
+    if (status === "RETURNED") return "IN_PROGRESS";
+    return ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "OVERDUE", "ACCEPTED"].includes(status) ? status : "SUBMITTED";
   });
+  const [overdueCutoff, setOverdueCutoff] = React.useState<number | null>(null);
   const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
@@ -232,7 +242,12 @@ function AdminTasksContent() {
     }
   };
 
-  const statusOptions = ["ALL", "ASSIGNED", "IN_PROGRESS", "SUBMITTED", "RETURNED", "ACCEPTED"];
+  const visibleTasks = statusFilter === "OVERDUE"
+    ? tasks.filter((task) => overdueCutoff !== null && Date.parse(task.deadline) < overdueCutoff && task.assignments.some((assignment) =>
+        ["ASSIGNED", "IN_PROGRESS", "RETURNED"].includes(assignment.status),
+      ))
+    : tasks;
+  const selectedStatusTab = statusFilter === "RETURNED" ? "IN_PROGRESS" : statusFilter;
   const taskColumns: ResponsiveTableColumn<Task>[] = [
     {
       key: "task",
@@ -358,9 +373,15 @@ function AdminTasksContent() {
         contentClassName="space-y-4"
       >
         <div className="flex flex-wrap items-center justify-end gap-2 pb-4 [&_button]:max-w-full [&_button]:whitespace-normal">
-          <Button type="button" variant="outline" onClick={openOptionsDialog}>
-            Manage Categories &amp; Presets
-          </Button>
+          {user.role === "SUPERADMIN" ? (
+            <Link href="/superadmin?tab=config" className={buttonVariants({ variant: "outline" })}>
+              Manage Categories &amp; Presets
+            </Link>
+          ) : (
+            <Button type="button" variant="outline" className="min-h-11" onClick={openOptionsDialog}>
+              Manage Categories &amp; Presets
+            </Button>
+          )}
           <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
             <DialogTrigger render={<button type="button" className={buttonVariants()} />}>
               <Plus className="size-4 mr-2" />
@@ -515,7 +536,7 @@ function AdminTasksContent() {
             </DialogContent>
           </Dialog>
 
-          <Dialog open={isOptionsDialogOpen} onOpenChange={setIsOptionsDialogOpen}>
+          {user.role === "ADMIN" && <Dialog open={isOptionsDialogOpen} onOpenChange={setIsOptionsDialogOpen}>
             <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
               <DialogHeader>
                 <DialogTitle>Manage Categories &amp; Presets</DialogTitle>
@@ -628,8 +649,26 @@ function AdminTasksContent() {
                 </Button>
               </DialogFooter>
             </DialogContent>
-          </Dialog>
+          </Dialog>}
         </div>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter tasks by status">
+            {TASK_STATUS_TABS.map((tab) => (
+              <Button
+                key={tab.value}
+                type="button"
+                variant={selectedStatusTab === tab.value ? "secondary" : "outline"}
+                aria-pressed={selectedStatusTab === tab.value}
+                className="min-h-11"
+                onClick={() => {
+                  setPage(1);
+                  if (tab.value === "OVERDUE") setOverdueCutoff(Date.now());
+                  setStatusFilter(tab.value);
+                }}
+              >
+                {tab.label}
+              </Button>
+            ))}
+          </div>
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
@@ -638,31 +677,12 @@ function AdminTasksContent() {
             onClearFilters={() => {
               setPage(1);
               setSearch("");
-              setStatusFilter("");
+              setStatusFilter("SUBMITTED");
               setOriginFilter("ALL");
             }}
             searchLabel="Search tasks by title or category"
             filters={(
               <>
-              <Select
-                items={statusOptions.map((status) => ({
-                  value: status,
-                  label: status === "ALL" ? "All Statuses" : status.replace("_", " "),
-                }))}
-                value={statusFilter || "ALL"}
-                onValueChange={(value) => { setPage(1); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
-              >
-                <SelectTrigger size="sm" className="min-h-11 w-40 sm:min-h-9" aria-label="Filter tasks by status">
-                  <SelectValue placeholder="All statuses" />
-                </SelectTrigger>
-                <SelectContent>
-                  {statusOptions.map((status) => (
-                    <SelectItem key={status} value={status}>
-                      {status === "ALL" ? "All Statuses" : status.replace("_", " ")}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
                 <Select
                   items={[
                     { value: "ALL", label: "All origins" },
@@ -687,10 +707,10 @@ function AdminTasksContent() {
 
           {isLoading ? (
             <EmptyState kind="loading" title="Loading tasks" />
-          ) : tasks.length === 0 ? (
+          ) : visibleTasks.length === 0 ? (
             <EmptyState
               kind={search || statusFilter || originFilter !== "ALL" ? "filtered" : "empty"}
-              title={search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
+              title={statusFilter === "OVERDUE" ? "No overdue tasks on this page" : search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
               description={search || statusFilter || originFilter !== "ALL" ? "Change or clear filters to see other tasks." : "Create a task to begin tracking student work."}
             />
           ) : (
@@ -698,7 +718,7 @@ function AdminTasksContent() {
               <ResponsiveTable
                 caption="Task assignment and review queue"
                 columns={taskColumns}
-                rows={tasks}
+                rows={visibleTasks}
                 getRowKey={(task) => task.id}
                 emptyState={<EmptyState kind="filtered" title="No tasks match these filters" />}
               />

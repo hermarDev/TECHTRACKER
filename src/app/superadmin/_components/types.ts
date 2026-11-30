@@ -41,13 +41,14 @@ export type BatchRow = {
 export type EscalationRow = {
   id: string;
   sourceType: "ATTENDANCE" | "TASK_REVIEW";
+  sourceId: string;
   summary: string;
   policyDetails: string;
   status: string;
   rulingNote: string | null;
   ruledAt: string | null;
   createdAt: string;
-  student: { fullName: string; email: string; studentIdNo: string | null };
+  student: { id: string; fullName: string; email: string; studentIdNo: string | null };
   raisedBy: { fullName: string; role: string } | null;
   ruledBy: { fullName: string } | null;
 };

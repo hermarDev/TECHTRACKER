@@ -276,31 +276,24 @@ export default function AdminReportsPage() {
 
         {/* Filters */}
         <SectionCard title="Report filters" description="Choose a dataset and scope before generating an export." contentClassName="space-y-4">
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div]:min-w-0 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
-            <div className="grid gap-1.5">
-              <label htmlFor="report-type" className="text-xs text-muted-foreground">Report type</label>
-              <Select
-                items={REPORT_TYPES}
-                value={filters.values.type}
-                onValueChange={(value) => {
-                  filters.setValues({ type: value ?? "" });
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Quick dataset presets">
+            {REPORT_TYPES.map((type) => (
+              <Button
+                key={type.value}
+                type="button"
+                variant={filters.values.type === type.value ? "secondary" : "outline"}
+                aria-pressed={filters.values.type === type.value}
+                className="min-h-11"
+                onClick={() => {
+                  filters.setValues({ type: type.value });
                   setPage(1);
                 }}
               >
-                <SelectTrigger id="report-type" aria-label="Report type" className="min-h-11 w-full min-w-0 overflow-hidden">
-                  <SelectValue placeholder="Report type" className="min-w-0 truncate">
-                    {(value: string | null) => REPORT_TYPES.find((type) => type.value === value)?.label ?? "Report type"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {REPORT_TYPES.map((t) => (
-                    <SelectItem key={t.value} value={t.value}>
-                      {t.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+                {type.label}
+              </Button>
+            ))}
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div]:min-w-0 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
             {showBatchFilters && (
               <>
                 <div className="grid gap-1.5">
@@ -442,7 +435,7 @@ export default function AdminReportsPage() {
                 />
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                CSV and PDF exports capture the current filters (first 50 rows server-side). Every report
+                CSV and PDF exports capture the current filters (up to 10,000 rows server-side). Every report
                 generation is recorded in the audit trail.
               </p>
             </div>
