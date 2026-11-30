@@ -3,6 +3,8 @@ use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{read_field_capped, sniff_mime, MAX_UPLOAD_BYTES};
 use axum::extract::{Multipart, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::json;
@@ -13,10 +15,28 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn upload(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     auth: AuthUser,
     mut multipart: Multipart,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
+    if !state
+        .rate_limiter
+        .allow(
+            &state.db,
+            &format!("upload:{}", auth.0.sub),
+            30,
+            chrono::Duration::minutes(10),
+        )
+        .await
+        .unwrap_or(false)
+    {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "Too many uploads. Try again shortly."})),
+        )
+            .into_response());
+    }
+
     // Handle single file upload under field "file" or "photo"
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut name: Option<String> = None;
@@ -46,5 +66,6 @@ async fn upload(
     let base_name = name.unwrap_or_else(|| format!("upload{}", ext));
     Ok(Json(json!({
         "file": { "key": key, "name": base_name, "mime": mime, "size": bytes.len() }
-    })))
+    }))
+    .into_response())
 }

@@ -31,6 +31,18 @@ pub fn verify_password(plain: &str, hashed: &str) -> bool {
     verify(plain, hashed).unwrap_or(false)
 }
 
+pub async fn hash_password_async(plain: String) -> Result<String, AppError> {
+    tokio::task::spawn_blocking(move || hash_password(&plain))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+pub async fn verify_password_async(plain: String, hashed: String) -> bool {
+    tokio::task::spawn_blocking(move || verify_password(&plain, &hashed))
+        .await
+        .unwrap_or(false)
+}
+
 pub fn sign_session_jwt(config: &Config, payload: &SessionPayload) -> Result<String, AppError> {
     let now = Utc::now();
     let exp = (now + Duration::seconds(SESSION_MAX_AGE_SECONDS)).timestamp() as usize;
@@ -171,5 +183,12 @@ mod tests {
         assert!(!verify_password("WrongHorse1", &hash));
         let (raw, stored) = create_opaque_token();
         assert_eq!(hash_token(&raw), stored);
+    }
+
+    #[tokio::test]
+    async fn async_password_hashing_verifies() {
+        let hash = hash_password_async("CorrectHorse1".into()).await.unwrap();
+        assert!(verify_password_async("CorrectHorse1".into(), hash.clone()).await);
+        assert!(!verify_password_async("WrongHorse1".into(), hash).await);
     }
 }

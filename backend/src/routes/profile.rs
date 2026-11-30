@@ -1,5 +1,5 @@
 use crate::audit::write_audit_log;
-use crate::auth::{hash_password, verify_password};
+use crate::auth::{hash_password_async, verify_password_async};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -198,12 +198,12 @@ async fn change_password(
         .await?
         .ok_or_else(|| AppError::NotFound)?;
     let hash: String = row.try_get("passwordHash")?;
-    if !verify_password(&input.current_password, &hash) {
+    if !verify_password_async(input.current_password, hash).await {
         return Err(AppError::BadRequest(
             "Current password is incorrect.".into(),
         ));
     }
-    let new_hash = hash_password(&input.new_password)?;
+    let new_hash = hash_password_async(input.new_password).await?;
     let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2 RETURNING \"tokenVersion\"")
         .bind(&new_hash)
         .bind(&auth.0.sub)

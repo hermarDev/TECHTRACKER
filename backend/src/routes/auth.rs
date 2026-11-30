@@ -2,8 +2,8 @@ use crate::audit::{
     queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
 };
 use crate::auth::{
-    create_opaque_token, hash_password, hash_token, next_failure, sign_session_jwt,
-    verify_password, SessionPayload, SESSION_MAX_AGE_SECONDS,
+    create_opaque_token, hash_password_async, hash_token, next_failure, sign_session_jwt,
+    verify_password_async, SessionPayload, SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -61,6 +61,24 @@ async fn register(
             return Err(AppError::BadRequest("Passwords do not match".into()));
         }
     }
+    let email = input.email.to_lowercase();
+    if !state
+        .rate_limiter
+        .allow(
+            &state.db,
+            &format!("register:{email}"),
+            10,
+            chrono::Duration::minutes(10),
+        )
+        .await
+        .unwrap_or(false)
+    {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "Too many registration attempts. Try again shortly."})),
+        )
+            .into_response());
+    }
 
     // system config
     let cfg = sqlx::query(
@@ -77,7 +95,6 @@ async fn register(
         required_hours = row.try_get("requiredPreOjtHours").unwrap_or(100.0);
     }
 
-    let email = input.email.to_lowercase();
     let existing = sqlx::query("SELECT id FROM \"User\" WHERE email=$1")
         .bind(&email)
         .fetch_optional(&state.db)
@@ -99,7 +116,7 @@ async fn register(
     }
 
     let (raw_tok, hash_tok) = create_opaque_token();
-    let pw_hash = hash_password(&input.password)?;
+    let pw_hash = hash_password_async(input.password).await?;
     let user_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     sqlx::query(
@@ -273,7 +290,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
     let locked_until: Option<chrono::DateTime<Utc>> = row.try_get("lockedUntil").ok();
     let token_version: i32 = row.try_get("tokenVersion").unwrap_or(0);
 
-    if !verify_password(&input.password, &pw_hash) {
+    if !verify_password_async(input.password, pw_hash).await {
         let (is_locked, mins, effective_failed) =
             crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
         if is_locked {
@@ -291,7 +308,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
             )
                 .into_response();
         }
-        let (nfc, nlu, triggered, remaining) = next_failure(effective_failed, Utc::now());
+        let (nfc, nlu, triggered, _) = next_failure(effective_failed, Utc::now());
         let _ = sqlx::query(
             "UPDATE \"User\" SET \"failedLoginCount\"=$1, \"lockedUntil\"=$2 WHERE id=$3",
         )
@@ -320,7 +337,11 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
             .await;
             return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
         }
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": format!("Invalid email or password. {} attempt(s) remaining before a 15-minute lockout.", remaining), "remainingAttempts": remaining}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Invalid email or password."})),
+        )
+            .into_response();
     }
 
     let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
@@ -521,7 +542,7 @@ async fn reset_password(
         ));
     }
 
-    let pw_hash = hash_password(&b.password)?;
+    let pw_hash = hash_password_async(b.password).await?;
     let mut tx = state.db.begin().await?;
     // Atomic claim: the token can only be consumed once.
     let claim = sqlx::query(
@@ -554,16 +575,19 @@ async fn reset_password(
 }
 
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
-    let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE id=$1")
-        .bind(&auth.0.sub)
-        .fetch_optional(&state.db)
-        .await?;
-    let required_hours: f64 = row
-        .and_then(|r| r.try_get::<f64, _>("requiredHours").ok())
-        .unwrap_or(100.0);
-    let pre =
-        crate::routes::attendance::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
+    let pre = if auth.0.role == "STUDENT" {
+        let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE id=$1")
+            .bind(&auth.0.sub)
+            .fetch_optional(&state.db)
             .await?;
+        let required_hours: f64 = row
+            .and_then(|r| r.try_get::<f64, _>("requiredHours").ok())
+            .unwrap_or(100.0);
+        crate::routes::attendance::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
+            .await?
+    } else {
+        false
+    };
     let resp = json!({
         "user": {
             "id": auth.0.sub,
