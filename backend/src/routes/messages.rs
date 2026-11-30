@@ -27,7 +27,7 @@ fn student_direct_recipient_in_scope(
 ) -> bool {
     status == "ACTIVE"
         && match role {
-            "ADMIN" => coordinates_batch,
+            "ADMIN" => student_batch_id.is_none() || coordinates_batch,
             "STUDENT" => student_batch_id.is_some() && recipient_batch_id == student_batch_id,
             _ => false,
         }
@@ -776,6 +776,7 @@ mod tests {
                 false,
                 false,
             ),
+            ("ADMIN", "ACTIVE", None, None, false, true),
             ("STUDENT", "ACTIVE", Some("batch-1"), None, false, false),
             ("SUPERADMIN", "ACTIVE", None, Some("batch-1"), false, false),
         ];
