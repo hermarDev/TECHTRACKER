@@ -2,7 +2,7 @@ type CsvRow = Record<string, unknown>;
 
 function sanitizeCsvCell(value: unknown): unknown {
   if (typeof value !== "string") return value;
-  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value;
 }
 
 /** CSV export used by the SuperAdmin overview download. */

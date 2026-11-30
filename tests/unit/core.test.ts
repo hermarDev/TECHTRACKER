@@ -78,6 +78,10 @@ describe("12-hour schedule formatting", () => {
 });
 
 describe("CSV export", () => {
+  it("sanitizes formulas after a leading newline", () => {
+    expect(generateCsv([{ formula: "\n=1+1" }])).toBe("formula\r\n\"'\n=1+1\"");
+  });
+
   it("sanitizes formula prefixes and applies RFC-4180 escaping", () => {
     expect(
       generateCsv([
