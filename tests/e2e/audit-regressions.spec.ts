@@ -176,7 +176,7 @@ test("attendance rejection requires a visible remark before submitting", async (
   await expect(dialog.getByText("Review remarks are mandatory.")).toBeVisible();
   expect(submittedRemark).toBeNull();
   await dialog.getByLabel("Review remarks").fill("Photo does not show the required evidence.");
-  await dialog.getByRole("button", { name: "Reject" }).click();
+  await dialog.getByRole("button", { name: "Reject", exact: true }).click();
   await expect.poll(() => submittedRemark).toBe("Photo does not show the required evidence.");
   await expect(dialog).toBeHidden();
 });

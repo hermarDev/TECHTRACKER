@@ -14,7 +14,7 @@ import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,

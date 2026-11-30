@@ -818,17 +818,17 @@ describe("Message contacts and student-to-staff chat", () => {
     expect(contactIds).toContain(batch.coordinatorId);
     expect(contactIds).toContain(otherStudent.id);
     for (const { id } of superadmins) {
-      expect(contactIds).toContain(id);
+      expect(contactIds).not.toContain(id);
     }
     expect(contactIds).not.toContain(student.id);
     expect(contactIds).not.toContain(outsideStudent.id);
     expect(contactIds).not.toContain(inactiveSuperadmin.id);
-    const priority: Record<string, number> = { SUPERADMIN: 0, ADMIN: 1, STUDENT: 2 };
+    const priority: Record<string, number> = { ADMIN: 0, STUDENT: 1 };
     const priorities = contacts.map(({ role }) => priority[role]);
     expect(priorities).toEqual([...priorities].sort((a, b) => a - b));
   });
 
-  it("sends to Admins and SuperAdmins with 201 and reuses each one-to-one thread", async () => {
+  it("sends to Admins with 201, reuses one-to-one thread, and rejects SuperAdmin recipients", async () => {
     const student = await createVerifiedStudent("msg-staff-send");
     const admin = await prisma.user.findUniqueOrThrow({
       where: { email: "coordinator@aclc-mandaue.edu.ph" },
@@ -838,41 +838,53 @@ describe("Message contacts and student-to-staff chat", () => {
     });
     const cookie = await login(student.email);
 
-    for (const [index, recipient] of [admin, superadmin].entries()) {
-      const firstResponse = await api(
-        "/api/messages",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            type: "DIRECT",
-            recipientIds: [recipient.id, recipient.id],
-            body: `Message ${index + 1} to staff`,
-          }),
-        },
-        cookie,
-      );
-      expect(firstResponse.status).toBe(201);
-      const first = await jsonOf(firstResponse);
-      const firstConversation = first.conversation as { id: string; members: unknown[] };
-      expect(firstConversation.members).toHaveLength(2);
+    const firstResponse = await api(
+      "/api/messages",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          type: "DIRECT",
+          recipientIds: [admin.id, admin.id],
+          body: "Message 1 to staff",
+        }),
+      },
+      cookie,
+    );
+    expect(firstResponse.status).toBe(201);
+    const first = await jsonOf(firstResponse);
+    const firstConversation = first.conversation as { id: string; members: unknown[] };
+    expect(firstConversation.members).toHaveLength(2);
 
-      const secondResponse = await api(
-        "/api/messages",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            type: "DIRECT",
-            recipientIds: [recipient.id],
-            body: `Follow-up ${index + 1} to staff`,
-          }),
-        },
-        cookie,
-      );
-      expect(secondResponse.status).toBe(201);
-      const second = await jsonOf(secondResponse);
-      expect((second.conversation as { id: string }).id).toBe(firstConversation.id);
-      expect(await prisma.message.count({ where: { conversationId: firstConversation.id } })).toBe(2);
-    }
+    const secondResponse = await api(
+      "/api/messages",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          type: "DIRECT",
+          recipientIds: [admin.id],
+          body: "Follow-up 1 to staff",
+        }),
+      },
+      cookie,
+    );
+    expect(secondResponse.status).toBe(201);
+    const second = await jsonOf(secondResponse);
+    expect((second.conversation as { id: string }).id).toBe(firstConversation.id);
+    expect(await prisma.message.count({ where: { conversationId: firstConversation.id } })).toBe(2);
+
+    const blockedResponse = await api(
+      "/api/messages",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          type: "DIRECT",
+          recipientIds: [superadmin.id],
+          body: "Blocked message to SuperAdmin",
+        }),
+      },
+      cookie,
+    );
+    expect([403, 404]).toContain(blockedResponse.status);
   });
 
   it("returns an Admin's coordinated students and other active staff", async () => {
@@ -922,7 +934,7 @@ describe("Message contacts and student-to-staff chat", () => {
     const contactIds = contacts.map(({ id }) => id);
     expect(contactIds).toContain(student.id);
     expect(contactIds).toContain(otherAdmin.id);
-    expect(contactIds).toContain(superadmin.id);
+    expect(contactIds).not.toContain(superadmin.id);
     expect(contactIds).not.toContain(admin.id);
     expect(contactIds).not.toContain(outsideStudent.id);
   });

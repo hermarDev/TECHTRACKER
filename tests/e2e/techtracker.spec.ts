@@ -341,7 +341,7 @@ test("coordinator administrative controls expose pagination, filters and exports
   await page.getByPlaceholder("Search by student name or ID").fill("Edrich");
   const statusTrigger = page.locator('[data-slot="select-trigger"]').first();
   await statusTrigger.click();
-  await page.getByRole("option", { name: "Pending", exact: true }).click();
+  await page.getByRole("option", { name: "Pending Review", exact: true }).click();
 
   await visit(page, "/admin/reports");
   await expect(page.getByText("Report filters", { exact: true })).toBeVisible();
@@ -385,8 +385,8 @@ test("coordinator screenshot", async ({ page }, testInfo) => {
 
 test("SuperAdmin Overview is the default, removed tabs stay absent, and Messages is blocked", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
-  await expect(page.getByRole("heading", { name: "SuperAdmin Console" })).toBeVisible();
-  const tabNames = ["Admins", "100-Hr Config", "Rulings", "Audit Log", "Lab Rooms", "Live Duty"];
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
+  const tabNames = ["Coordinators", "Policies & Rules", "Escalations", "Audit Log", "Lab Rooms", "Live Duty"];
   if ((page.viewportSize()?.width ?? 1280) < 1024) {
     const panelSelect = page.getByRole("combobox", { name: "Choose SuperAdmin panel" });
     await expect(panelSelect).toBeVisible();

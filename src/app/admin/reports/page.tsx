@@ -294,6 +294,29 @@ export default function AdminReportsPage() {
             ))}
           </div>
           <div className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 xl:grid-cols-5 [&>div]:min-w-0 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full">
+            <div className="grid gap-1.5">
+              <label htmlFor="report-type" className="text-xs text-muted-foreground">Report type</label>
+              <Select
+                items={REPORT_TYPES}
+                value={filters.values.type}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  filters.setValues({ type: value });
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger id="report-type" aria-label="Report type" className="min-h-11 w-full min-w-0 overflow-hidden">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {REPORT_TYPES.map((type) => (
+                    <SelectItem key={type.value} value={type.value}>
+                      {type.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             {showBatchFilters && (
               <>
                 <div className="grid gap-1.5">

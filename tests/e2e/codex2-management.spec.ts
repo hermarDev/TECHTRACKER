@@ -388,7 +388,11 @@ test("Admin and SuperAdmin management views fit 320px and 430px and save screens
     for (const tab of superadminTabs) {
       const route = `/superadmin?tab=${tab}`;
       await page.goto(route, { waitUntil: "domcontentloaded" });
-      await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
+      if (tab === "overview") {
+        await expect(page.getByText("Requires attention")).toBeVisible();
+      } else {
+        await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
+      }
       await page.waitForLoadState("networkidle");
       await assertNoHorizontalOverflow(page, route);
       if (tab === "admins" && testInfo.project.name === "desktop") {

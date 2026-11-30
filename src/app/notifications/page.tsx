@@ -327,7 +327,7 @@ export default function NotificationsPage() {
             ["ESCALATION", "Escalations"],
             ["SYSTEM", "System"],
           ] as const).map(([filter, label]) => (
-            <button key={filter} type="button" aria-pressed={notificationFilter === filter} className={`min-h-11 rounded-t-md border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => { if (notificationFilter === filter) return; setError(null); setPage(1); setNotificationFilter(filter); if (filter === "ALL" || filter === "UNREAD" || allNotifications === null) setIsLoading(true); }}>{label}</button>
+            <button key={filter} type="button" aria-pressed={notificationFilter === filter} className={`min-h-11 border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => { if (notificationFilter === filter) return; setError(null); setPage(1); setNotificationFilter(filter); if (filter === "ALL" || filter === "UNREAD" || allNotifications === null) setIsLoading(true); }}>{label}</button>
           ))}
         </div>
 
