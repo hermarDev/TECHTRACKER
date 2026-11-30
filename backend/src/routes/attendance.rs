@@ -571,8 +571,7 @@ async fn list(
             sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true AND \"batchId\"=$1 ORDER BY label ASC")
                 .bind(bid).fetch_all(&state.db).await?
         } else {
-            sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true ORDER BY label ASC")
-                .fetch_all(&state.db).await?
+            Vec::new()
         }
     } else {
         sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true ORDER BY label ASC")
@@ -1434,6 +1433,11 @@ async fn correct(
     let before_in: chrono::DateTime<Utc> = existing.try_get("timeIn")?;
     let before_out: Option<chrono::DateTime<Utc>> = existing.try_get("timeOut").ok();
     let status: String = existing.try_get("status").unwrap_or_default();
+    if status == "APPROVED" && time_out.is_none() {
+        return Err(AppError::BadRequest(
+            "Approved attendance must retain Time-Out.".into(),
+        ));
+    }
     let recorded = if let Some(to) = time_out {
         let diff = (to.timestamp_millis() - time_in.timestamp_millis()) as f64;
         if diff <= 0.0 {

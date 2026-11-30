@@ -133,12 +133,14 @@ async fn reports(
                 "SELECT COUNT(*) AS c FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.id=a.\"taskId\" JOIN \"User\" u ON u.id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
             );
             if admin_scope {
-                data_query
-                    .push(" AND t.\"createdById\"=")
-                    .push_bind(&auth.0.sub);
-                count_query
-                    .push(" AND t.\"createdById\"=")
-                    .push_bind(&auth.0.sub);
+                for query in [&mut data_query, &mut count_query] {
+                    query
+                        .push(" AND (t.\"createdById\"=")
+                        .push_bind(&auth.0.sub)
+                        .push(" OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=t.\"batchId\" AND b.\"coordinatorId\"=")
+                        .push_bind(&auth.0.sub)
+                        .push(")))");
+                }
             }
             if let Some(s) = &q.status {
                 if [
@@ -910,7 +912,9 @@ async fn batches_create(
                 let email = student
                     .get("email")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
                 let student_id_no = student
                     .get("studentIdNo")
                     .and_then(serde_json::Value::as_str)
@@ -933,10 +937,10 @@ async fn batches_create(
                 let existing = sqlx::query(
                     "SELECT u.id, u.role::text AS role, b.\"coordinatorId\" AS coord FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.email=$1",
                 )
-                .bind(email)
+                .bind(&email)
                 .fetch_optional(&mut *tx)
                 .await?;
-                if let Some(existing) = existing {
+                let existing_id = if let Some(existing) = existing.as_ref() {
                     let id: String = existing.try_get("id")?;
                     let role: String = existing.try_get("role")?;
                     let coord: Option<String> = existing.try_get("coord").unwrap_or(None);
@@ -949,6 +953,24 @@ async fn batches_create(
                     {
                         return Err(AppError::Forbidden);
                     }
+                    Some(id)
+                } else {
+                    None
+                };
+                let student_id_owner: Option<String> =
+                    sqlx::query_scalar("SELECT id FROM \"User\" WHERE \"studentIdNo\"=$1")
+                        .bind(student_id_no)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                if student_id_owner
+                    .as_deref()
+                    .is_some_and(|owner_id| existing_id.as_deref() != Some(owner_id))
+                {
+                    return Err(AppError::Conflict(
+                        "This student ID number is already registered.".into(),
+                    ));
+                }
+                if let Some(id) = existing_id {
                     sqlx::query(
                         "UPDATE \"User\" SET \"batchId\"=$1,\"updatedAt\"=NOW() WHERE id=$2",
                     )
@@ -958,7 +980,7 @@ async fn batches_create(
                     .await?;
                 } else {
                     sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,'',$3,'STUDENT','PENDING_VERIFICATION',$4,$5,$6,$7,$8,NOW(),NOW())")
-                        .bind(uuid::Uuid::new_v4().to_string()).bind(email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).execute(&mut *tx).await?;
+                        .bind(uuid::Uuid::new_v4().to_string()).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).execute(&mut *tx).await?;
                 }
             }
         }
