@@ -36,6 +36,10 @@ function formatPhone(value: string): string {
   return `${value.slice(0, 4)}-${value.slice(4, 7)}-${value.slice(7)}`;
 }
 
+function isValidPasswordLength(password: string): boolean {
+  return [...password].length >= 8 && new TextEncoder().encode(password).length <= 72;
+}
+
 export default function ProfilePage() {
   const router = useRouter();
   const [user, setUser] = React.useState<ProfileUser | null>(null);
@@ -180,9 +184,9 @@ export default function ProfilePage() {
 
   const handlePasswordSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (newPassword.length < 8 || newPassword.length > 128) {
+    if (!isValidPasswordLength(newPassword)) {
       setPasswordMode("error");
-      setPasswordMessage("Use 8–128 characters for your new password.");
+      setPasswordMessage("Use at least 8 characters and no more than 72 UTF-8 bytes.");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -264,11 +268,10 @@ export default function ProfilePage() {
         section: user.section,
       };
 
-  const hasMinLength = newPassword.length >= 8;
-  const hasMaxLength = newPassword.length <= 128;
+  const passwordLengthValid = isValidPasswordLength(newPassword);
   const passwordsMatch = confirmPassword.length > 0 && newPassword === confirmPassword;
   const passwordDiffers = newPassword.length > 0 && newPassword !== currentPassword;
-  const passwordValid = currentPassword.length > 0 && hasMinLength && hasMaxLength && passwordsMatch && passwordDiffers;
+  const passwordValid = currentPassword.length > 0 && passwordLengthValid && passwordsMatch && passwordDiffers;
 
   return (
     <AppShell
@@ -446,8 +449,9 @@ export default function ProfilePage() {
               Change Password
             </CardTitle>
             <CardDescription>
-              Your current password is required. The new password must be 8–128 characters, differ
-              from your current password, and match the confirmation.
+              Your current password is required. The new password must have at least 8 characters
+              and no more than 72 UTF-8 bytes. It must differ from your current password and match
+              the confirmation.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -484,8 +488,6 @@ export default function ProfilePage() {
                 label="New password"
                 required
                 autoComplete="new-password"
-                minLength={8}
-                maxLength={128}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
@@ -494,15 +496,13 @@ export default function ProfilePage() {
                 label="Confirm new password"
                 required
                 autoComplete="new-password"
-                minLength={8}
-                maxLength={128}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
               <ul className="space-y-1 text-xs" aria-label="Password requirements">
-                <li className={hasMinLength && hasMaxLength ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                <li className={passwordLengthValid ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>8–128 characters</span>
+                  <span>At least 8 characters; no more than 72 UTF-8 bytes</span>
                 </li>
                 <li className={passwordDiffers ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />

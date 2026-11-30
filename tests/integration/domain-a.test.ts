@@ -245,7 +245,7 @@ describe("03S Sign-In, 5-attempt lockout and security alert", () => {
     const student = await createVerifiedStudent("wrongpw");
     const res = await loginViaApi(student.email, "WrongPassword1");
     expect(res.status).toBe(401);
-    expect((await jsonOf(res)).remainingAttempts).toBe(4);
+    expect((await jsonOf(res)).remainingAttempts).toBeUndefined();
 
     const unknown = await loginViaApi(`ghost-${RUN}-${caseNumber}@test.aclc.edu.ph`, TEST_PASSWORD);
     expect(unknown.status).toBe(401);
@@ -282,7 +282,7 @@ describe("03S Sign-In, 5-attempt lockout and security alert", () => {
     expect(res.status).toBe(200);
     const afterSuccess = await loginViaApi(student.email, "BadPass");
     expect(afterSuccess.status).toBe(401);
-    expect((await jsonOf(afterSuccess)).remainingAttempts).toBe(4);
+    expect((await jsonOf(afterSuccess)).remainingAttempts).toBeUndefined();
   });
 
   it("POST /api/auth/logout clears the session", async () => {
@@ -380,7 +380,13 @@ describe("12W Profile Management", () => {
     const legacyPhone = await profilePUT(
       jsonRequest("/api/profile", { fullName: "Test Student", phone: "+639170000000" }, "PUT")
     );
-    expect(legacyPhone.status).toBe(400);
+    expect(legacyPhone.status).toBe(200);
+    expect(await jsonOf(legacyPhone)).toMatchObject({ user: { phone: "09170000000" } });
+
+    const invalidPhone = await profilePUT(
+      jsonRequest("/api/profile", { phone: "12345" }, "PUT")
+    );
+    expect(invalidPhone.status).toBe(400);
 
     const put = await profilePUT(
       jsonRequest("/api/profile", { fullName: "Test Student", phone: "09170000000" }, "PUT")

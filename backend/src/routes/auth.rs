@@ -8,10 +8,10 @@ use crate::auth::{
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use crate::validation::{ForgotPasswordInput, LoginInput, RegisterInput};
+use crate::validation::{is_valid_password_length, ForgotPasswordInput, LoginInput, RegisterInput};
 use axum::extract::{Query, State};
 use axum::http::header::SET_COOKIE;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,6 +19,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
+use std::net::IpAddr;
 use uuid::Uuid;
 use validator::Validate;
 
@@ -29,6 +30,17 @@ pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
         max_age,
         if secure { "; Secure" } else { "" }
     )
+}
+
+fn registration_source_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .and_then(|ip| ip.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "global".into())
 }
 
 pub fn router() -> Router<AppState> {
@@ -49,6 +61,7 @@ struct VerifyQuery {
 
 async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
     let input: RegisterInput = serde_json::from_value(body.clone())
@@ -62,6 +75,19 @@ async fn register(
         }
     }
     let email = input.email.to_lowercase();
+    let source_bucket = format!("register:src:{}", registration_source_ip(&headers));
+    if !state
+        .rate_limiter
+        .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
+        .await
+        .unwrap_or(false)
+    {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "Too many registration attempts. Try again shortly."})),
+        )
+            .into_response());
+    }
     if !state
         .rate_limiter
         .allow(
@@ -514,9 +540,9 @@ async fn reset_password(
     }
     let b: B = serde_json::from_value(body)
         .map_err(|_| AppError::BadRequest("Invalid reset details".into()))?;
-    if b.password.len() < 8 || b.password.len() > 128 {
+    if !is_valid_password_length(&b.password) {
         return Err(AppError::BadRequest(
-            "Password must be at least 8 characters".into(),
+            "Password must be at least 8 characters and no more than 72 UTF-8 bytes".into(),
         ));
     }
     if b.password != b.confirm_password {
@@ -600,4 +626,26 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
         }
     });
     Ok(Json(resp).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registration_source_ip;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn registration_source_uses_first_forwarded_ip_or_global() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.1 , 198.51.100.2"),
+        );
+        assert_eq!(registration_source_ip(&headers), "203.0.113.1");
+        assert_eq!(registration_source_ip(&HeaderMap::new()), "global");
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("not-an-ip, 198.51.100.2"),
+        );
+        assert_eq!(registration_source_ip(&headers), "global");
+    }
 }

@@ -3,6 +3,7 @@ use crate::auth::{hash_password_async, verify_password_async};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
+use crate::validation::is_valid_password_length;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -30,11 +31,21 @@ struct ChangePasswordInput {
     confirm_password: String,
 }
 
-fn is_valid_ph_phone(phone: &str) -> bool {
+fn normalize_ph_phone(phone: &str) -> Option<String> {
     let digits = phone.as_bytes();
-    digits.len() == 11
+    if digits.len() == 11
         && digits.starts_with(b"09")
         && digits.iter().all(|digit| digit.is_ascii_digit())
+    {
+        Some(phone.to_owned())
+    } else if digits.len() == 13
+        && digits.starts_with(b"+639")
+        && digits[3..].iter().all(|digit| digit.is_ascii_digit())
+    {
+        Some(format!("0{}", &phone[3..]))
+    } else {
+        None
+    }
 }
 
 fn can_update_student_details(role: &str, input: &ProfileUpdateInput) -> bool {
@@ -77,7 +88,7 @@ async fn update_profile(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    let input: ProfileUpdateInput = serde_json::from_value(body)
+    let mut input: ProfileUpdateInput = serde_json::from_value(body)
         .map_err(|_| AppError::BadRequest("Invalid profile details".into()))?;
     if !can_update_student_details(&auth.0.role, &input) {
         return Err(AppError::Forbidden);
@@ -89,12 +100,10 @@ async fn update_profile(
             return Err(AppError::BadRequest("Full name is required".into()));
         }
     }
-    if let Some(ref phone) = input.phone {
-        if !phone.is_empty() && !is_valid_ph_phone(phone) {
-            return Err(AppError::BadRequest(
-                "Phone number must be 11 digits starting with 09".into(),
-            ));
-        }
+    if let Some(phone) = input.phone.as_mut().filter(|phone| !phone.is_empty()) {
+        *phone = normalize_ph_phone(phone).ok_or_else(|| {
+            AppError::BadRequest("Phone number must be 11 digits starting with 09 or +639".into())
+        })?;
     }
     if let Some(ref p) = input.program {
         if p.trim().len() < 2 || p.trim().len() > 40 {
@@ -181,10 +190,9 @@ async fn change_password(
     if input.current_password.is_empty() {
         return Err(AppError::BadRequest("Current password is required".into()));
     }
-    let new_password_length = input.new_password.chars().count();
-    if !(8..=128).contains(&new_password_length) {
+    if !is_valid_password_length(&input.new_password) {
         return Err(AppError::BadRequest(
-            "New password must be between 8 and 128 characters".into(),
+            "New password must be at least 8 characters and no more than 72 UTF-8 bytes".into(),
         ));
     }
     if input.new_password != input.confirm_password {
@@ -241,18 +249,39 @@ async fn change_password(
 
 #[cfg(test)]
 mod tests {
-    use super::{can_update_student_details, is_valid_ph_phone, ProfileUpdateInput};
+    use super::{can_update_student_details, normalize_ph_phone, ProfileUpdateInput};
+    use crate::validation::is_valid_password_length;
 
     #[test]
-    fn accepts_only_11_digits_starting_with_09() {
-        assert!(is_valid_ph_phone("09123456789"));
-        assert!(!is_valid_ph_phone("0912345678"));
-        assert!(!is_valid_ph_phone("091234567890"));
-        assert!(!is_valid_ph_phone("08123456789"));
-        assert!(!is_valid_ph_phone("0912345678a"));
-        assert!(!is_valid_ph_phone("+639123456789"));
-        assert!(!is_valid_ph_phone("09123456789 "));
-        assert!(!is_valid_ph_phone("09 123456789"));
+    fn normalizes_supported_ph_phone_formats() {
+        assert_eq!(
+            normalize_ph_phone("09123456789").as_deref(),
+            Some("09123456789")
+        );
+        assert_eq!(
+            normalize_ph_phone("+639123456789").as_deref(),
+            Some("09123456789")
+        );
+        assert_eq!(normalize_ph_phone("0912345678"), None);
+        assert_eq!(normalize_ph_phone("091234567890"), None);
+        assert_eq!(normalize_ph_phone("08123456789"), None);
+        assert_eq!(normalize_ph_phone("0912345678a"), None);
+        assert_eq!(normalize_ph_phone("+638123456789"), None);
+        assert_eq!(normalize_ph_phone("09123456789 "), None);
+        assert_eq!(normalize_ph_phone("09 123456789"), None);
+        assert_eq!(normalize_ph_phone("12345"), None);
+    }
+
+    #[test]
+    fn password_length_counts_unicode_scalars_and_limits_utf8_bytes() {
+        assert!(is_valid_password_length("12345678"));
+        assert!(!is_valid_password_length("1234567"));
+        assert!(is_valid_password_length(&"a".repeat(72)));
+        assert!(!is_valid_password_length(&"a".repeat(73)));
+        assert!(is_valid_password_length("éééééééé"));
+        assert!(is_valid_password_length(&"é".repeat(36)));
+        assert!(!is_valid_password_length(&"é".repeat(37)));
+        assert!(is_valid_password_length("🦀🦀🦀🦀🦀🦀🦀🦀"));
     }
 
     #[test]
