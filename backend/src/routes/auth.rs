@@ -2,17 +2,15 @@ use crate::audit::{
     queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
 };
 use crate::auth::{
-    create_opaque_token, hash_password_async, hash_token, next_failure, sign_session_jwt,
-    verify_password_async, SessionPayload, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS,
-    SESSION_MAX_AGE_SECONDS,
+    create_opaque_token, hash_password_async, hash_token, sign_session_jwt, verify_password_async,
+    SessionPayload, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::validation::{is_valid_password_length, ForgotPasswordInput, LoginInput, RegisterInput};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::header::SET_COOKIE;
-use axum::http::StatusCode;
+use axum::http::{header::SET_COOKIE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -20,7 +18,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use uuid::Uuid;
 use validator::Validate;
 
@@ -39,8 +37,26 @@ pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
     )
 }
 
-fn registration_source_ip(peer_addr: SocketAddr) -> String {
-    peer_addr.ip().to_string()
+fn is_trusted_proxy(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00,
+    }
+}
+
+fn registration_source_ip(peer_addr: SocketAddr, headers: &HeaderMap) -> String {
+    if !is_trusted_proxy(peer_addr.ip()) {
+        return peer_addr.ip().to_string();
+    }
+
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .into_iter()
+        .flat_map(|value| value.rsplit(','))
+        .filter_map(|value| value.trim().parse::<IpAddr>().ok())
+        .find(|ip| !is_trusted_proxy(*ip))
+        .map_or_else(|| peer_addr.ip().to_string(), |ip| ip.to_string())
 }
 
 pub fn router() -> Router<AppState> {
@@ -62,6 +78,7 @@ struct VerifyQuery {
 async fn register(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
     let input: RegisterInput = serde_json::from_value(body.clone())
@@ -75,7 +92,10 @@ async fn register(
         }
     }
     let email = input.email.to_lowercase();
-    let source_bucket = format!("register:src:{}", registration_source_ip(peer_addr));
+    let source_bucket = format!(
+        "register:src:{}",
+        registration_source_ip(peer_addr, &headers)
+    );
     if !state
         .rate_limiter
         .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
@@ -349,9 +369,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
         let failed_count: i32 = failure_row.try_get("failedLoginCount").unwrap_or(0);
         let failure_locked_until: Option<chrono::DateTime<Utc>> =
             failure_row.try_get("lockedUntil").ok();
-        let (count_after_failure, _, triggered, _) =
-            next_failure(failed_count.saturating_sub(1), Utc::now());
-        if triggered && count_after_failure == MAX_FAILED_LOGIN_ATTEMPTS {
+        if failed_count == MAX_FAILED_LOGIN_ATTEMPTS {
             let _ = queue_email_outbox(
                 &state,
                 &email,
@@ -640,18 +658,71 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cookie_str, registration_source_ip};
+    use super::{cookie_str, is_trusted_proxy, registration_source_ip};
+    use axum::http::HeaderMap;
+    use std::net::{IpAddr, SocketAddr};
 
     #[test]
-    fn registration_source_uses_connected_peer_ip() {
+    fn registration_source_ignores_forwarded_ip_from_public_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "192.168.1.5, 198.51.100.8".parse().unwrap(),
+        );
         assert_eq!(
-            registration_source_ip("203.0.113.1:443".parse().unwrap()),
+            registration_source_ip("203.0.113.1:443".parse().unwrap(), &headers),
             "203.0.113.1"
         );
-        assert_eq!(
-            registration_source_ip("[2001:db8::1]:443".parse().unwrap()),
-            "2001:db8::1"
+    }
+
+    #[test]
+    fn registration_source_uses_rightmost_non_proxy_ip() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "198.51.100.8, 203.0.113.42, 172.16.0.9, 10.0.0.2"
+                .parse()
+                .unwrap(),
         );
+        assert_eq!(
+            registration_source_ip("10.0.0.1:443".parse().unwrap(), &headers),
+            "203.0.113.42"
+        );
+    }
+
+    #[test]
+    fn registration_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
+        let peer: SocketAddr = "[fd12::1]:443".parse().unwrap();
+        assert_eq!(registration_source_ip(peer, &HeaderMap::new()), "fd12::1");
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "not-an-ip, 999.0.0.1".parse().unwrap());
+        assert_eq!(registration_source_ip(peer, &headers), "fd12::1");
+    }
+
+    #[test]
+    fn trusted_proxy_ranges_cover_loopback_rfc1918_and_ula() {
+        for ip in [
+            "127.255.255.255",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "fc00::1",
+            "fdff::1",
+        ] {
+            assert!(is_trusted_proxy(ip.parse::<IpAddr>().unwrap()), "{ip}");
+        }
+        for ip in [
+            "126.255.255.255",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.167.1.1",
+            "fe00::1",
+        ] {
+            assert!(!is_trusted_proxy(ip.parse::<IpAddr>().unwrap()), "{ip}");
+        }
     }
 
     #[test]

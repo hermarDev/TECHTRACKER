@@ -120,19 +120,6 @@ pub fn evaluate_lockout(
     (false, 0, failed)
 }
 
-pub fn next_failure(
-    current: i32,
-    now: chrono::DateTime<Utc>,
-) -> (i32, Option<chrono::DateTime<Utc>>, bool, i32) {
-    let next = current + 1;
-    if next >= MAX_FAILED_LOGIN_ATTEMPTS {
-        let locked = now + Duration::milliseconds(LOCKOUT_DURATION_MS);
-        (next, Some(locked), true, 0)
-    } else {
-        (next, None, false, MAX_FAILED_LOGIN_ATTEMPTS - next)
-    }
-}
-
 pub fn create_opaque_token() -> (String, String) {
     use rand::Rng;
     let mut rng = rand::thread_rng();
@@ -160,11 +147,6 @@ mod tests {
         assert!(!locked);
         assert_eq!(mins, 0);
         assert_eq!(failed, 0);
-        let (next, lock, triggered, remaining) = next_failure(failed, now);
-        assert_eq!(next, 1);
-        assert!(lock.is_none());
-        assert!(!triggered);
-        assert_eq!(remaining, MAX_FAILED_LOGIN_ATTEMPTS - 1);
     }
 
     #[test]
