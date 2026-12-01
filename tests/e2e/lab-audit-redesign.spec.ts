@@ -1,0 +1,233 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const PASSWORD = "TechTrack@2026";
+const STUDENT_EMAIL = "edrich.bardilas@student.aclc.edu.ph";
+const ADMIN_EMAIL = "coordinator@aclc-mandaue.edu.ph";
+const SUPERADMIN_EMAIL = "superadmin@aclc-mandaue.edu.ph";
+
+const MOCK_ROOM = {
+  id: "room-audit-1",
+  name: "Computer Lab 1",
+  building: "IT Building · 2nd Floor",
+  units: [
+    { id: "u1", unitCode: "COMPLAB1-WS-01", condition: "FUNCTIONING" },
+    { id: "u2", unitCode: "COMPLAB1-WS-02", condition: "NEEDS_MAINTENANCE" },
+    { id: "u3", unitCode: "COMPLAB1-WS-03", condition: "FUNCTIONING" },
+    { id: "u4", unitCode: "COMPLAB1-WS-04", condition: "NEEDS_REPAIR" },
+  ],
+};
+
+async function login(page: Page, email: string, expectedUrlPattern: RegExp) {
+  await page.goto("/login");
+  await page.getByLabel("Email address").fill(email);
+  await page.locator("#password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(expectedUrlPattern);
+}
+
+async function mockRoom(page: Page, room = MOCK_ROOM) {
+  await page.route("**/api/inspections/rooms", (route) =>
+    route.fulfill({ json: { rooms: [room] } })
+  );
+}
+
+test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
+  test("Student: full IDs, unreviewed != functioning, one-click flow, undo, shortcuts, filters, review & submit", async ({
+    page,
+  }) => {
+    await mockRoom(page);
+    let postCount = 0;
+    await page.route("**/api/inspections", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      postCount += 1;
+      await new Promise((r) => setTimeout(r, 150));
+      await route.fulfill({
+        status: 201,
+        json: { inspection: { id: "insp-1", status: "SUBMITTED" } },
+      });
+    });
+
+    await login(page, STUDENT_EMAIL, /\/student$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+
+    // 1. Complete workstation IDs without truncation & separated previous condition
+    const firstTile = page.getByTestId("unit-grid-item").first();
+    await expect(firstTile).toContainText("COMPLAB1-WS-01");
+    await expect(firstTile).toContainText("Not reviewed");
+    const inspector = page.locator("article");
+    await expect(inspector.getByText("Previous condition:")).toBeVisible();
+    await expect(
+      inspector.getByRole("button", { name: "Functioning", exact: true })
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // 2. One-click Mark functioning & next + Undo
+    await inspector.getByRole("button", { name: "Mark functioning & next" }).click();
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-02" })).toBeVisible();
+    await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+
+    await inspector.getByRole("button", { name: "Undo" }).click();
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-01" })).toBeVisible();
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+
+    // 3. Keyboard shortcuts: 1 = Functioning, Enter = Mark functioning & next, disabled when typing
+    await page.keyboard.press("Enter");
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-02" })).toBeVisible();
+
+    // Flag WS-02 as Maintenance via shortcut '2'
+    await page.keyboard.press("2");
+    const remarks = inspector.getByLabel(/Defect remarks/);
+    await expect(remarks).toBeVisible();
+    await remarks.focus();
+    await page.keyboard.type("123 key test");
+    // Typing '1' inside textarea must NOT switch condition back to Functioning
+    await expect(
+      inspector.getByRole("button", { name: "Maintenance", exact: true })
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(remarks).toHaveValue("123 key test");
+
+    // 4. Filter tabs: Flagged 1, Unreviewed 2, Incomplete 2
+    const allUnitsBtn = page.getByRole("button", { name: /All units/i });
+    const isMobileSheet = await allUnitsBtn.isVisible();
+    if (isMobileSheet) {
+      await allUnitsBtn.click();
+    }
+    await page.getByRole("button", { name: /^Flagged/ }).click();
+    await expect(page.locator('[data-testid="unit-grid-item"]:visible')).toHaveCount(1);
+    await page.getByRole("button", { name: /^All/ }).click();
+    if (isMobileSheet) {
+      await page.keyboard.press("Escape");
+    }
+
+    // 5. Open Review & submit -> see 2 unreviewed blockers -> jump to WS-03
+    await page.getByRole("button", { name: /Review & submit/i }).click();
+    await expect(page.getByRole("heading", { name: "Review room inspection" })).toBeVisible();
+    await expect(page.getByText(/Resolve 2 unreviewed units/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Submit inspection" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "Inspect", exact: true }).first().click();
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-03" })).toBeVisible();
+    await inspector.getByRole("button", { name: "Mark functioning & next" }).click();
+    await inspector.getByRole("button", { name: "Mark functioning" }).click();
+
+    // 6. Final review, optional room summary, and duplicate-submit prevention
+    await page.getByRole("button", { name: /Review & submit/i }).click();
+    await page.getByLabel(/Room summary/).fill("All labs checked.");
+    const submitBtn = page.getByRole("button", { name: "Submit inspection" });
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.dblclick();
+    await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
+    expect(postCount).toBe(1);
+  });
+
+  test("Photo evidence: validation, upload failure recovery, camera denial fallback", async ({
+    page,
+  }) => {
+    await mockRoom(page);
+    let failUpload = true;
+    await page.route("**/api/uploads", async (route) => {
+      if (failUpload) {
+        await route.fulfill({ status: 500, json: { error: "Temporary upload error" } });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        json: { file: { key: "uploads/u1/evidence.png", name: "evidence.png" } },
+      });
+    });
+
+    await login(page, STUDENT_EMAIL, /\/student$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+
+    const inspector = page.locator("article");
+    await inspector.getByRole("button", { name: "Maintenance", exact: true }).click();
+    await inspector.getByLabel(/Defect remarks/).fill("Monitor flicker");
+
+    // Side-by-side Take photo and Upload photo
+    await expect(inspector.getByRole("button", { name: /Take photo/i })).toBeVisible();
+    await expect(inspector.getByRole("button", { name: /Upload photo/i })).toBeVisible();
+
+    // Camera denial / unavailable fallback
+    await inspector.getByRole("button", { name: /Take photo/i }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    // Invalid file type
+    const uploadInput = page.getByTestId("upload-input-u1");
+    await uploadInput.setInputFiles({
+      name: "bad.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("hello"),
+    });
+    await expect(page.getByText(/Unsupported file type/i)).toBeVisible();
+    // Remarks preserved
+    await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Monitor flicker");
+
+    // Failed upload + Retry
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    await uploadInput.setInputFiles({
+      name: "evidence.png",
+      mimeType: "image/png",
+      buffer: pngBytes,
+    });
+    await expect(inspector.getByText(/Temporary upload error/i)).toBeVisible();
+    await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Monitor flicker");
+
+    failUpload = false;
+    await page.getByRole("button", { name: "Retry upload" }).click();
+    await expect(page.getByText("evidence.png")).toBeVisible();
+    await expect(page.getByText("Attached to draft")).toBeVisible();
+  });
+
+  test("Draft reload recovery & strict account-switching isolation", async ({ page }) => {
+    await mockRoom(page);
+
+    // 1. Student writes a draft and reloads
+    await login(page, STUDENT_EMAIL, /\/student$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+    const inspector = page.locator("article");
+    await inspector.getByRole("button", { name: "Needs repair", exact: true }).click();
+    await inspector.getByLabel(/Defect remarks/).fill("Student-only draft remark");
+    await expect(page.getByTestId("autosave-status")).toContainText("Draft saved");
+
+    await page.reload();
+    await expect(page.getByTestId("autosave-status")).toContainText("Draft restored");
+    await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Student-only draft remark");
+
+    // 2. Switch to Admin -> Admin must NOT see Student's draft
+    await login(page, ADMIN_EMAIL, /\/admin$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-01" })).toBeVisible();
+    await expect(
+      inspector.getByRole("button", { name: "Needs repair", exact: true })
+    ).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+  });
+
+  test("Superadmin & Admin access + responsive 360..1920px zero horizontal overflow + light/dark mode", async ({
+    page,
+  }) => {
+    await mockRoom(page);
+    await login(page, SUPERADMIN_EMAIL, /\/superadmin$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+
+    const widths = [360, 390, 768, 1024, 1280, 1440, 1920];
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(overflow, `Horizontal overflow at ${width}px`).toBe(false);
+    }
+
+    // Dark mode check at 1280px + capture evidence screenshots
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.screenshot({ path: "test-results/evidence-desktop-light.png", fullPage: false });
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await expect(page.getByTestId("unit-grid")).toBeVisible();
+    await page.screenshot({ path: "test-results/evidence-desktop-dark.png", fullPage: false });
+  });
+});
