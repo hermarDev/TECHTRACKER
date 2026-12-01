@@ -2,10 +2,10 @@ use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
@@ -44,6 +44,47 @@ struct RoomsQ {
 }
 
 #[derive(Deserialize, Default)]
+struct NextIdsQ {
+    quantity: Option<usize>,
+    prefix: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkUnitsRequest {
+    units: Vec<BulkUnitInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkUnitInput {
+    unit_code: String,
+    specs: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedBulkUnit {
+    unit_code: String,
+    specs: String,
+}
+
+struct NumberingPlan {
+    suggested_prefix: String,
+    start_number: u64,
+    pad_width: usize,
+    unit_codes: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+#[derive(Default)]
+struct PrefixGroup {
+    count: usize,
+    highest_number: u64,
+    pad_width: usize,
+    variants: std::collections::BTreeMap<String, usize>,
+}
+
+#[derive(Deserialize, Default)]
 struct AuditExportQ {
     search: Option<String>,
     #[serde(rename = "entityType")]
@@ -74,6 +115,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/superadmin/rooms",
             get(rooms_list).post(rooms_create).patch(rooms_patch),
+        )
+        .route(
+            "/api/superadmin/rooms/:room_id/next-ids",
+            get(rooms_next_ids),
+        )
+        .route(
+            "/api/superadmin/rooms/:room_id/units/bulk",
+            post(rooms_bulk_create),
         )
         .route(
             "/api/superadmin/escalations",
@@ -358,6 +407,165 @@ async fn rooms_list(
     } else {
         json!({"rooms": rooms})
     }))
+}
+
+async fn rooms_next_ids(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(room_id): Path<String>,
+    Query(q): Query<NextIdsQ>,
+) -> Result<Json<serde_json::Value>> {
+    require_sa(&auth)?;
+    let quantity = q.quantity.unwrap_or(1);
+    if !(1..=500).contains(&quantity) {
+        return Err(AppError::BadRequest(
+            "Quantity must be between 1 and 500".into(),
+        ));
+    }
+
+    let room = sqlx::query("SELECT capacity FROM \"LabRoom\" WHERE id=$1")
+        .bind(&room_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let capacity = i64::from(room.try_get::<i32, _>("capacity")?);
+    let rows = sqlx::query(
+        "SELECT \"unitCode\" FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\"",
+    )
+    .bind(&room_id)
+    .fetch_all(&state.db)
+    .await?;
+    let existing_codes: Vec<String> = rows
+        .iter()
+        .map(|row| row.try_get("unitCode"))
+        .collect::<std::result::Result<_, _>>()?;
+    let registered_count = existing_codes.len() as i64;
+    let plan = next_unit_code_plan(&existing_codes, q.prefix.as_deref(), quantity)?;
+    let remaining_capacity = remaining_capacity(capacity, registered_count);
+
+    Ok(Json(json!({
+        "roomId": room_id,
+        "capacity": capacity,
+        "registeredCount": registered_count,
+        "remainingCapacity": remaining_capacity,
+        "suggestedPrefix": plan.suggested_prefix,
+        "startNumber": plan.start_number,
+        "padWidth": plan.pad_width,
+        "unitCodes": plan.unit_codes,
+        "conflicts": plan.conflicts,
+        "capacityExceeded": capacity_exceeded(capacity, registered_count, quantity),
+    })))
+}
+
+async fn rooms_bulk_create(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(room_id): Path<String>,
+    Json(body): Json<BulkUnitsRequest>,
+) -> Result<Response> {
+    require_sa(&auth)?;
+    let units = validate_bulk_units(&body.units)?;
+
+    let mut tx = state.db.begin().await?;
+    let room = sqlx::query("SELECT id, capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
+        .bind(&room_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let locked_room_id: String = room.try_get("id")?;
+    let capacity = i64::from(room.try_get::<i32, _>("capacity")?);
+
+    let existing_rows = sqlx::query(
+        "SELECT \"unitCode\" FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\"",
+    )
+    .bind(&locked_room_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let existing_codes: Vec<String> = existing_rows
+        .iter()
+        .map(|row| row.try_get("unitCode"))
+        .collect::<std::result::Result<_, _>>()?;
+    let duplicates = duplicate_unit_codes(&units, &existing_codes);
+    if !duplicates.is_empty() {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Unit codes already exist in this room",
+                "code": "DUPLICATE_UNIT_CODES",
+                "duplicates": duplicates,
+            })),
+        )
+            .into_response());
+    }
+
+    let registered_count = existing_codes.len() as i64;
+    let remaining = remaining_capacity(capacity, registered_count);
+    if capacity_exceeded(capacity, registered_count, units.len()) {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Room capacity exceeded",
+                "code": "CAPACITY_EXCEEDED",
+                "remainingCapacity": remaining,
+                "requested": units.len(),
+            })),
+        )
+            .into_response());
+    }
+
+    let unit_ids: Vec<String> = (0..units.len())
+        .map(|_| Uuid::new_v4().to_string())
+        .collect();
+    let unit_codes: Vec<String> = units.iter().map(|unit| unit.unit_code.clone()).collect();
+    let specs: Vec<String> = units.iter().map(|unit| unit.specs.clone()).collect();
+    let inserted = sqlx::query(
+        "INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\",specs,condition) \
+         SELECT unit_id,$1,unit_code,unit_specs,'FUNCTIONING'::\"UnitCondition\" \
+         FROM UNNEST($2::text[],$3::text[],$4::text[]) \
+         AS unit_values(unit_id,unit_code,unit_specs)",
+    )
+    .bind(&locked_room_id)
+    .bind(&unit_ids)
+    .bind(&unit_codes)
+    .bind(&specs)
+    .execute(&mut *tx)
+    .await?;
+    let created_count = inserted.rows_affected() as usize;
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "UNITS_BULK_CREATED",
+        "LabRoom",
+        &locked_room_id,
+        json!({"createdCount": created_count, "unitCodes": unit_codes}),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let created_units: Vec<serde_json::Value> = units
+        .iter()
+        .zip(unit_ids.iter())
+        .map(|(unit, id)| {
+            json!({
+                "id": id,
+                "roomId": locked_room_id,
+                "unitCode": unit.unit_code,
+                "specs": unit.specs,
+                "condition": "FUNCTIONING",
+                "lastInspectedAt": null,
+            })
+        })
+        .collect();
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "createdCount": created_count,
+            "units": created_units,
+            "capacity": capacity,
+            "registeredCount": registered_count.saturating_add(created_count as i64),
+        })),
+    )
+        .into_response())
 }
 
 async fn rooms_create(
@@ -706,6 +914,176 @@ fn validate_units(units: &[serde_json::Value]) -> Result<()> {
     Ok(())
 }
 
+fn validate_bulk_units(units: &[BulkUnitInput]) -> Result<Vec<NormalizedBulkUnit>> {
+    if !(1..=500).contains(&units.len()) {
+        return Err(AppError::BadRequest(
+            "Units must contain between 1 and 500 items".into(),
+        ));
+    }
+
+    units
+        .iter()
+        .map(|unit| {
+            let unit_code = unit.unit_code.trim();
+            if unit_code.is_empty() || unit_code.chars().count() > 40 {
+                return Err(AppError::BadRequest("Invalid unit code".into()));
+            }
+
+            let specs = unit.specs.as_deref().unwrap_or_default().trim();
+            if specs.chars().count() > 200 {
+                return Err(AppError::BadRequest("Invalid unit specs".into()));
+            }
+
+            Ok(NormalizedBulkUnit {
+                unit_code: unit_code.to_owned(),
+                specs: if specs.is_empty() {
+                    "Desktop Workstation".into()
+                } else {
+                    specs.to_owned()
+                },
+            })
+        })
+        .collect()
+}
+
+fn duplicate_unit_codes(units: &[NormalizedBulkUnit], existing_codes: &[String]) -> Vec<String> {
+    let existing: std::collections::HashSet<String> = existing_codes
+        .iter()
+        .map(|code| code.to_lowercase())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut reported = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+
+    for unit in units {
+        let key = unit.unit_code.to_lowercase();
+        if (existing.contains(&key) || !seen.insert(key.clone())) && reported.insert(key) {
+            duplicates.push(unit.unit_code.clone());
+        }
+    }
+    duplicates
+}
+
+fn remaining_capacity(capacity: i64, registered_count: i64) -> i64 {
+    capacity.saturating_sub(registered_count).max(0)
+}
+
+fn capacity_exceeded(capacity: i64, registered_count: i64, requested: usize) -> bool {
+    usize::try_from(remaining_capacity(capacity, registered_count))
+        .map_or(true, |remaining| requested > remaining)
+}
+
+fn next_unit_code_plan(
+    existing_codes: &[String],
+    requested_prefix: Option<&str>,
+    quantity: usize,
+) -> Result<NumberingPlan> {
+    let (suggested_prefix, pad_width, highest_number) =
+        if let Some(requested_prefix) = requested_prefix {
+            let prefix = requested_prefix.trim().to_owned();
+            let matching: Vec<(u64, usize)> = existing_codes
+                .iter()
+                .filter_map(|code| parse_allocated_unit_code(code))
+                .filter(|(existing_prefix, _, _)| existing_prefix.eq_ignore_ascii_case(&prefix))
+                .map(|(_, number, width)| (number, width))
+                .collect();
+            let highest_number = matching
+                .iter()
+                .map(|(number, _)| *number)
+                .max()
+                .unwrap_or(0);
+            let pad_width = matching.iter().map(|(_, width)| *width).max().unwrap_or(2);
+            (prefix, pad_width, highest_number)
+        } else {
+            let mut groups: std::collections::BTreeMap<String, PrefixGroup> =
+                std::collections::BTreeMap::new();
+            for code in existing_codes {
+                let Some((prefix, number, width)) = parse_allocated_unit_code(code) else {
+                    continue;
+                };
+                let key = prefix.to_lowercase();
+                let group = groups.entry(key).or_default();
+                group.count += 1;
+                group.highest_number = group.highest_number.max(number);
+                group.pad_width = group.pad_width.max(width);
+                *group.variants.entry(prefix.to_owned()).or_default() += 1;
+            }
+
+            let selected = groups
+                .iter()
+                .max_by(|(left_key, left), (right_key, right)| {
+                    left.count
+                        .cmp(&right.count)
+                        .then_with(|| left.highest_number.cmp(&right.highest_number))
+                        .then_with(|| right_key.cmp(left_key))
+                });
+            if let Some((_, group)) = selected {
+                let prefix = group
+                    .variants
+                    .iter()
+                    .max_by(|(left, left_count), (right, right_count)| {
+                        left_count.cmp(right_count).then_with(|| right.cmp(left))
+                    })
+                    .map(|(prefix, _)| prefix.clone())
+                    .unwrap_or_else(|| "PC-".into());
+                (prefix, group.pad_width, group.highest_number)
+            } else {
+                ("PC-".into(), 2, 0)
+            }
+        };
+
+    let start_number = highest_number
+        .checked_add(1)
+        .ok_or_else(|| AppError::BadRequest("Unit code number is out of range".into()))?;
+    let existing: std::collections::HashSet<String> = existing_codes
+        .iter()
+        .map(|code| code.to_lowercase())
+        .collect();
+    let mut unit_codes = Vec::with_capacity(quantity);
+    let mut conflicts = Vec::new();
+    for offset in 0..quantity {
+        let offset = u64::try_from(offset)
+            .map_err(|_| AppError::BadRequest("Quantity is out of range".into()))?;
+        let number = start_number
+            .checked_add(offset)
+            .ok_or_else(|| AppError::BadRequest("Unit code number is out of range".into()))?;
+        let padded_number = format!("{number:0width$}", width = pad_width);
+        let unit_code = format!("{suggested_prefix}{padded_number}");
+        if unit_code.chars().count() > 40 {
+            return Err(AppError::BadRequest(
+                "Generated unit code exceeds 40 characters".into(),
+            ));
+        }
+        if existing.contains(&unit_code.to_lowercase()) {
+            conflicts.push(unit_code.clone());
+        }
+        unit_codes.push(unit_code);
+    }
+
+    Ok(NumberingPlan {
+        suggested_prefix,
+        start_number,
+        pad_width,
+        unit_codes,
+        conflicts,
+    })
+}
+
+fn parse_allocated_unit_code(code: &str) -> Option<(&str, u64, usize)> {
+    let suffix_start = code
+        .char_indices()
+        .rev()
+        .find(|(_, character)| !character.is_ascii_digit())
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    if suffix_start == code.len() {
+        return None;
+    }
+
+    let suffix = &code[suffix_start..];
+    let number = suffix.parse().ok()?;
+    Some((&code[..suffix_start], number, suffix.chars().count()))
+}
+
 async fn insert_unit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     room_id: &str,
@@ -927,7 +1305,11 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv_sql_cell, escalation_notification_link, like_pattern, pg_text_expr};
+    use super::{
+        capacity_exceeded, csv_sql_cell, duplicate_unit_codes, escalation_notification_link,
+        like_pattern, next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units,
+        BulkUnitInput, NormalizedBulkUnit,
+    };
 
     #[test]
     fn escalation_notification_links_respect_recipient_roles() {
@@ -962,6 +1344,103 @@ mod tests {
     #[test]
     fn search_patterns_treat_wildcards_as_literal_text() {
         assert_eq!(like_pattern("lab_%!"), "%lab!_!%!!%");
+    }
+    #[test]
+    fn next_unit_ids_continue_after_highest_number_and_keep_padding() {
+        let existing = vec![
+            "PC-01".to_owned(),
+            "PC-03".to_owned(),
+            "PC-09".to_owned(),
+            "MON-04".to_owned(),
+        ];
+        let plan = next_unit_code_plan(&existing, None, 3).unwrap();
+
+        assert_eq!(plan.suggested_prefix, "PC-");
+        assert_eq!(plan.start_number, 10);
+        assert_eq!(plan.pad_width, 2);
+        assert_eq!(plan.unit_codes, ["PC-10", "PC-11", "PC-12"]);
+        assert!(plan.conflicts.is_empty());
+    }
+
+    #[test]
+    fn next_unit_ids_use_default_prefix_and_explicit_prefix_continuation() {
+        let empty_plan = next_unit_code_plan(&[], None, 2).unwrap();
+        assert_eq!(empty_plan.suggested_prefix, "PC-");
+        assert_eq!(empty_plan.pad_width, 2);
+        assert_eq!(empty_plan.unit_codes, ["PC-01", "PC-02"]);
+
+        let existing = vec!["MON-01".to_owned(), "MON-04".to_owned()];
+        let explicit_plan = next_unit_code_plan(&existing, Some("mon-"), 1).unwrap();
+        assert_eq!(explicit_plan.suggested_prefix, "mon-");
+        assert_eq!(explicit_plan.start_number, 5);
+        assert_eq!(explicit_plan.pad_width, 2);
+        assert_eq!(explicit_plan.unit_codes, ["mon-05"]);
+    }
+
+    #[test]
+    fn bulk_duplicate_detection_is_case_insensitive_for_payload_and_room() {
+        let units = validate_bulk_units(&[
+            BulkUnitInput {
+                unit_code: "PC-01".into(),
+                specs: None,
+            },
+            BulkUnitInput {
+                unit_code: "pc-01".into(),
+                specs: None,
+            },
+            BulkUnitInput {
+                unit_code: "PC-02".into(),
+                specs: None,
+            },
+        ])
+        .unwrap();
+        let duplicates = duplicate_unit_codes(&units, &["pc-02".into()]);
+
+        assert_eq!(duplicates, ["pc-01", "PC-02"]);
+    }
+
+    #[test]
+    fn room_capacity_enforcement_uses_nonnegative_remaining_capacity() {
+        assert_eq!(remaining_capacity(10, 7), 3);
+        assert!(!capacity_exceeded(10, 7, 3));
+        assert!(capacity_exceeded(10, 7, 4));
+        assert_eq!(remaining_capacity(10, 12), 0);
+        assert!(capacity_exceeded(10, 12, 1));
+    }
+
+    #[test]
+    fn bulk_unit_validation_trims_codes_and_defaults_blank_specs() {
+        let units = validate_bulk_units(&[BulkUnitInput {
+            unit_code: "  PC-01  ".into(),
+            specs: Some("   ".into()),
+        }])
+        .unwrap();
+
+        assert_eq!(
+            units,
+            [NormalizedBulkUnit {
+                unit_code: "PC-01".into(),
+                specs: "Desktop Workstation".into(),
+            }]
+        );
+        assert!(validate_bulk_units(&[]).is_err());
+        assert!(validate_bulk_units(&[BulkUnitInput {
+            unit_code: "x".repeat(41),
+            specs: None,
+        }])
+        .is_err());
+        assert!(validate_bulk_units(&[BulkUnitInput {
+            unit_code: "PC-01".into(),
+            specs: Some("x".repeat(201)),
+        }])
+        .is_err());
+        let too_many: Vec<BulkUnitInput> = (0..=500)
+            .map(|index| BulkUnitInput {
+                unit_code: format!("PC-{index}"),
+                specs: None,
+            })
+            .collect();
+        assert!(validate_bulk_units(&too_many).is_err());
     }
 }
 
