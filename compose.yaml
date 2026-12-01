@@ -22,6 +22,12 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      # Local dev keeps APP_ENV empty (treated as unset) and uses the loopback APP_URL fallback.
+      # For production behind a TLS terminator, set APP_URL and NEXT_PUBLIC_APP_URL
+      # to the same public https:// origin. APP_URL opts this service into production.
+      APP_ENV: ${APP_ENV:-${APP_URL:+production}}
+      APP_URL: ${APP_URL:-${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:3219}}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-0}
       PORT: 8080
       DATABASE_URL: postgresql://${POSTGRES_USER:-techtracker}:${POSTGRES_PASSWORD:-techtracker_dev}@db:5432/${POSTGRES_DB:-techtracker}?schema=public
       STORAGE_ROOT: /storage
@@ -42,9 +48,11 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      # Match backend APP_ENV. Set both public URLs to the public HTTPS origin in production.
+      APP_ENV: ${APP_ENV:-${APP_URL:+production}}
       NODE_ENV: production
       RUST_BACKEND_URL: http://backend:8080
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:3219}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-${APP_URL:-http://127.0.0.1:3219}}
     ports:
       - "3219:3219"
     depends_on:

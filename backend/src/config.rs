@@ -33,17 +33,11 @@ impl Config {
             })
             .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required in production"))?;
 
-        let jwt_secret = env::var("JWT_SECRET")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| {
-                if is_prod {
-                    None
-                } else {
-                    Some(DEV_JWT_SECRET.to_string())
-                }
-            })
-            .ok_or_else(|| anyhow::anyhow!("JWT_SECRET is required in production"))?;
+        let allow_dev_defaults = env::var("ALLOW_DEV_DEFAULTS")
+            .map(|value| value == "1")
+            .unwrap_or(false);
+        let jwt_secret =
+            configured_jwt_secret(env::var("JWT_SECRET").ok(), is_prod, allow_dev_defaults)?;
         validate_production(&env, &jwt_secret)?;
 
         let app_url = env::var("APP_URL")
@@ -77,9 +71,28 @@ fn validate_production(env: &str, jwt_secret: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn configured_jwt_secret(
+    jwt_secret: Option<String>,
+    is_prod: bool,
+    allow_dev_defaults: bool,
+) -> anyhow::Result<String> {
+    if let Some(jwt_secret) = jwt_secret.filter(|value| !value.is_empty()) {
+        return Ok(jwt_secret);
+    }
+    if allow_dev_defaults && !is_prod {
+        return Ok(DEV_JWT_SECRET.to_string());
+    }
+    anyhow::bail!(
+        "JWT_SECRET is required; ALLOW_DEV_DEFAULTS=1 enables the development default only outside production"
+    )
+}
+
 fn validate_production_app_url(env: &str, app_url: &str) -> anyhow::Result<()> {
     if env == "production" && app_url == DEFAULT_APP_URL {
         anyhow::bail!("APP_URL or NEXT_PUBLIC_APP_URL is required in production");
+    }
+    if env == "production" && !app_url.starts_with("https://") {
+        anyhow::bail!("APP_URL or NEXT_PUBLIC_APP_URL must use HTTPS in production");
     }
     Ok(())
 }
@@ -87,8 +100,19 @@ fn validate_production_app_url(env: &str, app_url: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_production, validate_production_app_url, DEFAULT_APP_URL, DEV_JWT_SECRET,
+        configured_jwt_secret, validate_production, validate_production_app_url, DEFAULT_APP_URL,
+        DEV_JWT_SECRET,
     };
+
+    #[test]
+    fn missing_jwt_secret_requires_explicit_development_opt_in() {
+        assert!(configured_jwt_secret(None, false, false).is_err());
+        assert_eq!(
+            configured_jwt_secret(None, false, true).unwrap(),
+            DEV_JWT_SECRET
+        );
+        assert!(configured_jwt_secret(None, true, true).is_err());
+    }
 
     #[test]
     fn production_rejects_dev_or_short_secrets() {
@@ -109,5 +133,15 @@ mod tests {
             validate_production_app_url("production", "https://tracker.example.edu.ph").is_ok()
         );
         assert!(validate_production_app_url("development", DEFAULT_APP_URL).is_ok());
+    }
+
+    #[test]
+    fn production_requires_https_app_url() {
+        assert!(
+            validate_production_app_url("production", "http://tracker.example.edu.ph").is_err()
+        );
+        assert!(
+            validate_production_app_url("production", "https://tracker.example.edu.ph").is_ok()
+        );
     }
 }
