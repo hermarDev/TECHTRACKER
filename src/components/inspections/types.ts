@@ -1,0 +1,152 @@
+export const CONDITIONS = ["FUNCTIONING", "NEEDS_MAINTENANCE", "NEEDS_REPAIR"] as const;
+export type Condition = (typeof CONDITIONS)[number];
+
+export type RoomUnit = {
+  id: string;
+  unitCode: string;
+  condition: string;
+};
+
+export type Room = {
+  id: string;
+  name: string;
+  building: string;
+  units: RoomUnit[];
+};
+
+/**
+ * Draft item for a single workstation.
+ * `condition` stays null until the inspector explicitly chooses a condition
+ * so historic unit status is never mistaken for current-session confirmation.
+ */
+export type DraftItem = {
+  condition: Condition | null;
+  remarks: string;
+  reviewed: boolean;
+  photoKey?: string;
+  photoName?: string;
+  updatedAt?: number;
+};
+
+export type InspectionDraft = {
+  sessionId: string;
+  summaryNote: string;
+  items: Record<string, DraftItem>;
+  updatedAt?: number;
+};
+
+export type UnitFilter = "ALL" | "UNREVIEWED" | "FLAGGED" | "INCOMPLETE";
+
+export type UndoEntry = {
+  unitId: string;
+  previousItem: DraftItem | undefined;
+  previousSelectedUnitId: string | null;
+};
+
+export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const ACCEPTED_UPLOAD_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+] as const;
+
+export const COMMON_DEFECT_REMARKS = [
+  "Keyboard not responding",
+  "Mouse defective",
+  "Monitor no display",
+  "No network / LAN",
+  "Slow boot / OS issue",
+  "Power / cable issue",
+] as const;
+
+export const CONDITION_LABELS: Record<Condition, string> = {
+  FUNCTIONING: "Functioning",
+  NEEDS_MAINTENANCE: "Maintenance",
+  NEEDS_REPAIR: "Needs repair",
+};
+
+export function createEmptyDraftItem(): DraftItem {
+  return {
+    condition: null,
+    remarks: "",
+    reviewed: false,
+  };
+}
+
+export function getDraftStorageKey(userId: string, roomId: string): string {
+  return `techtracker-inspection-v2:${userId}:${roomId}`;
+}
+
+export function isUnitFlagged(item: DraftItem): boolean {
+  return item.reviewed && item.condition !== null && item.condition !== "FUNCTIONING";
+}
+
+export function isUnitIncomplete(item: DraftItem): boolean {
+  if (!item.reviewed || item.condition === null) return true;
+  return item.condition !== "FUNCTIONING" && item.remarks.trim().length === 0;
+}
+
+export function isUnitMissingRemarks(item: DraftItem): boolean {
+  return (
+    item.reviewed &&
+    item.condition !== null &&
+    item.condition !== "FUNCTIONING" &&
+    item.remarks.trim().length === 0
+  );
+}
+
+export function getUnitStatusLabel(item: DraftItem): string {
+  if (!item.reviewed || item.condition === null) return "Not reviewed";
+  if (isUnitMissingRemarks(item)) return "Needs remarks";
+  return CONDITION_LABELS[item.condition];
+}
+
+export function formatPreviousCondition(condition: string): string {
+  if (condition === "FUNCTIONING") return "Functioning";
+  if (condition === "NEEDS_MAINTENANCE") return "Maintenance";
+  if (condition === "NEEDS_REPAIR") return "Needs repair";
+  return condition.replaceAll("_", " ");
+}
+
+export function matchesUnitFilter(item: DraftItem, filter: UnitFilter): boolean {
+  switch (filter) {
+    case "ALL":
+      return true;
+    case "UNREVIEWED":
+      return !item.reviewed || item.condition === null;
+    case "FLAGGED":
+      return isUnitFlagged(item);
+    case "INCOMPLETE":
+      return isUnitIncomplete(item);
+  }
+}
+
+export function computeChecklistCounts(units: RoomUnit[], itemFor: (unit: RoomUnit) => DraftItem) {
+  let reviewed = 0;
+  let unreviewed = 0;
+  let flagged = 0;
+  let missingRemarks = 0;
+  let incomplete = 0;
+  let withPhoto = 0;
+
+  for (const unit of units) {
+    const item = itemFor(unit);
+    if (item.reviewed && item.condition !== null) reviewed += 1;
+    else unreviewed += 1;
+    if (isUnitFlagged(item)) flagged += 1;
+    if (isUnitMissingRemarks(item)) missingRemarks += 1;
+    if (isUnitIncomplete(item)) incomplete += 1;
+    if (item.photoKey) withPhoto += 1;
+  }
+
+  return {
+    total: units.length,
+    reviewed,
+    unreviewed,
+    flagged,
+    missingRemarks,
+    incomplete,
+    withPhoto,
+  };
+}
