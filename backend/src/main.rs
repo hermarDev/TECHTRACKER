@@ -11,11 +11,49 @@ mod state;
 mod storage;
 mod validation;
 
-use axum::Router;
+use axum::{
+    extract::State,
+    http::{HeaderValue, Request},
+    middleware::Next,
+    response::Response,
+    Router,
+};
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+const STRICT_TRANSPORT_SECURITY: &str = "max-age=31536000; includeSubDomains";
+
+async fn security_headers(
+    State(is_production): State<bool>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    if is_production {
+        headers.insert(
+            "strict-transport-security",
+            HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
+        );
+    }
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "referrer-policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    response
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -48,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
         .app_url
         .parse::<axum::http::HeaderValue>()
         .map_err(|e| anyhow::anyhow!("invalid APP_URL/NEXT_PUBLIC_APP_URL: {e}"))?;
+    let is_production = config.is_prod();
     let state = state::AppState::new(config, pool);
     let cors = CorsLayer::new()
         .allow_origin(allowed_origin)
@@ -71,7 +110,19 @@ async fn main() -> anyhow::Result<()> {
         .merge(routes::router())
         .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
+                tracing::info_span!(
+                    "http_request",
+                    method = %request.method(),
+                    path = %request.uri().path()
+                )
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            is_production,
+            security_headers,
+        ))
         .with_state(state);
 
     let port = std::env::var("PORT")
