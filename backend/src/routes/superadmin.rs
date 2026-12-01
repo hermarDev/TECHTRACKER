@@ -1080,7 +1080,7 @@ fn parse_allocated_unit_code(code: &str) -> Option<(&str, u64, usize)> {
     }
 
     let suffix = &code[suffix_start..];
-    let number = suffix.parse().ok()?;
+    let number = suffix.parse().unwrap_or(u64::MAX);
     Some((&code[..suffix_start], number, suffix.chars().count()))
 }
 
@@ -1360,6 +1360,9 @@ mod tests {
         assert_eq!(plan.pad_width, 2);
         assert_eq!(plan.unit_codes, ["PC-10", "PC-11", "PC-12"]);
         assert!(plan.conflicts.is_empty());
+
+        let oversized = vec!["PC-18446744073709551616".to_owned()];
+        assert!(next_unit_code_plan(&oversized, None, 1).is_err());
     }
 
     #[test]
