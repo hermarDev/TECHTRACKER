@@ -385,7 +385,7 @@ pub async fn students_import(
 
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
-            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
+            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT',CASE WHEN $10 IS NULL THEN 'ACTIVE'::\"UserStatus\" ELSE 'PENDING_VERIFICATION'::\"UserStatus\" END,$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
         )
         .bind(&id)
         .bind(&email)
@@ -399,6 +399,11 @@ pub async fn students_import(
         .bind(&verification_token)
         .execute(&mut *tx)
         .await?;
+
+        existing_by_email.insert(email.clone(), id.clone());
+        if let Some(student_id) = &row.student_id_no {
+            existing_by_student_id.insert(student_id.clone(), id.clone());
+        }
 
         if let Some(raw_token) = raw_verification_token {
             let verify_url = format!(
@@ -420,10 +425,6 @@ pub async fn students_import(
             .await?;
         }
 
-        existing_by_email.insert(email, id.clone());
-        if let Some(student_id) = &row.student_id_no {
-            existing_by_student_id.insert(student_id.clone(), id.clone());
-        }
         created.push(row.clone());
     }
 

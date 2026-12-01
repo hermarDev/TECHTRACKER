@@ -1,10 +1,25 @@
 use super::attendance::{
     apply_credit_rounding, auto_approval_eligible, duplicate_photo_error,
-    evaluate_time_in_regularity, photo_sha256,
+    evaluate_time_in_regularity, photo_sha256, validate_time_in_shift_day,
 };
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
+
+#[tokio::test]
+async fn backdated_time_in_shift_day_is_rejected_with_bad_request() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    assert!(validate_time_in_shift_day(today, today).is_ok());
+
+    let response = validate_time_in_shift_day(today.pred_opt().unwrap(), today)
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["error"], "Shift date must be today.");
+}
 
 #[test]
 fn photo_hash_is_sha256_encoded_as_lowercase_hex() {
