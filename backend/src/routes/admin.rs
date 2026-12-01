@@ -1147,6 +1147,16 @@ async fn batches_patch(
         if auth.0.role == "ADMIN" && c != &auth.0.sub {
             return Err(AppError::Forbidden);
         }
+        if sqlx::query("SELECT id FROM \"User\" WHERE id=$1 AND role::text='ADMIN' AND status::text='ACTIVE' FOR SHARE")
+            .bind(c)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::BadRequest(
+                "Coordinator must be an active ADMIN.".into(),
+            ));
+        }
         sqlx::query("UPDATE \"Batch\" SET \"coordinatorId\"=$1,\"updatedAt\"=NOW() WHERE id=$2")
             .bind(c)
             .bind(&id)

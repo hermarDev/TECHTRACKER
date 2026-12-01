@@ -2,8 +2,9 @@ use crate::audit::{
     queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
 };
 use crate::auth::{
-    create_opaque_token, hash_password_async, hash_token, sign_session_jwt, verify_password_async,
-    SessionPayload, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, SESSION_MAX_AGE_SECONDS,
+    create_opaque_token, hash_password_async, hash_token, is_trusted_proxy, password_hash_cost,
+    sign_session_jwt, verify_password_async, SessionPayload, DUMMY_PASSWORD_HASH,
+    LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST, SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -37,14 +38,15 @@ pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
     )
 }
 
-fn is_trusted_proxy(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00,
-    }
+fn secure_cookie(config: &crate::config::Config) -> bool {
+    config.is_prod() || config.app_url.starts_with("https://")
 }
 
-fn registration_source_ip(peer_addr: SocketAddr, headers: &HeaderMap) -> String {
+fn source_ip(
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+    is_trusted_proxy: impl Fn(IpAddr) -> bool,
+) -> String {
     if !is_trusted_proxy(peer_addr.ip()) {
         return peer_addr.ip().to_string();
     }
@@ -94,7 +96,7 @@ async fn register(
     let email = input.email.to_lowercase();
     let source_bucket = format!(
         "register:src:{}",
-        registration_source_ip(peer_addr, &headers)
+        source_ip(peer_addr, &headers, is_trusted_proxy)
     );
     if !state
         .rate_limiter
@@ -277,7 +279,12 @@ async fn consume_token(state: &AppState, raw: &str) -> Result<String> {
     Ok(id)
 }
 
-async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value>) -> Response {
+async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
     let input: LoginInput = match serde_json::from_value(body) {
         Ok(v) => v,
         Err(_) => {
@@ -296,7 +303,27 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
             .into_response();
     }
     let email = input.email.to_lowercase();
+    let password = input.password;
+    let source_limit_key = format!(
+        "login:src:{}",
+        source_ip(peer_addr, &headers, is_trusted_proxy)
+    );
     let limit_key = format!("login:{email}");
+
+    for key in [&source_limit_key, &limit_key] {
+        if !state
+            .rate_limiter
+            .allow(&state.db, key, 20, chrono::Duration::seconds(60))
+            .await
+            .unwrap_or(false)
+        {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error": "Too many sign-in attempts. Try again shortly."})),
+            )
+                .into_response();
+        }
+    }
 
     let row = match sqlx::query("SELECT id,email,\"passwordHash\",\"fullName\",role::text,status::text,\"batchId\",\"failedLoginCount\",\"lockedUntil\"::timestamptz,\"tokenVersion\" FROM \"User\" WHERE email=$1")
         .bind(&email).fetch_optional(&state.db).await {
@@ -306,18 +333,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
     let row = match row {
         Some(r) => r,
         None => {
-            if !state
-                .rate_limiter
-                .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
-                .await
-                .unwrap_or(false)
-            {
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(json!({"error": "Too many sign-in attempts. Try again shortly."})),
-                )
-                    .into_response();
-            }
+            let _ = verify_password_async(password, DUMMY_PASSWORD_HASH.to_owned()).await;
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"error": "Invalid email or password."})),
@@ -340,20 +356,8 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
     if is_locked {
         return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
     }
-    if !state
-        .rate_limiter
-        .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
-        .await
-        .unwrap_or(false)
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"error": "Too many sign-in attempts. Try again shortly."})),
-        )
-            .into_response();
-    }
 
-    if !verify_password_async(input.password, pw_hash).await {
+    if !verify_password_async(password.clone(), pw_hash.clone()).await {
         let failure_row = match sqlx::query(
             "UPDATE \"User\" SET \"failedLoginCount\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN 1 ELSE COALESCE(\"failedLoginCount\", 0) + 1 END, \"lockedUntil\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN NULL WHEN COALESCE(\"failedLoginCount\", 0) + 1 >= $1 THEN NOW() + ($2::double precision * INTERVAL '1 millisecond') ELSE NULL END WHERE id=$3 RETURNING \"failedLoginCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"",
         )
@@ -412,6 +416,26 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
             .into_response();
     }
 
+    if password_hash_cost(&pw_hash).is_some_and(|cost| cost < PASSWORD_HASH_COST) {
+        match hash_password_async(password).await {
+            Ok(new_hash) => {
+                if let Err(error) = sqlx::query(
+                    "UPDATE \"User\" SET \"passwordHash\"=$1,\"updatedAt\"=NOW() WHERE id=$2",
+                )
+                .bind(new_hash)
+                .bind(&user_id)
+                .execute(&state.db)
+                .await
+                {
+                    tracing::error!(user_id = %user_id, error = %error, "failed to rehash password after successful login");
+                }
+            }
+            Err(error) => {
+                tracing::error!(user_id = %user_id, error = %error, "failed to rehash password after successful login");
+            }
+        }
+    }
+
     let _ =
         sqlx::query("UPDATE \"User\" SET \"failedLoginCount\"=0, \"lockedUntil\"=NULL WHERE id=$1")
             .bind(&user_id)
@@ -431,11 +455,12 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
     ) {
         Ok(t) => t,
         Err(e) => {
+            tracing::error!(user_id = %user_id, error = %e, "failed to sign session JWT");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
+                Json(json!({"error": "Internal server error"})),
             )
-                .into_response()
+                .into_response();
         }
     };
 
@@ -454,7 +479,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
         "message": "Signed in successfully."
     });
 
-    let secure = state.config.is_prod();
+    let secure = secure_cookie(&state.config);
     let cookie = cookie_str(&token, SESSION_MAX_AGE_SECONDS, secure);
     let mut response = (StatusCode::OK, Json(resp)).into_response();
     response
@@ -479,7 +504,7 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
         )
         .await;
     }
-    let cookie = cookie_str("", 0, state.config.is_prod());
+    let cookie = cookie_str("", 0, secure_cookie(&state.config));
     let mut response = (
         StatusCode::OK,
         Json(json!({"message": "Signed out successfully."})),
@@ -550,6 +575,12 @@ async fn forgot_password(
             ),
         )
         .await?;
+    } else {
+        let _ = verify_password_async(
+            "techtracker-password-reset-probe".to_owned(),
+            DUMMY_PASSWORD_HASH.to_owned(),
+        )
+        .await;
     }
 
     Ok(Json(json!({"message": generic})).into_response())
@@ -658,7 +689,7 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cookie_str, is_trusted_proxy, registration_source_ip};
+    use super::{cookie_str, secure_cookie, source_ip};
     use axum::http::HeaderMap;
     use std::net::{IpAddr, SocketAddr};
 
@@ -670,7 +701,7 @@ mod tests {
             "192.168.1.5, 198.51.100.8".parse().unwrap(),
         );
         assert_eq!(
-            registration_source_ip("203.0.113.1:443".parse().unwrap(), &headers),
+            source_ip("203.0.113.1:443".parse().unwrap(), &headers, |_| false),
             "203.0.113.1"
         );
     }
@@ -678,51 +709,55 @@ mod tests {
     #[test]
     fn registration_source_uses_rightmost_non_proxy_ip() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            "198.51.100.8, 203.0.113.42, 172.16.0.9, 10.0.0.2"
-                .parse()
-                .unwrap(),
-        );
+        headers.insert("x-forwarded-for", "198.51.100.8, 10.0.0.1".parse().unwrap());
+        let trusted_proxy: IpAddr = "10.0.0.1".parse().unwrap();
         assert_eq!(
-            registration_source_ip("10.0.0.1:443".parse().unwrap(), &headers),
-            "203.0.113.42"
+            source_ip("10.0.0.1:443".parse().unwrap(), &headers, |ip| {
+                ip == trusted_proxy
+            }),
+            "198.51.100.8"
         );
     }
 
     #[test]
     fn registration_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
         let peer: SocketAddr = "[fd12::1]:443".parse().unwrap();
-        assert_eq!(registration_source_ip(peer, &HeaderMap::new()), "fd12::1");
+        let trusted_peer = peer.ip();
+        assert_eq!(
+            source_ip(peer, &HeaderMap::new(), |ip| ip == trusted_peer),
+            "fd12::1"
+        );
 
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "not-an-ip, 999.0.0.1".parse().unwrap());
-        assert_eq!(registration_source_ip(peer, &headers), "fd12::1");
+        assert_eq!(
+            source_ip(peer, &headers, |ip| ip == trusted_peer),
+            "fd12::1"
+        );
     }
 
     #[test]
-    fn trusted_proxy_ranges_cover_loopback_rfc1918_and_ula() {
-        for ip in [
-            "127.255.255.255",
-            "::1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "172.31.255.254",
-            "192.168.1.1",
-            "fc00::1",
-            "fdff::1",
-        ] {
-            assert!(is_trusted_proxy(ip.parse::<IpAddr>().unwrap()), "{ip}");
-        }
-        for ip in [
-            "126.255.255.255",
-            "172.15.255.255",
-            "172.32.0.0",
-            "192.167.1.1",
-            "fe00::1",
-        ] {
-            assert!(!is_trusted_proxy(ip.parse::<IpAddr>().unwrap()), "{ip}");
-        }
+    fn secure_cookies_cover_production_and_https_app_urls() {
+        let config = crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: "https://tracker.example.test".into(),
+            env: "development".into(),
+        };
+        assert!(secure_cookie(&config));
+
+        let config = crate::config::Config {
+            app_url: "http://tracker.example.test".into(),
+            env: "production".into(),
+            ..config
+        };
+        assert!(secure_cookie(&config));
+
+        let config = crate::config::Config {
+            env: "development".into(),
+            ..config
+        };
+        assert!(!secure_cookie(&config));
     }
 
     #[test]
