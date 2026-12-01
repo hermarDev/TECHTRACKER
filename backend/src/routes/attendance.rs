@@ -3,6 +3,7 @@ use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{read_field_capped, sniff_mime, MAX_UPLOAD_BYTES};
 use axum::body::Body;
+use axum::extract::multipart::Field;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,6 +19,10 @@ use uuid::Uuid;
 
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier punch. Take a fresh photo.";
+const MAX_ACTION_FIELD_BYTES: usize = 16;
+const MAX_ID_FIELD_BYTES: usize = 64;
+const MAX_SHIFT_DATE_FIELD_BYTES: usize = 40;
+const MAX_IGNORED_FIELD_BYTES: usize = 1024;
 
 #[derive(Deserialize, Default)]
 struct AttendanceQuery {
@@ -277,7 +282,7 @@ async fn current_duty_payload(
         }
     };
     let open_session_query = sqlx::query(
-        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL ORDER BY a.\"timeIn\" DESC LIMIT 1",
+        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status::text NOT IN ('REJECTED','ESCALATED','APPROVED') ORDER BY a.\"timeIn\" DESC LIMIT 1",
     )
     .bind(student_id)
     .fetch_optional(&state.db);
@@ -497,13 +502,15 @@ pub(super) fn duplicate_photo_error() -> AppError {
 
 async fn ensure_fresh_photo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    student_id: &str,
     photo_hash: &str,
 ) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(photo_hash)
+        .fetch_one(&mut **tx)
+        .await?;
     let already_used = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND (\"photoInHash\"=$2 OR \"photoOutHash\"=$2))",
+        "SELECT EXISTS (SELECT 1 FROM \"AttendanceLog\" WHERE \"photoInHash\"=$1 OR \"photoOutHash\"=$1)",
     )
-    .bind(student_id)
     .bind(photo_hash)
     .fetch_one(&mut **tx)
     .await?;
@@ -511,6 +518,27 @@ async fn ensure_fresh_photo(
         return Err(duplicate_photo_error());
     }
     Ok(())
+}
+
+async fn read_text_field_capped(field: &mut Field<'_>, max_bytes: usize) -> Result<String> {
+    let bytes = read_field_capped(field, max_bytes)
+        .await
+        .map_err(|message| {
+            if message == "File exceeds maximum allowed size of 5 MB." {
+                AppError::BadRequest("Multipart text field is too long.".into())
+            } else {
+                AppError::BadRequest(message.into())
+            }
+        })?;
+    String::from_utf8(bytes)
+        .map_err(|_| AppError::BadRequest("Multipart text fields must be valid UTF-8.".into()))
+}
+
+async fn discard_field_capped(field: &mut Field<'_>, max_bytes: usize) -> Result<()> {
+    read_field_capped(field, max_bytes)
+        .await
+        .map(|_| ())
+        .map_err(|_| AppError::BadRequest("Multipart field is empty or too large.".into()))
 }
 
 fn attendance_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
@@ -815,41 +843,23 @@ async fn create(
     {
         let name = field.name().unwrap_or("").to_string();
         if ["latitude", "longitude", "geolocation", "gps", "location"].contains(&name.as_str()) {
+            discard_field_capped(&mut field, MAX_IGNORED_FIELD_BYTES).await?;
             forbidden = true;
             continue;
         }
         match name.as_str() {
             "action" => {
-                action = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
-                );
+                action = Some(read_text_field_capped(&mut field, MAX_ACTION_FIELD_BYTES).await?)
             }
             "scheduleId" => {
-                schedule_id = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
-                );
+                schedule_id = Some(read_text_field_capped(&mut field, MAX_ID_FIELD_BYTES).await?)
             }
             "attendanceId" => {
-                attendance_id = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
-                );
+                attendance_id = Some(read_text_field_capped(&mut field, MAX_ID_FIELD_BYTES).await?)
             }
             "shiftDate" => {
-                shift_date = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
-                );
+                shift_date =
+                    Some(read_text_field_capped(&mut field, MAX_SHIFT_DATE_FIELD_BYTES).await?)
             }
             "photo" => {
                 let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
@@ -865,9 +875,11 @@ async fn create(
                         "Time-In and Time-Out photos must be valid images up to 5 MB.".into(),
                     ));
                 }
+                let bytes = crate::storage::strip_image_metadata(&bytes)
+                    .map_err(|message| AppError::BadRequest(message.into()))?;
                 photo = Some((bytes, ext));
             }
-            _ => {}
+            _ => discard_field_capped(&mut field, MAX_IGNORED_FIELD_BYTES).await?,
         }
     }
     if forbidden {
@@ -959,7 +971,7 @@ async fn handle_time_in(
         .fetch_one(&mut *tx)
         .await?;
     let open_exists = sqlx::query(
-        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL LIMIT 1",
+        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL AND status::text NOT IN ('REJECTED','ESCALATED','APPROVED') LIMIT 1",
     )
     .bind(&auth.0.sub)
     .fetch_optional(&mut *tx)
@@ -969,7 +981,7 @@ async fn handle_time_in(
             "An open attendance record already exists.".into(),
         ));
     }
-    ensure_fresh_photo(&mut tx, &auth.0.sub, &photo_hash).await?;
+    ensure_fresh_photo(&mut tx, &photo_hash).await?;
     let completed_exists = sqlx::query(
         "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"scheduleId\"=$2 AND \"shiftDate\"=$3 AND status != 'REJECTED' LIMIT 1",
     )
@@ -1062,16 +1074,18 @@ async fn handle_time_out(
         .bind(&auth.0.sub)
         .fetch_one(&mut *tx)
         .await?;
-    let existing = sqlx::query("SELECT id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",\"photoInKey\",\"isIrregular\" FROM \"AttendanceLog\" WHERE id=$1 AND \"studentId\"=$2 FOR UPDATE")
+    let existing = sqlx::query("SELECT id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",\"photoInKey\",\"isIrregular\",status::text FROM \"AttendanceLog\" WHERE id=$1 AND \"studentId\"=$2 FOR UPDATE")
         .bind(&aid).bind(&auth.0.sub).fetch_optional(&mut *tx).await?
         .ok_or(AppError::NotFound)?;
+    let status: String = existing.try_get("status").unwrap_or_default();
+    require_pending_attendance(&status)?;
     let time_out_existing: Option<chrono::DateTime<Utc>> = existing.try_get("timeOut").ok();
     if time_out_existing.is_some() {
         return Err(AppError::Conflict(
             "This attendance record is already timed out.".into(),
         ));
     }
-    ensure_fresh_photo(&mut tx, &auth.0.sub, &photo_hash).await?;
+    ensure_fresh_photo(&mut tx, &photo_hash).await?;
     let time_in: chrono::DateTime<Utc> = existing.try_get("timeIn")?;
     let photo_in_key: String = existing.try_get("photoInKey")?;
     let was_irregular: bool = existing.try_get("isIrregular").unwrap_or(false);
@@ -1081,11 +1095,8 @@ async fn handle_time_out(
         .map_err(|e| AppError::Internal(e.to_string()))?;
 
     let now = Utc::now();
-    let raw_ms = now.timestamp_millis() - time_in.timestamp_millis();
     let schedule_id: Option<String> = existing.try_get("scheduleId").unwrap_or(None);
-    let mut capped_ms = raw_ms;
-    let mut overlong_reason: Option<String> = None;
-    if let Some(sid) = schedule_id {
+    let schedule_window = if let Some(sid) = schedule_id {
         let sched = sqlx::query(
             "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE id=$1",
         )
@@ -1093,24 +1104,26 @@ async fn handle_time_out(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(sched) = sched {
-            let start_min = schedule_minutes(&sched.try_get::<String, _>("startTime")?);
-            let end_min = schedule_minutes(&sched.try_get::<String, _>("endTime")?);
-            let grace = sched.try_get::<i32, _>("graceMinutes").unwrap_or(0);
-            let now_local = now.with_timezone(&manila_tz());
-            let punch_minutes = now_local.hour() as i32 * 60 + now_local.minute() as i32;
-            let time_in_day = time_in.with_timezone(&manila_tz()).date_naive();
-            if now_local.date_naive() != time_in_day || punch_minutes > end_min + grace {
-                capped_ms = (end_min - start_min).max(0) as i64 * 60_000 + grace as i64 * 120_000;
-                overlong_reason = Some("Time-Out outside schedule window; hours capped.".into());
-            }
+            Some((
+                sched.try_get::<String, _>("startTime")?,
+                sched.try_get::<String, _>("endTime")?,
+                sched.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+            ))
+        } else {
+            None
         }
-    }
-    let effective_ms = capped_ms.min(raw_ms);
-    let recorded = if effective_ms <= 0 {
-        0.0
     } else {
-        (effective_ms as f64 / 3600000.0 * 100.0).round() / 100.0
+        None
     };
+    let (recorded, outside_window) = schedule_capped_recorded_hours(
+        time_in,
+        Some(now),
+        schedule_window
+            .as_ref()
+            .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
+    );
+    let overlong_reason =
+        outside_window.then(|| "Time-Out outside schedule window; hours capped.".to_string());
 
     let config = sqlx::query(
         "SELECT \"autoApproveCleanAttendance\",\"creditRoundingRule\" FROM \"SystemConfig\" WHERE id='singleton'",
@@ -1136,10 +1149,15 @@ async fn handle_time_out(
         0.0
     };
 
-    sqlx::query("UPDATE \"AttendanceLog\" SET \"timeOut\"=$1, \"photoOutKey\"=$2, \"photoOutHash\"=$3, \"recordedHours\"=$4, \"isIrregular\"=CASE WHEN $5::text IS NULL THEN \"isIrregular\" ELSE TRUE END, \"irregularReason\"=CASE WHEN $5::text IS NULL THEN \"irregularReason\" ELSE $5 END, status=CASE WHEN $6 THEN 'APPROVED'::\"AttendanceStatus\" ELSE status END, \"creditedHours\"=CASE WHEN $6 THEN $7 ELSE \"creditedHours\" END, \"reviewedAt\"=CASE WHEN $6 THEN NOW() ELSE \"reviewedAt\" END, \"reviewerRemarks\"=CASE WHEN $6 THEN 'Auto-approved: clean scheduled shift' ELSE \"reviewerRemarks\" END, \"updatedAt\"=NOW() WHERE id=$8")
+    let updated = sqlx::query("UPDATE \"AttendanceLog\" SET \"timeOut\"=$1, \"photoOutKey\"=$2, \"photoOutHash\"=$3, \"recordedHours\"=$4, \"isIrregular\"=CASE WHEN $5::text IS NULL THEN \"isIrregular\" ELSE TRUE END, \"irregularReason\"=CASE WHEN $5::text IS NULL THEN \"irregularReason\" ELSE $5 END, status=CASE WHEN $6 THEN 'APPROVED'::\"AttendanceStatus\" ELSE status END, \"creditedHours\"=CASE WHEN $6 THEN $7 ELSE \"creditedHours\" END, \"reviewedAt\"=CASE WHEN $6 THEN NOW() ELSE \"reviewedAt\" END, \"reviewerRemarks\"=CASE WHEN $6 THEN 'Auto-approved: clean scheduled shift' ELSE \"reviewerRemarks\" END, \"updatedAt\"=NOW() WHERE id=$8 AND status='PENDING'")
         .bind(now).bind(&key).bind(&photo_hash).bind(recorded)
         .bind(overlong_reason.as_deref()).bind(auto_approve).bind(credited).bind(&aid)
         .execute(&mut *tx).await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "This attendance record is no longer pending.".into(),
+        ));
+    }
     if auto_approve {
         crate::audit::write_audit_log_tx(
             &mut tx,
@@ -1244,6 +1262,49 @@ fn resolve_credited_hours(
         0.0
     };
     apply_credit_rounding(rule, hours)
+}
+
+fn schedule_capped_recorded_hours(
+    time_in: chrono::DateTime<Utc>,
+    time_out: Option<chrono::DateTime<Utc>>,
+    schedule: Option<(&str, &str, i32)>,
+) -> (f64, bool) {
+    let Some(time_out) = time_out else {
+        return (0.0, false);
+    };
+    let raw_ms = time_out.timestamp_millis() - time_in.timestamp_millis();
+    let mut capped_ms = raw_ms;
+    let mut outside_window = false;
+
+    if let Some((start_time, end_time, grace)) = schedule {
+        let start_min = schedule_minutes(start_time);
+        let end_min = schedule_minutes(end_time);
+        let time_out_local = time_out.with_timezone(&manila_tz());
+        let punch_minutes = time_out_local.hour() as i32 * 60 + time_out_local.minute() as i32;
+        let time_in_day = time_in.with_timezone(&manila_tz()).date_naive();
+        if time_out_local.date_naive() != time_in_day || punch_minutes > end_min + grace {
+            capped_ms = (end_min - start_min).max(0) as i64 * 60_000 + grace as i64 * 120_000;
+            outside_window = true;
+        }
+    }
+
+    let effective_ms = capped_ms.min(raw_ms);
+    let recorded_hours = if effective_ms <= 0 {
+        0.0
+    } else {
+        (effective_ms as f64 / 3_600_000.0 * 100.0).round() / 100.0
+    };
+    (recorded_hours, outside_window)
+}
+
+fn require_pending_attendance(status: &str) -> Result<()> {
+    if status == "PENDING" {
+        Ok(())
+    } else {
+        Err(AppError::Conflict(
+            "This attendance record is no longer pending.".into(),
+        ))
+    }
 }
 
 fn ensure_approval_has_time_out(
@@ -1472,7 +1533,7 @@ async fn correct(
     let (_student_id, _) = can_access(&state, &auth.0.sub, &auth.0.role, &id).await?;
     let rule = credit_rounding_rule(&state).await;
     let mut tx = state.db.begin().await?;
-    let existing = sqlx::query("SELECT \"timeIn\"::timestamptz,\"timeOut\"::timestamptz,status::text FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE")
+    let existing = sqlx::query("SELECT \"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",status::text FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE")
         .bind(&id).fetch_one(&mut *tx).await?;
     let before_in: chrono::DateTime<Utc> = existing.try_get("timeIn")?;
     let before_out: Option<chrono::DateTime<Utc>> = existing.try_get("timeOut").ok();
@@ -1482,24 +1543,37 @@ async fn correct(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let recorded = if let Some(to) = time_out {
-        let diff = (to.timestamp_millis() - time_in.timestamp_millis()) as f64;
-        if diff <= 0.0 {
-            0.0
+    let schedule_window = if let Some(schedule_id) = existing
+        .try_get::<Option<String>, _>("scheduleId")
+        .unwrap_or(None)
+    {
+        let schedule = sqlx::query(
+            "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE id=$1",
+        )
+        .bind(schedule_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(schedule) = schedule {
+            Some((
+                schedule.try_get::<String, _>("startTime")?,
+                schedule.try_get::<String, _>("endTime")?,
+                schedule.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+            ))
         } else {
-            (diff / 3600000.0 * 100.0).round() / 100.0
+            None
         }
     } else {
-        0.0
+        None
     };
+    let (recorded, _) = schedule_capped_recorded_hours(
+        time_in,
+        time_out,
+        schedule_window
+            .as_ref()
+            .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
+    );
     let credited = if status == "APPROVED" {
-        if let Some(to) = time_out {
-            let diff = (to.timestamp_millis() - time_in.timestamp_millis()) as f64;
-            let hours = if diff <= 0.0 { 0.0 } else { diff / 3600000.0 };
-            apply_credit_rounding(&rule, hours)
-        } else {
-            0.0
-        }
+        resolve_credited_hours(&rule, time_in, time_out, recorded, false)
     } else {
         0.0
     };
@@ -1536,12 +1610,38 @@ async fn escalate(
     let (student_id, _) = can_access(&state, &auth.0.sub, &auth.0.role, &id).await?;
     let eid = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
+    let attendance =
+        sqlx::query("SELECT status::text FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE")
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let status: String = attendance.try_get("status").unwrap_or_default();
+    require_pending_attendance(&status)?;
+    let has_open_escalation = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM \"EscalationCase\" WHERE \"sourceType\"='ATTENDANCE' AND \"sourceId\"=$1 AND status='OPEN')",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_open_escalation {
+        return Err(AppError::Conflict(
+            "An open escalation already exists for this attendance record.".into(),
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE \"AttendanceLog\" SET status='ESCALATED' WHERE id=$1 AND status='PENDING'",
+    )
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "This attendance record is no longer pending.".into(),
+        ));
+    }
     sqlx::query("INSERT INTO \"EscalationCase\" (id,\"sourceType\",\"sourceId\",\"raisedById\",\"studentId\",summary,\"policyDetails\",status,\"createdAt\") VALUES ($1,'ATTENDANCE',$2,$3,$4,$5,$6,'OPEN',NOW())")
         .bind(&eid).bind(&id).bind(&auth.0.sub).bind(&student_id).bind(b.summary.trim()).bind(b.policy_details.trim()).execute(&mut *tx).await?;
-    sqlx::query("UPDATE \"AttendanceLog\" SET status='ESCALATED' WHERE id=$1")
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
     crate::audit::write_audit_log_tx(
         &mut tx,
         Some(&auth.0.sub),
@@ -1678,7 +1778,7 @@ fn sanitize_pdf_filename_component(value: &str) -> String {
 mod tests {
     use super::{
         apply_credit_rounding, ensure_approval_has_time_out, is_overdue_time_out,
-        live_duty_scope_matches,
+        live_duty_scope_matches, require_pending_attendance,
     };
     use crate::error::AppError;
 
@@ -1781,6 +1881,45 @@ mod tests {
         let error = ensure_approval_has_time_out("APPROVED", &None).unwrap_err();
         assert!(
             matches!(error, AppError::BadRequest(message) if message == "Cannot approve an open shift without Time-Out.")
+        );
+    }
+
+    #[test]
+    fn attendance_transitions_require_pending_status() {
+        assert!(require_pending_attendance("PENDING").is_ok());
+        for status in ["REJECTED", "ESCALATED", "APPROVED"] {
+            assert!(matches!(
+                require_pending_attendance(status),
+                Err(AppError::Conflict(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn schedule_window_caps_recorded_and_credited_hours() {
+        let time_in = chrono::DateTime::parse_from_rfc3339("2026-11-26T08:00:00+08:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let time_out = chrono::DateTime::parse_from_rfc3339("2026-11-26T14:00:00+08:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let (recorded, outside_window) = super::schedule_capped_recorded_hours(
+            time_in,
+            Some(time_out),
+            Some(("08:00", "12:00", 0)),
+        );
+
+        assert!(outside_window);
+        assert_eq!(recorded, 4.0);
+        assert_eq!(
+            super::resolve_credited_hours(
+                "EXACT_MINUTES",
+                time_in,
+                Some(time_out),
+                recorded,
+                false
+            ),
+            4.0
         );
     }
 

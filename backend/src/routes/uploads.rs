@@ -10,8 +10,22 @@ use axum::{Json, Router};
 use serde_json::json;
 use uuid::Uuid;
 
+const MAX_UPLOAD_FILENAME_BYTES: usize = 255;
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/uploads", post(upload))
+}
+
+fn cap_upload_filename(filename: Option<&str>) -> Result<Option<String>> {
+    let Some(filename) = filename else {
+        return Ok(None);
+    };
+    if filename.len() > MAX_UPLOAD_FILENAME_BYTES {
+        return Err(AppError::BadRequest(
+            "Filename exceeds maximum length of 255 bytes.".into(),
+        ));
+    }
+    Ok(Some(filename.to_string()))
 }
 
 async fn upload(
@@ -47,7 +61,7 @@ async fn upload(
     {
         let fname = field.name().unwrap_or("").to_string();
         if fname == "file" || fname == "photo" {
-            name = field.file_name().map(|s| s.to_string());
+            name = cap_upload_filename(field.file_name())?;
             let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
                 .await
                 .map_err(|e| AppError::BadRequest(e.into()))?;
@@ -68,4 +82,29 @@ async fn upload(
         "file": { "key": key, "name": base_name, "mime": mime, "size": bytes.len() }
     }))
     .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cap_upload_filename;
+    use crate::error::AppError;
+
+    #[test]
+    fn upload_filename_is_capped_by_utf8_byte_length() {
+        let max_length = "a".repeat(255);
+        assert_eq!(
+            cap_upload_filename(Some(&max_length)).unwrap(),
+            Some(max_length)
+        );
+
+        let too_long = "a".repeat(256);
+        assert!(matches!(
+            cap_upload_filename(Some(&too_long)),
+            Err(AppError::BadRequest(_))
+        ));
+
+        let multibyte_too_long = "é".repeat(128);
+        assert!(multibyte_too_long.len() > 255);
+        assert!(cap_upload_filename(Some(&multibyte_too_long)).is_err());
+    }
 }
