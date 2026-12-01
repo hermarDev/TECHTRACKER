@@ -29,6 +29,20 @@ async fn main() -> anyhow::Result<()> {
 
     let config = config::Config::from_env()?;
     let pool = db::create_pool(&config.database_url).await?;
+    let cleanup_pool = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            if let Err(error) = sqlx::query(
+                "DELETE FROM \"RateLimitHit\" WHERE \"attemptedAt\" < NOW() - INTERVAL '1 hour'",
+            )
+            .execute(&cleanup_pool)
+            .await
+            {
+                tracing::warn!(%error, "failed to purge expired rate-limit hits");
+            }
+        }
+    });
 
     let allowed_origin = config
         .app_url
@@ -67,6 +81,10 @@ async fn main() -> anyhow::Result<()> {
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
     tracing::info!("techtracker-backend listening on {}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

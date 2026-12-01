@@ -24,12 +24,6 @@ impl RateLimiter {
             .bind(key)
             .execute(&mut *tx)
             .await?;
-        if Uuid::new_v4().as_bytes()[0] == 0 {
-            sqlx::query("DELETE FROM \"RateLimitHit\" WHERE \"attemptedAt\" < $1")
-                .bind(now - Duration::hours(1))
-                .execute(&mut *tx)
-                .await?;
-        }
         sqlx::query("DELETE FROM \"RateLimitHit\" WHERE \"bucketKey\"=$1 AND \"attemptedAt\" < $2")
             .bind(key)
             .bind(cutoff)

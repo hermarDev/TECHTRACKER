@@ -3,15 +3,16 @@ use crate::audit::{
 };
 use crate::auth::{
     create_opaque_token, hash_password_async, hash_token, next_failure, sign_session_jwt,
-    verify_password_async, SessionPayload, SESSION_MAX_AGE_SECONDS,
+    verify_password_async, SessionPayload, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS,
+    SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::validation::{is_valid_password_length, ForgotPasswordInput, LoginInput, RegisterInput};
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::header::SET_COOKIE;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,28 +20,27 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
-use std::net::IpAddr;
+use std::net::SocketAddr;
 use uuid::Uuid;
 use validator::Validate;
 
 pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
+    let expires = if max_age == 0 {
+        "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+    } else {
+        ""
+    };
     format!(
-        "techtracker_session={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}",
+        "techtracker_session={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}{}",
         token,
         max_age,
+        expires,
         if secure { "; Secure" } else { "" }
     )
 }
 
-fn registration_source_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .and_then(|ip| ip.parse::<IpAddr>().ok())
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|| "global".into())
+fn registration_source_ip(peer_addr: SocketAddr) -> String {
+    peer_addr.ip().to_string()
 }
 
 pub fn router() -> Router<AppState> {
@@ -61,7 +61,7 @@ struct VerifyQuery {
 
 async fn register(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
     let input: RegisterInput = serde_json::from_value(body.clone())
@@ -75,7 +75,7 @@ async fn register(
         }
     }
     let email = input.email.to_lowercase();
-    let source_bucket = format!("register:src:{}", registration_source_ip(&headers));
+    let source_bucket = format!("register:src:{}", registration_source_ip(peer_addr));
     if !state
         .rate_limiter
         .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
@@ -316,34 +316,42 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
     let locked_until: Option<chrono::DateTime<Utc>> = row.try_get("lockedUntil").ok();
     let token_version: i32 = row.try_get("tokenVersion").unwrap_or(0);
 
-    if !verify_password_async(input.password, pw_hash).await {
-        let (is_locked, mins, effective_failed) =
-            crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
-        if is_locked {
-            return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
-        }
-        if !state
-            .rate_limiter
-            .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
-            .await
-            .unwrap_or(false)
-        {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"error": "Too many sign-in attempts. Try again shortly."})),
-            )
-                .into_response();
-        }
-        let (nfc, nlu, triggered, _) = next_failure(effective_failed, Utc::now());
-        let _ = sqlx::query(
-            "UPDATE \"User\" SET \"failedLoginCount\"=$1, \"lockedUntil\"=$2 WHERE id=$3",
+    let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
+    if is_locked {
+        return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
+    }
+    if !state
+        .rate_limiter
+        .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
+        .await
+        .unwrap_or(false)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "Too many sign-in attempts. Try again shortly."})),
         )
-        .bind(nfc)
-        .bind(nlu)
+            .into_response();
+    }
+
+    if !verify_password_async(input.password, pw_hash).await {
+        let failure_row = match sqlx::query(
+            "UPDATE \"User\" SET \"failedLoginCount\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN 1 ELSE COALESCE(\"failedLoginCount\", 0) + 1 END, \"lockedUntil\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN NULL WHEN COALESCE(\"failedLoginCount\", 0) + 1 >= $1 THEN NOW() + ($2::double precision * INTERVAL '1 millisecond') ELSE NULL END WHERE id=$3 RETURNING \"failedLoginCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"",
+        )
+        .bind(MAX_FAILED_LOGIN_ATTEMPTS)
+        .bind(LOCKOUT_DURATION_MS)
         .bind(&user_id)
-        .execute(&state.db)
-        .await;
-        if triggered {
+        .fetch_one(&state.db)
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => return AppError::Db(error).into_response(),
+        };
+        let failed_count: i32 = failure_row.try_get("failedLoginCount").unwrap_or(0);
+        let failure_locked_until: Option<chrono::DateTime<Utc>> =
+            failure_row.try_get("lockedUntil").ok();
+        let (count_after_failure, _, triggered, _) =
+            next_failure(failed_count.saturating_sub(1), Utc::now());
+        if triggered && count_after_failure == MAX_FAILED_LOGIN_ATTEMPTS {
             let _ = queue_email_outbox(
                 &state,
                 &email,
@@ -358,21 +366,21 @@ async fn login(State(state): State<AppState>, Json(body): Json<serde_json::Value
                 "AUTH_LOCKOUT_TRIGGERED",
                 "User",
                 &user_id,
-                json!({"email": email, "failedLoginCount": nfc}),
+                json!({"email": email, "failedLoginCount": failed_count}),
             )
             .await;
             return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
+        }
+        let (is_locked, mins, _) =
+            crate::auth::evaluate_lockout(failed_count, failure_locked_until, Utc::now());
+        if is_locked {
+            return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
         }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "Invalid email or password."})),
         )
             .into_response();
-    }
-
-    let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
-    if is_locked {
-        return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
     }
 
     if status == "PENDING_VERIFICATION" {
@@ -453,7 +461,7 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
         )
         .await;
     }
-    let cookie = "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_string();
+    let cookie = cookie_str("", 0, state.config.is_prod());
     let mut response = (
         StatusCode::OK,
         Json(json!({"message": "Signed out successfully."})),
@@ -482,9 +490,11 @@ async fn forgot_password(
         .await
         .unwrap_or(false)
     {
-        return Err(AppError::BadRequest(
-            "Too many password reset requests. Try again shortly.".into(),
-        ));
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "Too many password reset requests. Try again shortly."})),
+        )
+            .into_response());
     }
 
     let generic = "If an account exists for this email address, a password reset link has been sent. The link expires in 1 hour.";
@@ -630,22 +640,25 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::registration_source_ip;
-    use axum::http::{HeaderMap, HeaderValue};
+    use super::{cookie_str, registration_source_ip};
 
     #[test]
-    fn registration_source_uses_first_forwarded_ip_or_global() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("203.0.113.1 , 198.51.100.2"),
+    fn registration_source_uses_connected_peer_ip() {
+        assert_eq!(
+            registration_source_ip("203.0.113.1:443".parse().unwrap()),
+            "203.0.113.1"
         );
-        assert_eq!(registration_source_ip(&headers), "203.0.113.1");
-        assert_eq!(registration_source_ip(&HeaderMap::new()), "global");
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("not-an-ip, 198.51.100.2"),
+        assert_eq!(
+            registration_source_ip("[2001:db8::1]:443".parse().unwrap()),
+            "2001:db8::1"
         );
-        assert_eq!(registration_source_ip(&headers), "global");
+    }
+
+    #[test]
+    fn zero_age_cookie_expires_and_keeps_secure_flag() {
+        assert_eq!(
+            cookie_str("", 0, true),
+            "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure"
+        );
     }
 }
