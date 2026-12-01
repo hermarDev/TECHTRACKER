@@ -4,11 +4,81 @@ use bcrypt::{hash, verify};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+use std::sync::OnceLock;
 
 pub const SESSION_COOKIE_NAME: &str = "techtracker_session";
 pub const SESSION_MAX_AGE_SECONDS: i64 = 12 * 60 * 60;
 pub const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
 pub const LOCKOUT_DURATION_MS: i64 = 15 * 60 * 1000;
+pub const PASSWORD_HASH_COST: u32 = 12;
+pub const SESSION_ISSUER: &str = "techtracker";
+pub const SESSION_AUDIENCE: &str = "techtracker-web";
+pub const DUMMY_PASSWORD_HASH: &str =
+    "$2y$12$AD4qmcLLOT033CTB0yhn.OcaboePeFVYqUX2NBUvUUe0HlvKEU39u";
+
+#[derive(Clone, Copy)]
+struct IpNetwork {
+    address: IpAddr,
+    prefix: u8,
+}
+
+impl IpNetwork {
+    fn contains(self, ip: IpAddr) -> bool {
+        match (self.address, ip) {
+            (IpAddr::V4(network), IpAddr::V4(candidate)) => {
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - u32::from(self.prefix))
+                };
+                u32::from(network) & mask == u32::from(candidate) & mask
+            }
+            (IpAddr::V6(network), IpAddr::V6(candidate)) => {
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - u32::from(self.prefix))
+                };
+                u128::from(network) & mask == u128::from(candidate) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+fn parse_trusted_proxy(value: &str) -> Option<IpNetwork> {
+    let (address, prefix) = value.trim().split_once('/').unwrap_or((value.trim(), ""));
+    let address = address.parse::<IpAddr>().ok()?;
+    let max_prefix = if address.is_ipv4() { 32 } else { 128 };
+    let prefix = if prefix.is_empty() {
+        max_prefix
+    } else {
+        prefix.parse::<u8>().ok()?
+    };
+    (prefix <= max_prefix).then_some(IpNetwork { address, prefix })
+}
+
+fn parse_trusted_proxies(value: &str) -> Vec<IpNetwork> {
+    value.split(',').filter_map(parse_trusted_proxy).collect()
+}
+
+fn trusted_proxy_networks() -> &'static [IpNetwork] {
+    static TRUSTED_PROXIES: OnceLock<Vec<IpNetwork>> = OnceLock::new();
+    TRUSTED_PROXIES
+        .get_or_init(|| {
+            std::env::var("TRUSTED_PROXIES")
+                .map(|value| parse_trusted_proxies(&value))
+                .unwrap_or_default()
+        })
+        .as_slice()
+}
+
+pub(crate) fn is_trusted_proxy(ip: IpAddr) -> bool {
+    trusted_proxy_networks()
+        .iter()
+        .any(|network| network.contains(ip))
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SessionPayload {
@@ -24,11 +94,19 @@ pub struct SessionPayload {
 }
 
 pub fn hash_password(plain: &str) -> Result<String, AppError> {
-    hash(plain, 10).map_err(|e| AppError::Internal(e.to_string()))
+    hash(plain, PASSWORD_HASH_COST).map_err(|e| AppError::Internal(e.to_string()))
 }
 
 pub fn verify_password(plain: &str, hashed: &str) -> bool {
     verify(plain, hashed).unwrap_or(false)
+}
+
+pub fn password_hash_cost(hashed: &str) -> Option<u32> {
+    let mut parts = hashed.split('$');
+    if !parts.next()?.is_empty() || !matches!(parts.next()?, "2a" | "2b" | "2x" | "2y") {
+        return None;
+    }
+    parts.next()?.parse().ok()
 }
 
 pub async fn hash_password_async(plain: String) -> Result<String, AppError> {
@@ -57,6 +135,8 @@ pub fn sign_session_jwt(config: &Config, payload: &SessionPayload) -> Result<Str
         batch_id: Option<String>,
         #[serde(rename = "tv")]
         token_version: i32,
+        iss: &'static str,
+        aud: &'static str,
         iat: usize,
         exp: usize,
     }
@@ -67,6 +147,8 @@ pub fn sign_session_jwt(config: &Config, payload: &SessionPayload) -> Result<Str
         role: payload.role.clone(),
         batch_id: payload.batch_id.clone(),
         token_version: payload.token_version,
+        iss: SESSION_ISSUER,
+        aud: SESSION_AUDIENCE,
         iat: now.timestamp() as usize,
         exp,
     };
@@ -78,6 +160,8 @@ pub fn verify_session_jwt(config: &Config, token: &str) -> Option<SessionPayload
     let key = DecodingKey::from_secret(config.jwt_secret.as_bytes());
     let mut validation = Validation::default();
     validation.validate_exp = true;
+    validation.set_issuer(&[SESSION_ISSUER]);
+    validation.set_audience(&[SESSION_AUDIENCE]);
     let data = decode::<serde_json::Value>(token, &key, &validation).ok()?;
     let v = data.claims;
     let sub = v.get("sub")?.as_str()?.to_string();
@@ -139,6 +223,15 @@ pub fn hash_token(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    fn test_config() -> Config {
+        Config {
+            database_url: String::new(),
+            jwt_secret: "test-jwt-secret".into(),
+            app_url: "http://localhost".into(),
+            env: "test".into(),
+        }
+    }
+
     #[test]
     fn expired_lockout_resets_the_failure_counter() {
         let now = Utc::now();
@@ -161,6 +254,12 @@ mod tests {
     #[test]
     fn password_hashing_verifies_and_token_hashing_is_stable() {
         let hash = hash_password("CorrectHorse1").unwrap();
+        assert_eq!(password_hash_cost(&hash), Some(PASSWORD_HASH_COST));
+        assert_eq!(
+            password_hash_cost(DUMMY_PASSWORD_HASH),
+            Some(PASSWORD_HASH_COST)
+        );
+        assert!(!verify_password("WrongHorse1", DUMMY_PASSWORD_HASH));
         assert!(verify_password("CorrectHorse1", &hash));
         assert!(!verify_password("WrongHorse1", &hash));
         let (raw, stored) = create_opaque_token();
@@ -172,5 +271,71 @@ mod tests {
         let hash = hash_password_async("CorrectHorse1".into()).await.unwrap();
         assert!(verify_password_async("CorrectHorse1".into(), hash.clone()).await);
         assert!(!verify_password_async("WrongHorse1".into(), hash).await);
+    }
+
+    #[test]
+    fn session_jwts_include_and_validate_issuer_and_audience() {
+        let config = test_config();
+        let payload = SessionPayload {
+            sub: "user-id".into(),
+            email: "user@example.test".into(),
+            full_name: "User".into(),
+            role: "STUDENT".into(),
+            batch_id: None,
+            token_version: 0,
+        };
+        let token = sign_session_jwt(&config, &payload).unwrap();
+        let key = DecodingKey::from_secret(config.jwt_secret.as_bytes());
+        let mut validation = Validation::default();
+        validation.set_issuer(&[SESSION_ISSUER]);
+        validation.set_audience(&[SESSION_AUDIENCE]);
+        let claims = decode::<serde_json::Value>(&token, &key, &validation)
+            .unwrap()
+            .claims;
+        assert_eq!(claims["iss"], SESSION_ISSUER);
+        assert_eq!(claims["aud"], SESSION_AUDIENCE);
+        assert!(verify_session_jwt(&config, &token).is_some());
+
+        let now = Utc::now().timestamp() as usize;
+        let claims = |issuer: &str, audience: &str| {
+            serde_json::json!({
+                "sub": "user-id",
+                "email": "user@example.test",
+                "fullName": "User",
+                "role": "STUDENT",
+                "batchId": null,
+                "tv": 0,
+                "iss": issuer,
+                "aud": audience,
+                "iat": now,
+                "exp": now + 3600,
+            })
+        };
+        let wrong_issuer = encode(
+            &Header::default(),
+            &claims("other-service", SESSION_AUDIENCE),
+            &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
+        )
+        .unwrap();
+        let wrong_audience = encode(
+            &Header::default(),
+            &claims(SESSION_ISSUER, "other-client"),
+            &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
+        )
+        .unwrap();
+        assert!(verify_session_jwt(&config, &wrong_issuer).is_none());
+        assert!(verify_session_jwt(&config, &wrong_audience).is_none());
+    }
+
+    #[test]
+    fn trusted_proxy_parser_matches_only_configured_addresses() {
+        let proxies = parse_trusted_proxies("10.4.0.0/16, fd12:3456::/32, 203.0.113.9");
+        let trusted = |ip: IpAddr| proxies.iter().any(|network| network.contains(ip));
+        assert!(trusted("10.4.2.8".parse().unwrap()));
+        assert!(trusted("fd12:3456::8".parse().unwrap()));
+        assert!(trusted("203.0.113.9".parse().unwrap()));
+        assert!(!trusted("10.5.2.8".parse().unwrap()));
+        assert!(!trusted("127.0.0.1".parse().unwrap()));
+        assert_eq!(parse_trusted_proxies("not-an-ip, 10.0.0.0/33").len(), 0);
     }
 }
