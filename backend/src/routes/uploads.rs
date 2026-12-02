@@ -28,6 +28,14 @@ fn cap_upload_filename(filename: Option<&str>) -> Result<Option<String>> {
     Ok(Some(filename.to_string()))
 }
 
+fn strip_image_metadata_for_upload(bytes: Vec<u8>, mime: &str) -> Result<Vec<u8>> {
+    if mime.starts_with("image/") {
+        crate::storage::strip_image_metadata(&bytes).map_err(|e| AppError::BadRequest(e.into()))
+    } else {
+        Ok(bytes)
+    }
+}
+
 async fn upload(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -72,6 +80,7 @@ async fn upload(
     let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
         AppError::BadRequest("Unsupported file type. Upload a JPEG, PNG, WebP, or PDF file.".into())
     })?;
+    let bytes = strip_image_metadata_for_upload(bytes, mime)?;
 
     let key = format!("uploads/{}/{}{}", auth.0.sub, Uuid::new_v4(), ext);
     crate::storage::save_bytes(&key, &bytes)
@@ -86,8 +95,9 @@ async fn upload(
 
 #[cfg(test)]
 mod tests {
-    use super::cap_upload_filename;
+    use super::{cap_upload_filename, strip_image_metadata_for_upload};
     use crate::error::AppError;
+    use crate::storage::sniff_mime;
 
     #[test]
     fn upload_filename_is_capped_by_utf8_byte_length() {
@@ -106,5 +116,25 @@ mod tests {
         let multibyte_too_long = "é".repeat(128);
         assert!(multibyte_too_long.len() > 255);
         assert!(cap_upload_filename(Some(&multibyte_too_long)).is_err());
+    }
+
+    #[test]
+    fn upload_strips_jpeg_app1_metadata_and_preserves_pdf_bytes() {
+        let exif = b"Exif\0\0GPS coordinates";
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(exif);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let (mime, _) = sniff_mime(&jpeg).unwrap();
+
+        let cleaned = strip_image_metadata_for_upload(jpeg, mime).unwrap();
+        assert_eq!(cleaned, [0xFF, 0xD8, 0xFF, 0xD9]);
+
+        let pdf = b"%PDF-1.7\nmetadata stays intact".to_vec();
+        let (mime, _) = sniff_mime(&pdf).unwrap();
+        assert_eq!(
+            strip_image_metadata_for_upload(pdf.clone(), mime).unwrap(),
+            pdf
+        );
     }
 }
