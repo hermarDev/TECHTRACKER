@@ -49,6 +49,10 @@ struct InspCreateInput {
     items: Vec<ItemInput>,
 }
 
+fn owns_inspection_photo_key(user_id: &str, key: &str) -> bool {
+    crate::storage::is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/inspections", get(list).post(create))
@@ -321,7 +325,7 @@ async fn create(
     // A photo key must be an upload owned by the caller, not another user's file.
     for it in &input.items {
         if let Some(key) = &it.photo_key {
-            if !key.starts_with(&format!("uploads/{}/", auth.0.sub)) {
+            if !owns_inspection_photo_key(&auth.0.sub, key) {
                 return Err(AppError::BadRequest("Photo key is not yours.".into()));
             }
         }
@@ -790,10 +794,19 @@ async fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::inspection_search_pattern;
+    use super::{inspection_search_pattern, owns_inspection_photo_key};
 
     #[test]
     fn inspection_search_escapes_like_wildcards() {
         assert_eq!(inspection_search_pattern("lab_%!"), "%lab!_!%!!%");
+    }
+
+    #[test]
+    fn inspection_photo_key_must_be_safe_and_owned_by_the_user() {
+        assert!(!owns_inspection_photo_key(
+            "user-1",
+            "uploads/user-1/../other/file.jpg"
+        ));
+        assert!(owns_inspection_photo_key("user-1", "uploads/user-1/ok.jpg"));
     }
 }

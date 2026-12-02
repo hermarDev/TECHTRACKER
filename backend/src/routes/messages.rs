@@ -36,8 +36,10 @@ fn student_direct_recipient_in_scope(
 /// An attachment must be an upload owned by the caller. This stops a user
 /// from referencing someone else's unattached file and then reading it back.
 fn owns_attachment_key(user_id: &str, key: Option<&String>) -> bool {
-    key.map(|key| key.starts_with(&format!("uploads/{user_id}/")))
-        .unwrap_or(true)
+    key.map(|key| {
+        crate::storage::is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
+    })
+    .unwrap_or(true)
 }
 
 #[derive(Deserialize, Default)]
@@ -705,7 +707,10 @@ async fn conversation_with_members(
 
 #[cfg(test)]
 mod tests {
-    use super::{can_access_messages, parse_message_cursor, student_direct_recipient_in_scope};
+    use super::{
+        can_access_messages, owns_attachment_key, parse_message_cursor,
+        student_direct_recipient_in_scope,
+    };
     use chrono::SecondsFormat;
 
     #[test]
@@ -731,6 +736,15 @@ mod tests {
         assert!(can_access_messages("STUDENT"));
         assert!(can_access_messages("ADMIN"));
         assert!(!can_access_messages("SUPERADMIN"));
+    }
+
+    #[test]
+    fn attachment_key_must_be_safe_and_owned_by_the_user() {
+        let traversal = "uploads/user-1/../other/file.jpg".to_string();
+        let owned = "uploads/user-1/ok.jpg".to_string();
+
+        assert!(!owns_attachment_key("user-1", Some(&traversal)));
+        assert!(owns_attachment_key("user-1", Some(&owned)));
     }
 
     #[test]
