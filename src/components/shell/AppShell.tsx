@@ -313,9 +313,9 @@ export function AppShell({
                         href={item.href}
                         aria-current={active ? "page" : undefined}
                         className={cn(
-                          "flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          "relative flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
                           active
-                            ? "bg-sidebar-accent text-sidebar-accent-foreground shadow-xs"
+                            ? "bg-sidebar-accent text-sidebar-accent-foreground shadow-xs before:absolute before:inset-y-2 before:left-0 before:border-l-2 before:border-[#E3EBFA]"
                             : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
                         )}
                       >

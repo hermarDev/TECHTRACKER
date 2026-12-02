@@ -26,7 +26,7 @@ export function PublicHeader({
   return (
     <header className="border-b border-border bg-card">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 lg:px-8">
-        <Link href="/" className="flex min-h-11 min-w-11 items-center gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Link href="/" className="flex min-h-11 min-w-11 items-center gap-3 rounded-lg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card">
           <BrandLogo />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold tracking-tight text-foreground">TechTracker</p>
