@@ -2,18 +2,36 @@
 name: TechTracker
 description: Institutional duty and laboratory monitoring interface
 colors:
-  primary: "#2563EB"
+  primary: "#203F91"
   primary-foreground: "#FFFFFF"
-  background: "#FAFAFA"
-  foreground: "#182235"
+  background: "#F5F7FB"
+  foreground: "#182338"
   card: "#FFFFFF"
-  muted: "#F4F6F9"
-  muted-foreground: "#526176"
-  border: "#DCE2EA"
-  sidebar: "#0F172A"
-  destructive: "#B91C1C"
-  success: "#166534"
-  warning: "#92400E"
+  card-foreground: "#182338"
+  popover: "#FFFFFF"
+  popover-foreground: "#182338"
+  muted: "#EEF2F8"
+  muted-foreground: "#526179"
+  secondary: "#EEF2F8"
+  border: "#DCE3EF"
+  input: "#7888A0"
+  ring: "#203F91"
+  selected: "#E8EEF9"
+  selected-foreground: "#203F91"
+  sidebar: "#142D62"
+  sidebar-foreground: "#E3EBFA"
+  sidebar-accent: "#31529A"
+  sidebar-accent-foreground: "#FFFFFF"
+  sidebar-border: "#1F3B78"
+  sidebar-ring: "#8CB2FF"
+  destructive: "#B42332"
+  destructive-fill: "#FDECEE"
+  success: "#18764B"
+  success-fill: "#E8F5ED"
+  warning: "#98620F"
+  warning-fill: "#FFF2D8"
+  info: "#203F91"
+  info-fill: "#E8EEF9"
 typography:
   body:
     fontFamily: "Plus Jakarta Sans, sans-serif"
@@ -39,11 +57,11 @@ components:
 
 ## Overview
 
-Canon is a restrained institutional workspace: clear hierarchy, aligned data, and familiar controls support quick, accountable work. Cobalt accents and a slate navigation rail establish identity without decorative gradients or glass effects.
+Canon is a restrained institutional workspace where clear hierarchy, aligned data, and familiar controls support quick, accountable work. Deep cobalt (`#203F91`) marks primary actions against a cool canvas (`#F5F7FB`), and a navy navigation rail (`#142D62`) anchors the workspace.
 
 ## Colors
 
-Use the primary cobalt for the main action, links, and focus. The off-white canvas, white cards, slate text, and subtle borders establish hierarchy. Semantic emerald, amber, and red distinguish credited or functioning, pending or maintenance, and rejected or repair states. Pair every status color with a label and icon. The dark theme substitutes the corresponding tokens defined in `src/app/globals.css`.
+Use the primary cobalt for the main action, links, and focus. The off-white canvas, white cards, slate text, and subtle borders establish hierarchy. Pair status text with its opaque fill. Green indicates credited or functioning, amber indicates pending or maintenance, red indicates rejected or repair, and blue indicates submitted or in progress. Pair every status color with a label and icon. Use the selected tokens for selected items. The dark theme uses the corresponding tokens in `src/app/globals.css`.
 
 ## Typography
 
@@ -55,7 +73,7 @@ Public and auth pages share `PublicHeader` (`BrandLogo`, `ThemeToggle`, single s
 
 ## Elevation & Depth
 
-Use surface color, thin `#DCE2EA` / `#30343C` borders, and subtle `shadow-xs` to separate regions. Do not introduce decorative blur or glass overlays.
+Use surface color, thin `#DCE3EF` / `#3B4555` borders, and subtle `shadow-xs` to separate regions. Do not introduce decorative blur or glass overlays.
 
 ## Shapes
 

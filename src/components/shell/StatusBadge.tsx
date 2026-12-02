@@ -17,42 +17,42 @@ const STATUS_MAP: Record<
 > = {
   APPROVED: {
     label: "Approved / Credited",
-    className: "border-success-surface/35 bg-success-surface/12 text-success",
+    className: "border-success-surface/35 bg-success-fill text-success",
     icon: "check",
   },
   ACCEPTED: {
     label: "Accepted",
-    className: "border-success-surface/35 bg-success-surface/12 text-success",
+    className: "border-success-surface/35 bg-success-fill text-success",
     icon: "check",
   },
   ACTIVE: {
     label: "Active",
-    className: "border-success-surface/35 bg-success-surface/12 text-success",
+    className: "border-success-surface/35 bg-success-fill text-success",
     icon: "check",
   },
   FUNCTIONING: {
     label: "Functioning",
-    className: "border-success-surface/35 bg-success-surface/12 text-success",
+    className: "border-success-surface/35 bg-success-fill text-success",
     icon: "check",
   },
   PENDING: {
     label: "Pending Review",
-    className: "border-warning-surface/40 bg-warning-surface/12 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "clock",
   },
   PENDING_VERIFICATION: {
     label: "Pending Verification",
-    className: "border-warning-surface/40 bg-warning-surface/12 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "clock",
   },
   SUBMITTED: {
     label: "Submitted",
-    className: "border-info-surface/40 bg-info-surface/12 text-info",
+    className: "border-info-surface/40 bg-info-fill text-info",
     icon: "clock",
   },
   IN_PROGRESS: {
     label: "In Progress",
-    className: "border-info-surface/40 bg-info-surface/12 text-info",
+    className: "border-info-surface/40 bg-info-fill text-info",
     icon: "clock",
   },
   ASSIGNED: {
@@ -62,32 +62,32 @@ const STATUS_MAP: Record<
   },
   RETURNED: {
     label: "Returned for Revision",
-    className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "return",
   },
   IRREGULAR: {
     label: "Irregular / Off-Schedule",
-    className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "warn",
   },
   NEEDS_MAINTENANCE: {
     label: "Needs Maintenance",
-    className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "wrench",
   },
   NEEDS_REPAIR: {
     label: "Needs Repair",
-    className: "border-destructive/45 bg-destructive/12 text-destructive",
+    className: "border-destructive/45 bg-destructive-fill text-destructive",
     icon: "shield",
   },
   REJECTED: {
     label: "Rejected",
-    className: "border-destructive/45 bg-destructive/12 text-destructive",
+    className: "border-destructive/45 bg-destructive-fill text-destructive",
     icon: "x",
   },
   SUSPENDED: {
     label: "Suspended",
-    className: "border-destructive/45 bg-destructive/12 text-destructive",
+    className: "border-destructive/45 bg-destructive-fill text-destructive",
     icon: "x",
   },
   DEACTIVATED: {
@@ -97,17 +97,17 @@ const STATUS_MAP: Record<
   },
   ESCALATED: {
     label: "Escalated",
-    className: "border-warning-surface/40 bg-warning-surface/15 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "shield",
   },
   OPEN: {
     label: "Open",
-    className: "border-warning-surface/40 bg-warning-surface/14 text-warning",
+    className: "border-warning-surface/40 bg-warning-fill text-warning",
     icon: "warn",
   },
   REVIEWED: {
     label: "Reviewed",
-    className: "border-success-surface/35 bg-success-surface/12 text-success",
+    className: "border-success-surface/35 bg-success-fill text-success",
     icon: "check",
   },
 };
