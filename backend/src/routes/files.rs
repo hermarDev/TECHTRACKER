@@ -119,20 +119,10 @@ fn mime_guess(key: &str) -> &'static str {
         "image/png"
     } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         "image/jpeg"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
     } else if lower.ends_with(".webp") {
         "image/webp"
     } else if lower.ends_with(".pdf") {
         "application/pdf"
-    } else if lower.ends_with(".csv") {
-        "text/csv; charset=utf-8"
-    } else if lower.ends_with(".txt") {
-        "text/plain; charset=utf-8"
-    } else if lower.ends_with(".xlsx") {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    } else if lower.ends_with(".docx") {
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     } else {
         "application/octet-stream"
     }
@@ -147,16 +137,16 @@ mod tests {
         assert_eq!(mime_guess("a.PNG"), "image/png");
         assert_eq!(mime_guess("a.jpeg"), "image/jpeg");
         assert_eq!(mime_guess("a.pdf"), "application/pdf");
-        assert_eq!(mime_guess("a.csv"), "text/csv; charset=utf-8");
-        assert_eq!(
-            mime_guess("a.xlsx"),
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        );
+        assert_eq!(mime_guess("a.jpg"), "image/jpeg");
+        assert_eq!(mime_guess("a.webp"), "image/webp");
     }
 
     #[test]
     fn defaults_to_octet_stream() {
-        assert_eq!(mime_guess("a.exe"), "application/octet-stream");
-        assert_eq!(mime_guess("a.svg"), "application/octet-stream");
+        for key in [
+            "a.exe", "a.svg", "a.gif", "a.csv", "a.txt", "a.xlsx", "a.docx",
+        ] {
+            assert_eq!(mime_guess(key), "application/octet-stream");
+        }
     }
 }

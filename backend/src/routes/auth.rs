@@ -167,12 +167,22 @@ async fn register(
     let pw_hash = hash_password_async(input.password).await?;
     let user_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
-    sqlx::query(
+    let insert = sqlx::query(
         "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"preOjtCompleted\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,false,0,false)"
     )
     .bind(&user_id).bind(&email).bind(&pw_hash).bind(&input.full_name)
     .bind(&input.student_id_no).bind(&input.program).bind(&input.section).bind(&hash_tok).bind(required_hours)
-    .execute(&mut *tx).await?;
+    .execute(&mut *tx).await;
+    match insert {
+        Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
+            return Err(AppError::Conflict(
+                "An account with this email address or student ID number already exists.".into(),
+            ));
+        }
+        result => {
+            result?;
+        }
+    }
 
     let verify_url = format!(
         "{}/api/auth/verify?token={}",
@@ -532,6 +542,8 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
 
 async fn forgot_password(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
     let input: ForgotPasswordInput = serde_json::from_value(body)
@@ -540,12 +552,21 @@ async fn forgot_password(
         .validate()
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let email = input.email.to_lowercase();
+    let source_bucket = format!(
+        "forgot:src:{}",
+        source_ip(peer_addr, &headers, is_trusted_proxy)
+    );
     let limit_key = format!("forgot:{email}");
     if !state
         .rate_limiter
-        .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
+        .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
         .await
         .unwrap_or(false)
+        || !state
+            .rate_limiter
+            .allow(&state.db, &limit_key, 20, chrono::Duration::seconds(60))
+            .await
+            .unwrap_or(false)
     {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
@@ -563,23 +584,29 @@ async fn forgot_password(
     if let Some(r) = row {
         let user_id: String = r.try_get("id")?;
         let full_name: String = r.try_get("fullName")?;
+        let mut tx = state.db.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind("password-reset")
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "DELETE FROM \"PasswordResetToken\" WHERE \"userId\"=$1 AND \"usedAt\" IS NULL",
         )
         .bind(&user_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
         let (raw, hash) = create_opaque_token();
         let expires = Utc::now() + chrono::Duration::hours(1);
         sqlx::query("INSERT INTO \"PasswordResetToken\" (id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,$4,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&user_id).bind(&hash).bind(expires).execute(&state.db).await?;
+            .bind(Uuid::new_v4().to_string()).bind(&user_id).bind(&hash).bind(expires).execute(&mut *tx).await?;
         let reset_url = format!(
             "{}/reset-password?token={}",
             state.config.app_url.trim_end_matches('/'),
             raw
         );
-        queue_email_outbox(
-            &state,
+        queue_email_outbox_tx(
+            &mut tx,
             &email,
             "TechTracker — Reset Your Password",
             "PASSWORD_RESET",
@@ -589,12 +616,7 @@ async fn forgot_password(
             ),
         )
         .await?;
-    } else {
-        let _ = verify_password_async(
-            "techtracker-password-reset-probe".to_owned(),
-            DUMMY_PASSWORD_HASH.to_owned(),
-        )
-        .await;
+        tx.commit().await?;
     }
 
     Ok(Json(json!({"message": generic})).into_response())

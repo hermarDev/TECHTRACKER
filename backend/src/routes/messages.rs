@@ -12,6 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 fn can_access_messages(role: &str) -> bool {
@@ -360,6 +361,32 @@ async fn list_history(
     })))
 }
 
+fn direct_recipient_ids(ids: Option<&[String]>) -> Result<&[String]> {
+    let ids = ids
+        .filter(|ids| !ids.is_empty())
+        .ok_or_else(|| AppError::BadRequest("recipientIds is required for DIRECT type".into()))?;
+    if ids.len() > 50 {
+        return Err(AppError::BadRequest(
+            "DIRECT messages allow at most 50 recipients".into(),
+        ));
+    }
+    Ok(ids)
+}
+
+fn direct_pair_key<'a>(sender: &str, recipients: &'a [String]) -> Option<(String, &'a str)> {
+    let mut others = recipients
+        .iter()
+        .map(String::as_str)
+        .filter(|id| *id != sender);
+    let recipient = others.next()?;
+    if others.any(|id| id != recipient) {
+        return None;
+    }
+    let mut pair = [sender, recipient];
+    pair.sort_unstable();
+    Some((pair.join(":"), recipient))
+}
+
 async fn create_or_send(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -440,6 +467,9 @@ async fn create_or_send(
             "type (DIRECT | BATCH) is required when conversationId is omitted".into(),
         )
     })?;
+    let direct_recipients = (ctype == "DIRECT")
+        .then(|| direct_recipient_ids(input.recipient_ids.as_deref()))
+        .transpose()?;
     let mut conv_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     if ctype == "BATCH" {
@@ -449,47 +479,30 @@ async fn create_or_send(
             .ok_or_else(|| AppError::BadRequest("batchId is required for BATCH type".into()))?;
         let batch = sqlx::query("SELECT id,\"coordinatorId\" FROM \"Batch\" WHERE id=$1")
             .bind(&bid)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| AppError::NotFound)?;
         let coord: String = batch.try_get("coordinatorId")?;
         if coord != auth.0.sub {
             return Err(AppError::Forbidden);
         }
-        // students
-        let students = sqlx::query("SELECT id FROM \"User\" WHERE \"batchId\"=$1")
-            .bind(&bid)
-            .fetch_all(&state.db)
-            .await?;
         sqlx::query("INSERT INTO \"Conversation\" (id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
             .bind(&conv_id).bind(&bid).execute(&mut *tx).await?;
         // members: coordinator + students
         sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
-        for s in students {
-            let sid: String = s.try_get("id")?;
-            if sid == auth.0.sub {
-                continue;
-            }
-            sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
-                .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&sid).execute(&mut *tx).await?;
-        }
-    } else if ctype == "DIRECT" {
-        let rids = input.recipient_ids.clone().ok_or_else(|| {
-            AppError::BadRequest("recipientIds is required for DIRECT type".into())
-        })?;
-        if rids.is_empty() {
-            return Err(AppError::BadRequest(
-                "recipientIds is required for DIRECT type".into(),
-            ));
-        }
+        sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text, $1, id, NOW() FROM \"User\" WHERE \"batchId\"=$2 AND id != $3 ON CONFLICT DO NOTHING")
+            .bind(&conv_id).bind(&bid).bind(&auth.0.sub).execute(&mut *tx).await?;
+    } else if let Some(rids) = direct_recipients {
         // validate recipients
-        for rid in &rids {
-            let recipient = sqlx::query("SELECT u.role::text AS role,u.status::text AS status,u.\"batchId\",EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$2 AND b.\"coordinatorId\"=u.id) AS \"coordinatesBatch\" FROM \"User\" u WHERE u.id=$1")
-                .bind(rid).bind(auth.0.batch_id.as_deref()).fetch_optional(&state.db).await?;
-            let Some(recipient) = recipient else {
-                return Err(AppError::NotFound);
-            };
+        let recipients = sqlx::query("SELECT u.id,u.role::text AS role,u.status::text AS status,u.\"batchId\",EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$2 AND b.\"coordinatorId\"=u.id) AS \"coordinatesBatch\" FROM \"User\" u WHERE u.id=ANY($1)")
+            .bind(rids).bind(auth.0.batch_id.as_deref()).fetch_all(&mut *tx).await?;
+        let recipients = recipients
+            .into_iter()
+            .map(|row| Ok((row.try_get::<String, _>("id")?, row)))
+            .collect::<std::result::Result<HashMap<_, _>, sqlx::Error>>()?;
+        for rid in rids {
+            let recipient = recipients.get(rid).ok_or(AppError::NotFound)?;
             let recipient_role: String = recipient.try_get("role")?;
             let recipient_status: String = recipient.try_get("status")?;
             let recipient_batch_id: Option<String> = recipient.try_get("batchId")?;
@@ -510,12 +523,16 @@ async fn create_or_send(
                 return Err(AppError::NotFound);
             }
         }
-        let existing_conversation = if rids.iter().all(|rid| rid == &rids[0])
-            && rids[0].as_str() != auth.0.sub.as_str()
+        let existing_conversation = if let Some((key, recipient)) =
+            direct_pair_key(&auth.0.sub, rids)
         {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("SELECT c.id FROM \"Conversation\" c WHERE c.type::text='DIRECT' AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$1) AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$2) AND (SELECT COUNT(*) FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id)=2 ORDER BY c.\"updatedAt\" DESC,c.id ASC LIMIT 1")
                 .bind(&auth.0.sub)
-                .bind(&rids[0])
+                .bind(recipient)
                 .fetch_optional(&mut *tx)
                 .await?
                 .map(|row| row.try_get::<String, _>("id"))
@@ -530,7 +547,7 @@ async fn create_or_send(
                 .bind(&conv_id).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
                 .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
-            for rid in &rids {
+            for rid in rids {
                 sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
                     .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(rid).execute(&mut *tx).await?;
             }
@@ -708,10 +725,32 @@ async fn conversation_with_members(
 #[cfg(test)]
 mod tests {
     use super::{
-        can_access_messages, owns_attachment_key, parse_message_cursor,
-        student_direct_recipient_in_scope,
+        can_access_messages, direct_pair_key, direct_recipient_ids, owns_attachment_key,
+        parse_message_cursor, student_direct_recipient_in_scope,
     };
     use chrono::SecondsFormat;
+
+    #[test]
+    fn direct_recipient_limit_counts_all_entries() {
+        assert!(direct_recipient_ids(None).is_err());
+        assert!(direct_recipient_ids(Some(&[])).is_err());
+        assert!(direct_recipient_ids(Some(&vec!["a".into(); 50])).is_ok());
+        assert!(direct_recipient_ids(Some(&vec!["a".into(); 51])).is_err());
+    }
+
+    #[test]
+    fn direct_pair_key_is_symmetric_and_ignores_duplicate_members() {
+        assert_eq!(
+            direct_pair_key("b", &["a".into(), "a".into(), "b".into()]),
+            Some(("a:b".into(), "a"))
+        );
+        assert_eq!(
+            direct_pair_key("a", &["b".into()]),
+            Some(("a:b".into(), "b"))
+        );
+        assert!(direct_pair_key("a", &["a".into()]).is_none());
+        assert!(direct_pair_key("a", &["b".into(), "c".into()]).is_none());
+    }
 
     #[test]
     fn message_cursor_round_trips_timestamp_and_id() {

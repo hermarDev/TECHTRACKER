@@ -780,6 +780,21 @@ struct BatchCreateInput {
     coordinator_id: Option<String>,
 }
 
+fn batch_students(body: &serde_json::Value) -> Result<Option<&[serde_json::Value]>> {
+    let Some(students) = body.get("students") else {
+        return Ok(None);
+    };
+    let students = students
+        .as_array()
+        .ok_or_else(|| AppError::BadRequest("Invalid batch.".into()))?;
+    if students.len() > 500 {
+        return Err(AppError::BadRequest(
+            "A batch can include at most 500 students.".into(),
+        ));
+    }
+    Ok(Some(students))
+}
+
 async fn batches_create(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -789,6 +804,7 @@ async fn batches_create(
         return Err(AppError::Forbidden);
     }
     if body.get("batch").is_some() {
+        let students = batch_students(&body)?;
         let batch = body
             .get("batch")
             .ok_or_else(|| AppError::BadRequest("Invalid batch.".into()))?;
@@ -879,13 +895,7 @@ async fn batches_create(
             .bind(&batch_id).bind(name).bind(section).bind(academic_year).bind(is_active).bind(coordinator_id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO \"Schedule\" (id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\",\"isActive\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,true,NOW())")
             .bind(uuid::Uuid::new_v4().to_string()).bind(&batch_id).bind(label).bind(start_time).bind(end_time).bind(grace_minutes).execute(&mut *tx).await?;
-        if body
-            .get("students")
-            .is_some_and(|students| !students.is_array())
-        {
-            return Err(AppError::BadRequest("Invalid batch.".into()));
-        }
-        if let Some(students) = body.get("students").and_then(serde_json::Value::as_array) {
+        if let Some(students) = students {
             let required_hours: f64 = if students.is_empty() {
                 100.0
             } else {
@@ -968,8 +978,22 @@ async fn batches_create(
                     .execute(&mut *tx)
                     .await?;
                 } else {
-                    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,'',$3,'STUDENT','PENDING_VERIFICATION',$4,$5,$6,$7,$8,NOW(),NOW())")
-                        .bind(uuid::Uuid::new_v4().to_string()).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).execute(&mut *tx).await?;
+                    let (raw_token, hash_token) = crate::auth::create_opaque_token();
+                    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"verificationToken\",\"verificationSentAt\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,'',$3,'STUDENT','PENDING_VERIFICATION',$4,$5,$6,$7,$8,$9,NOW(),NOW(),NOW())")
+                        .bind(uuid::Uuid::new_v4().to_string()).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).bind(hash_token).execute(&mut *tx).await?;
+                    let verify_url = format!(
+                        "{}/api/auth/verify?token={}",
+                        state.config.app_url.trim_end_matches('/'),
+                        raw_token
+                    );
+                    crate::audit::queue_email_outbox_tx(
+                        &mut tx,
+                        &email,
+                        "TechTracker — Verify Your Student Account",
+                        "VERIFICATION",
+                        &format!("Hello {},\n\nVerify: {}\n", full_name.trim(), verify_url),
+                    )
+                    .await?;
                 }
             }
         }
@@ -1155,4 +1179,21 @@ async fn batches_patch(
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "BATCH_UPDATED", "Batch", &id, json!({"name": b.name, "section": b.section, "academicYear": b.academic_year, "isActive": b.is_active})).await?;
     let updated = sqlx::query("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok(Json(json!({"batch": batch_json(&updated)})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{batch_students, AppError};
+    use serde_json::json;
+
+    #[test]
+    fn batch_students_enforces_limit() {
+        assert!(batch_students(&json!({})).unwrap().is_none());
+        assert!(batch_students(&json!({"students": {}})).is_err());
+        assert!(batch_students(&json!({"students": vec![json!({}); 500]})).is_ok());
+        assert!(matches!(
+            batch_students(&json!({"students": vec![json!({}); 501]})),
+            Err(AppError::BadRequest(_))
+        ));
+    }
 }
