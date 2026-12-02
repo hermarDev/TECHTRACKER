@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
 
     let config = config::Config::from_env()?;
     let pool = db::create_pool(&config.database_url).await?;
+    db::upgrade_user_schema(&pool).await?;
     let cleanup_pool = pool.clone();
     tokio::spawn(async move {
         loop {

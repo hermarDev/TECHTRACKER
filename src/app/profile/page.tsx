@@ -9,13 +9,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AppShell } from "@/components/shell/AppShell";
+import { roleDashboardPath } from "@/lib/rbac-policies";
+import type { Role } from "@/lib/types";
 import { PasswordInput } from "@/components/shell/PasswordInput";
 
 interface ProfileUser {
   id: string;
   email: string;
   fullName: string;
-  role: string;
+  role: Role;
+  mustChangePassword?: boolean;
   studentIdNo: string | null;
   program: string | null;
   section: string | null;
@@ -186,7 +189,7 @@ export default function ProfilePage() {
     event.preventDefault();
     if (!isValidPasswordLength(newPassword)) {
       setPasswordMode("error");
-      setPasswordMessage("Use at least 8 characters (72 characters max).");
+      setPasswordMessage("Use at least 8 characters and no more than 72 UTF-8 bytes.");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -228,6 +231,10 @@ export default function ProfilePage() {
       setNewPassword("");
       setConfirmPassword("");
       toast.success("Password changed successfully.");
+      if (user?.mustChangePassword === true) {
+        setUser({ ...user, mustChangePassword: false });
+        router.replace(roleDashboardPath(user.role));
+      }
     } catch {
       const message = "Network error. Please check your connection and try again.";
       setPasswordMode("error");
@@ -263,7 +270,8 @@ export default function ProfilePage() {
         id: user.id,
         fullName: user.fullName,
         email: user.email,
-        role: user.role as "STUDENT" | "ADMIN" | "SUPERADMIN",
+        role: user.role,
+        mustChangePassword: user.mustChangePassword,
         studentIdNo: user.studentIdNo,
         section: user.section,
       };
@@ -277,11 +285,18 @@ export default function ProfilePage() {
     <AppShell
       user={shellUser}
       title="Account Settings"
-      subtitle="View your details, update contact information and change your password"
+      subtitle={user.mustChangePassword
+        ? "Change your password to continue"
+        : "View your details, update contact information and change your password"}
     >
-      <div className="grid items-start gap-5 lg:grid-cols-2">
+      {user.mustChangePassword === true && (
+        <p role="status" className="mb-5 rounded-lg border border-primary/30 bg-selected px-4 py-3 text-sm text-selected-foreground">
+          Your account uses a temporary password. Set a new password below to continue.
+        </p>
+      )}
+      <div className={`grid items-start gap-5 ${user.mustChangePassword ? "" : "lg:grid-cols-2"}`}>
         {/* Profile details */}
-        <Card>
+        <Card hidden={user.mustChangePassword === true}>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <UserCog className="size-4 text-primary" aria-hidden="true" />

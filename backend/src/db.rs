@@ -17,6 +17,15 @@ pub async fn create_pool(database_url: &str) -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
+pub async fn upgrade_user_schema(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        r#"ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT false"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::max_connections;

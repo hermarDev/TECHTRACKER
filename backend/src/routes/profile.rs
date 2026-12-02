@@ -78,6 +78,7 @@ async fn get_profile(
         "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
         "batchId": row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
         "requiredHours": row.try_get::<f64,_>("requiredHours").unwrap_or(100.0),
+        "mustChangePassword": auth.must_change_password(),
         "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     });
     Ok(Json(json!({"user": user})))
@@ -216,11 +217,13 @@ async fn change_password(
         ));
     }
     let new_hash = hash_password_async(input.new_password).await?;
-    let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2 RETURNING \"tokenVersion\"")
+    let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2 AND \"tokenVersion\"=$3 RETURNING \"tokenVersion\"")
         .bind(&new_hash)
         .bind(&auth.0.sub)
-        .fetch_one(&state.db)
-        .await?;
+        .bind(auth.0.token_version)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
     let token_version: i32 = updated_row.try_get("tokenVersion")?;
     let mut refreshed_payload = auth.0.clone();
     refreshed_payload.token_version = token_version;

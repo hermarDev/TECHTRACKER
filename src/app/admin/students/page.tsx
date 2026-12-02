@@ -15,6 +15,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ResetPasswordDialog } from "@/components/shell/ResetPasswordDialog";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
@@ -118,6 +119,7 @@ export default function AdminStudentsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = React.useState<Student | null>(null);
+  const [resetTarget, setResetTarget] = React.useState<Student | null>(null);
   const [manageTarget, setManageTarget] = React.useState<Student | null>(null);
   const [manageStatus, setManageStatus] = React.useState<string>("ACTIVE");
   const [manageProgram, setManageProgram] = React.useState<string>("");
@@ -446,6 +448,11 @@ export default function AdminStudentsPage() {
           {student.status === "PENDING_VERIFICATION" && (
             <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
               <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}
+            </Button>
+          )}
+          {user?.role === "SUPERADMIN" && (
+            <Button type="button" variant="outline" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setResetTarget(student)}>
+              Reset password
             </Button>
           )}
           <DropdownMenu>
@@ -853,6 +860,10 @@ export default function AdminStudentsPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {user?.role === "SUPERADMIN" && resetTarget && (
+        <ResetPasswordDialog target={resetTarget} onClose={() => setResetTarget(null)} />
+      )}
 
       <Dialog open={manageTarget !== null} onOpenChange={(open) => { if (!open && !manageBusy) setManageTarget(null); }}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">

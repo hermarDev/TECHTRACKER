@@ -110,6 +110,10 @@ fn escalation_notification_link(role: &str) -> &'static str {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/superadmin/overview", get(overview))
+        .route(
+            "/api/superadmin/users/:id/reset-password",
+            post(reset_user_password),
+        )
         .route("/api/superadmin/audit", get(audit))
         .route("/api/superadmin/audit/export", get(audit_export))
         .route(
@@ -1709,8 +1713,7 @@ async fn admins_create(
         || b.email.len() > 254
         || b.full_name.trim().chars().count() < 2
         || b.full_name.trim().chars().count() > 120
-        || b.password.len() < 8
-        || b.password.len() > 128
+        || !crate::validation::is_valid_password_length(&b.password)
         || b.phone
             .as_deref()
             .is_some_and(|value| value.chars().count() > 40)
@@ -1733,7 +1736,7 @@ async fn admins_create(
     }
     let id = Uuid::new_v4().to_string();
     let hash = crate::auth::hash_password_async(b.password).await?;
-    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0)")
+    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
         .bind(&id).bind(&email).bind(&hash).bind(b.full_name.trim()).bind(b.phone.as_deref()).bind(b.program.as_deref()).bind(b.section.as_deref()).execute(&state.db).await?;
     crate::audit::write_audit_log(
         &state,
@@ -1746,6 +1749,105 @@ async fn admins_create(
     .await?;
     let created = sqlx::query("SELECT id,\"fullName\",email,role::text,status::text,\"createdAt\"::timestamptz FROM \"User\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok((StatusCode::CREATED, Json(json!({"admin": {"id": created.try_get::<String,_>("id")?, "fullName": created.try_get::<String,_>("fullName")?, "email": created.try_get::<String,_>("email")?, "role": created.try_get::<String,_>("role")?, "status": created.try_get::<String,_>("status")?, "createdAt": created.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339()}}))).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResetUserPasswordInput {
+    temporary_password: String,
+}
+
+fn validate_temporary_password(password: &str) -> Result<()> {
+    if !crate::validation::is_valid_password_length(password) {
+        return Err(AppError::BadRequest(
+            "Temporary password must be at least 8 characters and no more than 72 UTF-8 bytes"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn require_resettable_role(role: &str) -> Result<()> {
+    if !matches!(role, "ADMIN" | "STUDENT") {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn reset_user_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(input): Json<ResetUserPasswordInput>,
+) -> Result<Json<serde_json::Value>> {
+    require_sa(&auth)?;
+    validate_temporary_password(&input.temporary_password)?;
+
+    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE id=$1"#)
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    require_resettable_role(&role)?;
+
+    let hash = crate::auth::hash_password_async(input.temporary_password).await?;
+    let mut tx = state.db.begin().await?;
+    let target = sqlx::query(
+        r#"UPDATE "User"
+           SET "passwordHash"=$1, "mustChangePassword"=true, "tokenVersion"="tokenVersion"+1,
+               "failedLoginCount"=0, "lockedUntil"=NULL, "updatedAt"=NOW()
+           WHERE id=$2 AND role IN ('ADMIN', 'STUDENT')
+           RETURNING email, role::text"#,
+    )
+    .bind(&hash)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Conflict(
+        "Target account changed. Refresh and try again.".into(),
+    ))?;
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "AUTH_TEMPORARY_PASSWORD_SET",
+        "User",
+        &id,
+        json!({
+            "email": target.try_get::<String, _>("email")?,
+            "role": target.try_get::<String, _>("role")?,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "message": "Temporary password set. User must change it on next sign-in."
+    })))
+}
+
+#[cfg(test)]
+mod reset_user_password_tests {
+    use super::*;
+
+    #[test]
+    fn only_coordinator_and_student_passwords_can_be_reset() {
+        assert!(matches!(
+            require_resettable_role("SUPERADMIN"),
+            Err(AppError::Forbidden)
+        ));
+        assert!(require_resettable_role("ADMIN").is_ok());
+        assert!(require_resettable_role("STUDENT").is_ok());
+    }
+
+    #[test]
+    fn temporary_password_requires_eight_characters_and_at_most_seventy_two_bytes() {
+        assert!(validate_temporary_password("1234567").is_err());
+        assert!(validate_temporary_password("12345678").is_ok());
+        assert!(validate_temporary_password(&"é".repeat(7)).is_err());
+        assert!(validate_temporary_password(&"é".repeat(36)).is_ok());
+        assert!(validate_temporary_password(&"é".repeat(37)).is_err());
+    }
 }
 
 async fn admins_patch(

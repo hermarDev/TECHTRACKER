@@ -46,6 +46,7 @@ export interface ShellUser {
   fullName: string;
   email: string;
   role: Role;
+  mustChangePassword?: boolean;
   studentIdNo?: string | null;
   section?: string | null;
 }
@@ -206,6 +207,7 @@ export function AppShell({
   }, [fetchNotifications, setUnread]);
 
   React.useEffect(() => {
+    if (user.mustChangePassword) return;
     const controller = new AbortController();
     refreshNotifications(controller.signal);
     const onVisibility = () => {
@@ -213,7 +215,7 @@ export function AppShell({
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [refreshNotifications]);
+  }, [refreshNotifications, user.mustChangePassword]);
 
   const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
     if (!item.isRead) {

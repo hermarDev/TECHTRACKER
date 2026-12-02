@@ -1,5 +1,6 @@
 "use client";
 
+import { FORCE_PASSWORD_CHANGE_PATH } from "@/components/shell/PasswordChangeGuard";
 import { PublicHeader } from "@/components/shell/PublicHeader";
 import * as React from "react";
 import Link from "next/link";
@@ -73,7 +74,7 @@ function LoginContent() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const body = (await res.json()) as { error?: string; user?: { role: string } };
+      const body = (await res.json()) as { error?: string; user?: { role: string; mustChangePassword?: boolean } };
       if (!res.ok || !body.user) {
         if (body.error?.toLowerCase().includes("email")) setEmailError(body.error);
         setMode("error");
@@ -83,7 +84,9 @@ function LoginContent() {
       }
       setMode("success");
       toast.success("Signed in successfully.");
-      router.replace(ROLE_PATH[body.user.role] ?? "/student");
+      router.replace(body.user.mustChangePassword === true
+        ? FORCE_PASSWORD_CHANGE_PATH
+        : (ROLE_PATH[body.user.role] ?? "/student"));
     } catch {
       setMode("error");
       setAlertMessage("Network error. Please check your connection and try again.");
