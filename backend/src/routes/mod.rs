@@ -41,6 +41,16 @@ pub fn router() -> Router<AppState> {
         .merge(files::router())
 }
 
+pub(crate) fn like_pattern(value: &str) -> String {
+    format!(
+        "%{}%",
+        value
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_")
+    )
+}
+
 pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let mut ps = page_size.unwrap_or(15);
@@ -88,13 +98,7 @@ pub(crate) async fn query_audit_logs(
         }
     }
     if let Some(search) = params.search.as_deref().filter(|value| !value.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
+        let pattern = like_pattern(search);
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND (a.action ILIKE ")
@@ -207,5 +211,15 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status": "error", "db": "error"})),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like_pattern;
+
+    #[test]
+    fn search_patterns_treat_wildcards_as_literal_text() {
+        assert_eq!(like_pattern("lab_%!"), "%lab!_!%!!%");
     }
 }
