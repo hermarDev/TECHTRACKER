@@ -127,10 +127,14 @@ async function assertAuthenticatedRoute(page: Page, route: string): Promise<void
 }
 
 test("public landing and auth entry have the required controls", async ({ page }) => {
+  if ((page.viewportSize()?.width ?? 1280) < 1024) {
+    await page.setViewportSize({ width: 320, height: 568 });
+  }
   await visit(page, "/");
   await expect(page.getByRole("heading", { name: /Track duty hours/i })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Sign in" }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Create student account" }).first()).toBeVisible();
+  await expect(page.locator('a[href="/login"]')).toHaveCount(1);
+  await expect(page.getByRole("banner").getByRole("link", { name: "Sign in", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("link", { name: "Create student account", exact: true })).toBeVisible();
   await assertNoHorizontalOverflow(page, "/");
 
   await visit(page, "/login");
@@ -422,13 +426,15 @@ test("SuperAdmin Overview is the default, removed tabs stay absent, and Messages
       await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
     }
   } else {
-    await expect(page.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tab", { name: "Batches", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("tab", { name: "Alerts", exact: true })).toHaveCount(0);
+    const sidebar = page.getByRole("navigation", { name: "Primary navigation" });
+    await expect(page.getByRole("tablist")).toHaveCount(0);
+    await expect(sidebar.getByRole("link", { name: "Overview", exact: true })).toHaveAttribute("aria-current", "page");
     for (const tabName of tabNames) {
-      const tab = page.getByRole("tab", { name: new RegExp(tabName, "i") });
-      await expect(tab).toBeVisible();
-      await tab.click();
+      const sidebarName = tabName === "Audit Log" ? "Audit Trail" : tabName;
+      const link = sidebar.getByRole("link", { name: sidebarName, exact: true });
+      await link.click();
+      await expect(link).toHaveAttribute("aria-current", "page");
+      await expect(page.getByRole("heading", { name: tabName, exact: true, level: 1 })).toBeVisible();
       await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
     }
   }

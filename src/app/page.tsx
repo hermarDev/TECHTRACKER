@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, ClipboardCheck, Clock, GraduationCap, Laptop, LogIn, UserPlus } from "lucide-react";
+import { ArrowRight, ClipboardCheck, Clock, GraduationCap, Laptop, UserPlus } from "lucide-react";
 import { PublicHeader } from "@/components/shell/PublicHeader";
 import { buttonVariants } from "@/components/ui/button";
 import { getBackendSession } from "@/lib/backend-session";
@@ -35,17 +35,10 @@ export default async function Home() {
                 A single portal for verified duty hours, technical tasks, and
                 room-by-unit laboratory condition audits — bounded strictly by college policy.
               </p>
-              <div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
+              <div className="mt-8">
                 <Link href="/register" className={cn(buttonVariants({ size: "lg" }), "w-full gap-2 sm:w-auto")}>
                   <UserPlus className="size-4" aria-hidden="true" />
                   <span>Create student account</span>
-                </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex min-h-11 items-center justify-center gap-2 text-sm font-medium text-primary underline-offset-4 hover:underline sm:w-auto"
-                >
-                  <LogIn className="size-4" aria-hidden="true" />
-                  <span>Already registered? Sign in</span>
                 </Link>
               </div>
               <p className="mt-6 text-xs text-muted-foreground">

@@ -6,15 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   ArrowRight,
-  CalendarClock,
   CircleAlert,
   FileDown,
-  Gavel,
-  Laptop,
-  ScrollText,
-  Shield,
-  SlidersHorizontal,
-  UserCog,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 
@@ -31,17 +24,16 @@ import { KeyValue } from "@/components/shell/KeyValue";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const TAB_META = [
-  { value: "overview", label: "Overview", icon: Shield },
-  { value: "live-duty", label: "Live Duty", icon: CalendarClock },
-  { value: "admins", label: "Coordinators", icon: UserCog },
-  { value: "escalations", label: "Escalations", icon: Gavel },
-  { value: "config", label: "Policies & Rules", icon: SlidersHorizontal },
-  { value: "rooms", label: "Lab Rooms", icon: Laptop },
-  { value: "audit", label: "Audit Log", icon: ScrollText },
+  { value: "overview", label: "Overview" },
+  { value: "live-duty", label: "Live Duty" },
+  { value: "admins", label: "Coordinators" },
+  { value: "escalations", label: "Escalations" },
+  { value: "config", label: "Policies & Rules" },
+  { value: "rooms", label: "Lab Rooms" },
+  { value: "audit", label: "Audit Log" },
 ] as const;
 
 type TabValue = (typeof TAB_META)[number]["value"];
@@ -178,30 +170,40 @@ function SuperAdminContent() {
   };
 
   const activeMeta = TAB_META.find((meta) => meta.value === tab) ?? TAB_META[0];
-  const attentionItems = [
+  const attentionGroups = [
     {
-      label: "Open escalations",
-      value: overview ? openEscalationsCount : "—",
-      hint: "Flagged attendance and task rulings awaiting review",
-      href: "/superadmin?tab=escalations",
+      title: "Work queues",
+      items: [
+        {
+          label: "Open escalations",
+          value: overview ? openEscalationsCount : "—",
+          hint: "Flagged attendance and task rulings awaiting review",
+          href: "/superadmin?tab=escalations",
+        },
+        {
+          label: "Prior-day open sessions",
+          value: overview?.priorDayOpenCount ?? "—",
+          hint: "Unclosed attendance logs from earlier Manila dates",
+          href: "/superadmin?tab=live-duty",
+        },
+      ],
     },
     {
-      label: "Prior-day open sessions",
-      value: overview?.priorDayOpenCount ?? "—",
-      hint: "Unclosed attendance logs from earlier Manila dates",
-      href: "/superadmin?tab=live-duty",
-    },
-    {
-      label: "Personal unread notifications",
-      value: overview?.personalUnreadNotifications ?? unread,
-      hint: "Unread items in your SuperAdmin inbox",
-      href: "/notifications",
-    },
-    {
-      label: "System-wide unread alerts (all users)",
-      value: overview?.systemUnreadNotifications ?? overview?.unreadNotifications ?? "—",
-      hint: "Institution-wide unread notifications across all accounts",
-      href: "/notifications",
+      title: "Notification totals",
+      items: [
+        {
+          label: "Personal unread notifications",
+          value: overview?.personalUnreadNotifications ?? unread,
+          hint: "Unread items in your SuperAdmin inbox",
+          href: "/notifications",
+        },
+        {
+          label: "System-wide unread alerts (all users)",
+          value: overview?.systemUnreadNotifications ?? overview?.unreadNotifications ?? "—",
+          hint: "Institution-wide unread notifications across all accounts",
+          href: "/notifications",
+        },
+      ],
     },
   ];
 
@@ -236,23 +238,6 @@ function SuperAdminContent() {
           </Select>
         </div>
 
-        <Tabs
-          value={tab}
-          onValueChange={selectTab}
-        >
-          <TabsList className="hidden w-full max-w-full justify-start overflow-x-auto whitespace-nowrap lg:flex">
-            {TAB_META.map((meta) => {
-              const Icon = meta.icon;
-              return (
-                <TabsTrigger key={meta.value} value={meta.value} className="min-h-11 lg:min-h-9 shrink-0 px-3">
-                  <Icon className="size-4" />
-                  {meta.label}
-                </TabsTrigger>
-              );
-            })}
-          </TabsList>
-        </Tabs>
-
         {tab === "overview" ? (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
             <SectionCard
@@ -266,7 +251,14 @@ function SuperAdminContent() {
               }
             >
               <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-                {summaryCards.map((metric) => <KeyValue key={metric.label} label={metric.label} value={metric.value ?? "—"} valueClassName="font-mono tabular-ledger" />)}
+                {summaryCards.map((metric) => (
+                  <KeyValue
+                    key={metric.label}
+                    label={metric.label}
+                    value={metric.value ?? "—"}
+                    valueClassName="font-mono text-2xl font-semibold tabular-ledger sm:text-3xl"
+                  />
+                ))}
               </dl>
             </SectionCard>
 
@@ -274,22 +266,29 @@ function SuperAdminContent() {
               title="Requires attention"
               description="Actionable governance queues and scoped notification totals."
             >
-              <div className="grid gap-3 sm:grid-cols-2">
-                {attentionItems.map((item) => (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    className="flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border bg-card p-4 shadow-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold">{item.label}</p>
-                      <p className="text-xs text-muted-foreground">{item.hint}</p>
+              <div className="grid gap-5 sm:grid-cols-2">
+                {attentionGroups.map((group) => (
+                  <div key={group.title}>
+                    <h3 className="mb-3 text-sm font-semibold">{group.title}</h3>
+                    <div className="grid gap-3">
+                      {group.items.map((item) => (
+                        <Link
+                          key={item.label}
+                          href={item.href}
+                          className="flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border bg-card p-4 shadow-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold">{item.label}</p>
+                            <p className="text-xs text-muted-foreground">{item.hint}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono text-xl font-semibold tabular-ledger">{item.value}</span>
+                            <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                          </div>
+                        </Link>
+                      ))}
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono text-xl font-semibold tabular-ledger">{item.value}</span>
-                      <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
-                    </div>
-                  </Link>
+                  </div>
                 ))}
               </div>
             </SectionCard>
