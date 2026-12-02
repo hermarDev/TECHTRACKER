@@ -200,9 +200,9 @@ export default function AdminLogsPage() {
     <AppShell
       user={user}
       title="Activity Logs"
-      subtitle="Search role-scoped changes across tasks, inspections, and administration."
+      subtitle="Search role-scoped changes across tasks, inspections, and administration"
     >
-      <SectionCard title="Audit trail" description="Search role-scoped changes across tasks, inspections, and administration." contentClassName="space-y-4">
+      <SectionCard title="Audit trail" description="Search role-scoped changes across tasks, inspections, and administration" contentClassName="space-y-4">
         {error && (
           <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
             <CircleAlert />
@@ -214,7 +214,7 @@ export default function AdminLogsPage() {
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
-            searchPlaceholder="Search action, entity, or actor..."
+            searchPlaceholder="Search action, entity, or actor"
             searchLabel="Search activity logs by action, entity, or actor"
             filters={(
               <>
@@ -264,7 +264,7 @@ export default function AdminLogsPage() {
           <EmptyState
             kind={search || entityType || action ? "filtered" : "empty"}
             title={search || entityType || action ? "No activity logs match these filters" : "No activity logs yet"}
-            description="Change or clear filters to see other activity."
+            description="Change or clear filters to see other activity"
           />
         ) : (
           <>

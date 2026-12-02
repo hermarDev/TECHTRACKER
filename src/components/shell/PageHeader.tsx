@@ -18,7 +18,7 @@ export function PageHeader({ title, description, action, className }: PageHeader
       className={cn("mb-6 flex flex-wrap items-end justify-between gap-4", className)}
     >
       <div className="min-w-0">
-        <h1 id={titleId} data-testid="page-header-title" className="text-2xl font-bold tracking-tight text-foreground lg:text-[28px]">
+        <h1 id={titleId} data-testid="page-header-title" className="text-2xl font-semibold tracking-tight text-foreground lg:text-[28px]">
           {title}
         </h1>
         {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}

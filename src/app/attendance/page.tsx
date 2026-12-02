@@ -5,6 +5,9 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { ResponsiveTable } from "@/components/shell/ResponsiveTable";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
@@ -139,12 +142,11 @@ export default function AttendancePage() {
           sessionCount={total}
         />
 
-        <section aria-labelledby="attendance-history-heading" className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5">
-          <header className="mb-4">
-            <h2 id="attendance-history-heading" className="text-base font-semibold">Attendance history</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Server-recorded shift times and coordinator review status.</p>
-          </header>
-
+        <SectionCard
+          title="Attendance history"
+          description="Server-recorded shift times and coordinator review status."
+          contentClassName="space-y-4"
+        >
           {isLoading ? (
             <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
               <Loader2 className="size-5 animate-spin" aria-hidden="true" /> Loading records…
@@ -156,41 +158,78 @@ export default function AttendancePage() {
                 Retry
               </button>
             </div>
-          ) : items.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">No attendance records yet.</p>
           ) : (
             <>
-              <div className="divide-y divide-border">
-                {items.map((item) => (
-                  <article key={item.id} className="grid min-w-0 gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{formatMandaueDate(item.shiftDate)}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {item.schedule?.label ? item.schedule.label + " · " : ""}
+              <ResponsiveTable
+                caption="Attendance history"
+                rows={items}
+                getRowKey={(item) => item.id}
+                columns={[
+                  {
+                    key: "shift",
+                    header: "Shift",
+                    mobileLabel: "Shift",
+                    rowHeader: true,
+                    render: (item) => (
+                      <div className="min-w-0">
+                        <p className="font-medium">{formatMandaueDate(item.shiftDate)}</p>
+                        {item.schedule?.label && <p className="text-xs text-muted-foreground">{item.schedule.label}</p>}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "time",
+                    header: "Time in / out",
+                    mobileLabel: "Time in / out",
+                    render: (item) => (
+                      <span className="text-xs text-muted-foreground">
                         {formatMandaueDateTime(item.timeIn)}
                         {item.timeOut ? " – " + formatMandaueDateTime(item.timeOut) : " · Awaiting Time-Out"}
-                      </p>
-                    </div>
-                    <p className="text-sm tabular-ledger text-muted-foreground">
-                      {item.timeOut ? item.recordedHours.toFixed(2) + " hrs recorded" : "In progress"}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={item.status} />
-                      {item.isIrregular && <StatusBadge status="IRREGULAR" />}
-                    </div>
-                  </article>
-                ))}
-              </div>
-              <DataTablePagination
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={(nextPage) => { setIsLoading(true); setPage(nextPage); }}
-                onPageSizeChange={(size) => { setIsLoading(true); setPageSize(size); setPage(1); }}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "recordedHours",
+                    header: "Recorded hours",
+                    mobileLabel: "Recorded",
+                    render: (item) => (
+                      <span className="text-sm tabular-ledger text-muted-foreground">
+                        {item.timeOut ? item.recordedHours.toFixed(2) + " hrs recorded" : "In progress"}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "Review status",
+                    mobileLabel: "Status",
+                    render: (item) => (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge status={item.status} />
+                        {item.isIrregular && <StatusBadge status="IRREGULAR" />}
+                      </div>
+                    ),
+                  },
+                ]}
+                emptyState={
+                  <EmptyState
+                    kind="empty"
+                    title="No attendance records yet"
+                    description="Server-recorded duty shifts will appear here."
+                  />
+                }
               />
+              {items.length > 0 && (
+                <DataTablePagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={total}
+                  onPageChange={(nextPage) => { setIsLoading(true); setPage(nextPage); }}
+                  onPageSizeChange={(size) => { setIsLoading(true); setPageSize(size); setPage(1); }}
+                />
+              )}
             </>
           )}
-        </section>
+        </SectionCard>
       </div>
     </AppShell>
   );

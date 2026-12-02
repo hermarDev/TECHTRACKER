@@ -34,8 +34,10 @@ export function PublicHeader({
           </div>
         </Link>
 
-        <nav aria-label="Account entry" className="flex items-center gap-2.5">
-          <ThemeToggle />
+        <nav aria-label="Account entry" className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="[&>div>button+button]:hidden sm:[&>div>button+button]:inline-flex">
+            <ThemeToggle />
+          </div>
           {sessionRole ? (
             <Link
               href={roleDashboardPath(sessionRole)}

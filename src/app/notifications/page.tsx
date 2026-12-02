@@ -8,6 +8,7 @@ import { ArrowRight, BellRing, CheckCheck, CheckCircle2, CircleAlert } from "luc
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { Button } from "@/components/ui/button";
@@ -342,9 +343,20 @@ export default function NotificationsPage() {
           ) : isLoading ? (
             <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading notifications…</p>
           ) : visible.length === 0 ? (
-            <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">
-              {notificationFilter === "UNREAD" ? "No unread notifications — you are all caught up." : notificationFilter === "ALL" ? "No notifications yet. Activity notices will appear here as your duty records are processed." : `No ${notificationFilter.toLowerCase()} notifications.`}
-            </p>
+            <EmptyState
+              kind={notificationFilter === "ALL" ? "empty" : "filtered"}
+              title={notificationFilter === "UNREAD"
+                ? "No unread notifications"
+                : notificationFilter === "ALL"
+                  ? "No notifications yet"
+                  : `No ${notificationFilter.toLowerCase()} notifications`}
+              description={notificationFilter === "UNREAD"
+                ? "You are all caught up."
+                : notificationFilter === "ALL"
+                  ? "Activity notices will appear here as your duty records are processed."
+                  : "Change or clear the notification filter to see other activity."}
+              className="rounded-xl border border-border bg-card shadow-xs"
+            />
           ) : (
             groupedVisible.map((group) => (
               <section key={group.title} aria-labelledby={`notifications-${group.title.toLowerCase()}-heading`} className="grid gap-2">

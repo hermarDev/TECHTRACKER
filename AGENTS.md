@@ -17,3 +17,8 @@ Before modifying any frontend route, shared component, or backend contract:
 3. Reuse shared primitives documented in [docs/ux/contracts/SHARED_COMPONENTS.md](./docs/ux/contracts/SHARED_COMPONENTS.md) (`PageHeader`, `SectionCard`, `StatusBadge`, `EmptyState`, `KeyValue`, `ResponsiveTable`, `DataTableToolbar`, `DataTablePagination`, `StickyActionBar`, `ConfirmDialog`, `SmartDutyClock`) instead of hand-rolling headers, tables, or empty states.
 4. Preserve additive API contracts in [docs/ux/contracts/API_CHANGES.md](./docs/ux/contracts/API_CHANGES.md) and RBAC rules (coordinator batch/room isolation; `INTERNAL_STAFF_ONLY` remarks hidden from students).
 5. Run the full verification checklist in `UX_GUIDELINES.md` (`lint`, `typecheck`, `npm test`, `npm run build`, `cargo test`, `cargo clippy`, `npx playwright test --workers=1`) before completing work.
+
+## Second Brain
+
+- Before major work: run `big-brain search techtracker`.
+- After major work: publish a handoff via `big-brain handoff techtracker <file.json>`.

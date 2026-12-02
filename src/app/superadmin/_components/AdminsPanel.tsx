@@ -184,14 +184,14 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       header: "Actions",
       render: (admin) => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" onClick={() => {
+          <Button type="button" variant="outline" size="sm" className="min-h-11 lg:min-h-9" onClick={() => {
             setEditing(admin);
             setEditDraft({ fullName: admin.fullName, email: admin.email, phone: admin.phone ?? "" });
             setEditError(null);
           }}>
             <Pencil className="size-4" />Edit
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setPendingToggle(admin)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setPendingToggle(admin)}>
             <Power className="size-4" />{admin.status === "ACTIVE" ? "Deactivate" : "Activate"}
           </Button>
         </div>
@@ -202,10 +202,10 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="flex items-center gap-2 text-base font-semibold">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
           <UserCog className="size-4 text-muted-foreground" />
           Coordinator (Admin) accounts
-        </h3>
+        </h2>
       </div>
 
       <DataTableToolbar

@@ -8,6 +8,7 @@ import { ArrowRight, Calendar, Check, ClipboardCheck, Loader2, Plus, X } from "l
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { ResponsiveTable } from "@/components/shell/ResponsiveTable";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
@@ -396,9 +397,9 @@ export default function TasksPage() {
                     Record technical work you completed outside a coordinator assignment.
                   </DialogDescription>
                 </DialogHeader>
-                <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
-                    <div className="grid gap-1.5">
+                <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 sm:px-6">
+                    <div className="grid gap-2">
                       <Label htmlFor="self-task-preset">Use a task preset</Label>
                       <Select items={taskTemplates.map((template, index) => ({ value: String(index), label: template.title }))} value={selfTaskPreset || null} onValueChange={(value) => {
                         setSelfTaskPreset(value ?? "");
@@ -412,11 +413,11 @@ export default function TasksPage() {
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="grid gap-1.5">
+                      <div className="grid gap-2">
                         <Label htmlFor="self-task-title">Task title <span className="text-destructive">*</span></Label>
                         <Input ref={titleInputRef} id="self-task-title" name="title" required maxLength={160} className="min-h-11" value={selfTask.title} onChange={(event) => setSelfTask({ title: event.target.value })} />
                       </div>
-                      <div className="grid gap-1.5">
+                      <div className="grid gap-2">
                         <Label htmlFor="self-task-category">Category <span className="text-destructive">*</span></Label>
                         <Select items={taskCategories.map((category) => ({ value: category, label: category }))} value={selfTask.category || null} onValueChange={(value) => setSelfTask({ category: value ?? "" })} disabled={taskCategories.length === 0}>
                           <SelectTrigger ref={categoryTriggerRef} id="self-task-category" aria-label="Task category" aria-required="true" className="min-h-11"><SelectValue placeholder={taskCategories.length ? "Choose a category" : "No categories configured"} /></SelectTrigger>
@@ -425,7 +426,7 @@ export default function TasksPage() {
                       </div>
                     </div>
 
-                    <div className="grid gap-1.5">
+                    <div className="grid gap-2">
                       <Label htmlFor="self-task-summary">Work summary <span className="text-destructive">*</span></Label>
                       <Textarea ref={summaryInputRef} id="self-task-summary" name="summary" required maxLength={4000} rows={4} className="min-h-24" value={selfTask.summary} onChange={(event) => setSelfTask({ summary: event.target.value })} placeholder="Describe the work completed and its outcome." />
                     </div>
@@ -463,7 +464,7 @@ export default function TasksPage() {
                         <span className="inline-flex min-w-0 items-center gap-2"><Plus className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0">Add location or workstation</span><span className="shrink-0 text-xs text-muted-foreground">Optional</span></span>
                       </Button>
                       {showLocationOptions && <div id="self-task-location-options" className="grid gap-4 sm:grid-cols-2">
-                        <div className="grid gap-1.5">
+                        <div className="grid gap-2">
                           <Label htmlFor="self-task-room">Lab room or location</Label>
                           {rooms.length > 0 ? <>
                             <Select items={[...rooms.map((room) => ({ value: room.id, label: `${room.name} — ${room.building}` })), { value: OTHER_ROOM, label: "Other location" }]} value={roomSelection || null} onValueChange={(value) => setRoomSelection(value ?? "")}>
@@ -473,34 +474,35 @@ export default function TasksPage() {
                             {roomSelection === OTHER_ROOM && <Input aria-label="Other lab location" value={otherTargetLab} className="min-h-11" onChange={(event) => setOtherTargetLab(event.target.value)} maxLength={120} placeholder="Enter lab or work location" />}
                           </> : <Input id="self-task-room" name="targetLab" value={otherTargetLab} className="min-h-11" onChange={(event) => setOtherTargetLab(event.target.value)} maxLength={120} placeholder="Enter lab or work location" />}
                         </div>
-                        <div className="grid gap-1.5"><Label htmlFor="self-task-units">Workstation or area</Label><Input id="self-task-units" name="targetUnits" value={targetUnits} className="min-h-11" onChange={(event) => setTargetUnits(event.target.value)} maxLength={500} placeholder="For example, PC-12 or networking area" /></div>
+                        <div className="grid gap-2"><Label htmlFor="self-task-units">Workstation or area</Label><Input id="self-task-units" name="targetUnits" value={targetUnits} className="min-h-11" onChange={(event) => setTargetUnits(event.target.value)} maxLength={500} placeholder="For example, PC-12 or networking area" /></div>
                       </div>}
                     </section>
 
-                    <section className="grid gap-2 border-t border-border pt-3">
+                    <section className="grid min-w-0 gap-2 border-t border-border pt-3">
                       <Button type="button" variant="outline" className="min-h-11 w-full justify-start whitespace-normal text-left" aria-expanded={showTeammateOptions} aria-controls="self-task-teammate-options" onClick={() => setShowTeammateOptions((open) => !open)}>
                         <span className="inline-flex min-w-0 items-center gap-2"><Plus className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0">Add teammates</span><span className="shrink-0 text-xs text-muted-foreground">{teammateIds.length ? `${teammateIds.length} selected` : "Optional"}</span></span>
                       </Button>
-                      {showTeammateOptions && <div id="self-task-teammate-options" className="grid gap-3">
+                      {showTeammateOptions && <div id="self-task-teammate-options" className="grid min-w-0 gap-3">
                         {teammateIds.length > 0 && <ul className="flex flex-wrap gap-2" aria-label="Selected teammates">{teammateIds.map((id) => {
                           const teammate = batchmates.find((batchmate) => batchmate.id === id);
                           if (!teammate) return null;
                           return <li key={id} className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border bg-muted/40 pl-3 pr-1 text-sm">{teammate.fullName}<Button type="button" variant="ghost" className="min-h-11 min-w-11 rounded-full px-0" aria-label={`Remove ${teammate.fullName}`} onClick={() => updateTeammateIds((current) => current.filter((teammateId) => teammateId !== id))}><X className="size-4" aria-hidden="true" /></Button></li>;
                         })}</ul>}
-                        <Input value={teammateSearch} onChange={(event) => setTeammateSearch(event.target.value)} placeholder="Search teammates…" aria-label="Search teammates" className="min-h-11" />
-                        {visibleBatchmates.length === 0 ? <p className="text-sm text-muted-foreground">No teammates match this search.</p> : <fieldset className="grid max-h-52 gap-1 overflow-y-auto rounded-lg border border-border p-2 sm:grid-cols-2"><legend className="sr-only">Choose teammates</legend>
-                          {visibleBatchmates.map((batchmate) => <label key={batchmate.id} className="flex min-h-11 items-center gap-2 rounded-md px-2 text-sm">
-                            <input type="checkbox" name="teammateIds" value={batchmate.id} disabled={!batchmate.onDuty} checked={teammateIds.includes(batchmate.id)} onChange={(event) => updateTeammateIds((current) => event.target.checked ? [...current, batchmate.id] : current.filter((id) => id !== batchmate.id))} className="size-4 accent-primary" />
-                            <span className="min-w-0 flex-1 truncate">{batchmate.fullName}</span>{!batchmate.onDuty && <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">Offline</span>}
+                        <Input value={teammateSearch} onChange={(event) => setTeammateSearch(event.target.value)} placeholder="Search teammates…" aria-label="Search teammates" className="min-h-11 w-full min-w-0" />
+                        {visibleBatchmates.length === 0 ? <EmptyState kind="filtered" title="No teammates match this search" /> : <fieldset className="grid max-h-52 min-w-0 gap-1 overflow-y-auto overflow-x-hidden rounded-lg border border-border p-2 sm:grid-cols-2">
+                          <legend className="sr-only">Choose teammates</legend>
+                          {visibleBatchmates.map((batchmate) => <label key={batchmate.id} className="flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 text-sm">
+                            <input type="checkbox" name="teammateIds" value={batchmate.id} disabled={!batchmate.onDuty} checked={teammateIds.includes(batchmate.id)} onChange={(event) => updateTeammateIds((current) => event.target.checked ? [...current, batchmate.id] : current.filter((id) => id !== batchmate.id))} className="size-4 shrink-0 accent-primary" />
+                            <span className="min-w-0 flex-1 truncate">{batchmate.fullName}</span>{!batchmate.onDuty && <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">Offline</span>}
                           </label>)}
                         </fieldset>}
                       </div>}
                     </section>
                   </div>
-                  <DialogFooter className="mx-0 mb-0 flex-col shrink-0 items-center rounded-b-xl border-t border-border bg-card px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:flex-row sm:px-6">
-                    <span className="mr-auto min-h-11 self-center text-xs text-muted-foreground" role="status">{selfTaskDraft.isDirty ? "Draft saved on this device" : "Draft"}</span>
-                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsSelfTaskDialogOpen(false)}>Cancel</Button>
-                    <Button type="submit" className="min-h-11" disabled={isSelfTaskSubmitting}>
+                  <DialogFooter className="mx-0 mb-0 flex-col shrink-0 items-stretch gap-2 rounded-b-xl border-t border-border bg-card px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:flex-row sm:items-center sm:px-6">
+                    <span className="text-xs text-muted-foreground sm:mr-auto" role="status">{selfTaskDraft.isDirty ? "Draft saved on this device" : "Draft"}</span>
+                    <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => setIsSelfTaskDialogOpen(false)}>Cancel</Button>
+                    <Button type="submit" className="min-h-11 w-full sm:w-auto" disabled={isSelfTaskSubmitting}>
                       {isSelfTaskSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
                       {isSelfTaskSubmitting ? "Submitting…" : "Submit task"}
                     </Button>
@@ -535,7 +537,7 @@ export default function TasksPage() {
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
-            searchPlaceholder="Search tasks..."
+            searchPlaceholder="Search tasks"
             filters={(
               <>
                 <Select
@@ -599,7 +601,11 @@ export default function TasksPage() {
               </Button>
             </div>
           ) : tasks.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">No tasks found.</div>
+            <EmptyState
+              kind={search.trim() || statusFilter || workflowTab !== "ALL" || originFilter !== "ALL" ? "filtered" : "empty"}
+              title={search.trim() || statusFilter || workflowTab !== "ALL" || originFilter !== "ALL" ? "No tasks match the current filters" : "No tasks found"}
+              description={search.trim() || statusFilter || workflowTab !== "ALL" || originFilter !== "ALL" ? "Change or clear the search and task filters." : "Assigned tasks will appear here."}
+            />
           ) : (
             <>
               <ResponsiveTable
@@ -621,7 +627,7 @@ export default function TasksPage() {
                   { key: "category", header: "Category", render: (task) => task.category },
                   {
                     key: "deadline",
-                    header: <span className="inline-flex items-center gap-1.5"><Calendar className="size-4" aria-hidden="true" />Due date</span>,
+                    header: <span className="inline-flex items-center gap-2"><Calendar className="size-4" aria-hidden="true" />Due date</span>,
                     mobileLabel: "Due date",
                     render: (task) => <span className="tabular-ledger">{formatSafeDate(task.deadline)}</span>,
                   },
@@ -638,7 +644,7 @@ export default function TasksPage() {
                     header: "Action",
                     render: (task) => {
                       const action = taskAction(taskStatus(task));
-                      return <Link href={`/tasks/${task.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{action}<ArrowRight className="size-4" aria-hidden="true" /></Link>;
+                      return <Link href={`/tasks/${task.id}`} className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{action}<ArrowRight className="size-4" aria-hidden="true" /></Link>;
                     },
                   },
                   { key: "origin", header: "Origin", render: (task) => <OriginBadge origin={task.origin} /> },

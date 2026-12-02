@@ -99,7 +99,7 @@ function LoginContent() {
       <main className="flex flex-1 flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-[480px] space-y-6">
           <div className="text-center">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
               Sign in to TechTracker
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
@@ -112,7 +112,7 @@ function LoginContent() {
               {displayedMode === "error" && (
                 <div
                   role="alert"
-                  className="mb-5 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                  className="mb-5 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
                 >
                   <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                   <span>{displayedAlert}</span>
@@ -121,7 +121,7 @@ function LoginContent() {
               {displayedMode === "success" && (
                 <div
                   role="status"
-                  className="mb-5 flex items-start gap-2.5 rounded-lg border border-success-surface/40 bg-success-surface/10 px-3.5 py-3 text-sm text-success"
+                  className="mb-5 flex items-start gap-3 rounded-lg border border-success-surface/40 bg-success-surface/10 px-4 py-3 text-sm text-success"
                 >
                   <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                   <span>{displayedAlert}</span>
@@ -153,7 +153,7 @@ function LoginContent() {
           </div>
 
           <div className="flex flex-col items-center gap-2 pt-1 text-xs text-muted-foreground">
-            <p className="flex items-center gap-1.5">
+            <p className="flex items-center gap-2">
               <ShieldCheck className="size-4" aria-hidden="true" />
               Accounts lock for 15 minutes after 5 failed sign-in attempts.
             </p>

@@ -22,7 +22,7 @@ interface DataTableToolbarProps {
 export function DataTableToolbar({
   search,
   onSearchChange,
-  searchPlaceholder = "Search...",
+  searchPlaceholder = "Search",
   searchLabel,
   filters,
   actions,

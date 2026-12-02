@@ -20,6 +20,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
@@ -499,7 +500,7 @@ export default function MessagesPage() {
               <AlertDescription>{error}</AlertDescription>
             </Alert>
             <div>
-              <Link href="/login" className={buttonVariants({ size: "sm" })}>
+              <Link href="/login" className={`${buttonVariants({ size: "sm" })} min-h-11`}>
                 Sign in
               </Link>
             </div>
@@ -592,7 +593,7 @@ export default function MessagesPage() {
         ? "Message your batchmates, Admin, or any SuperAdmin directly."
         : "Direct messages with students and staff, plus batch announcements."}
       actions={(
-        <Button type="button" size="sm" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
+        <Button type="button" size="sm" className="min-h-11" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
           <MessageSquarePlus className="size-4" />
           <span className="hidden sm:inline">New Conversation</span>
         </Button>
@@ -633,11 +634,14 @@ export default function MessagesPage() {
               </p>
             </div>
             {conversations.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                {me.role === "STUDENT"
-                  ? "No conversations yet. Start a direct message with your coordinator or a SuperAdmin."
-                  : "No conversations yet. Use “New Conversation” to start one."}
-              </p>
+              <EmptyState
+                kind="empty"
+                title="No conversations yet"
+                description={me.role === "STUDENT"
+                  ? "Start a direct message with your coordinator or a SuperAdmin."
+                  : "Use “New Conversation” to start one."}
+                className="px-4 py-6"
+              />
             ) : (
               <ul className="max-h-48 flex-1 divide-y divide-border overflow-y-auto lg:max-h-none">
                 {conversations.map((conversation) => (
@@ -668,14 +672,14 @@ export default function MessagesPage() {
                             {conversationLabel(conversation, me.id)}
                           </p>
                         </div>
-                        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs font-medium text-muted-foreground">
                           {conversation.type === "BATCH" ? "Batch" : "Direct"}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
                         {conversationPreview(conversation)}
                       </p>
-                      <p className="mt-0.5 text-[10px] tabular-ledger text-muted-foreground">
+                      <p className="mt-0.5 text-xs tabular-ledger text-muted-foreground">
                         {formatMandaueDateTime(conversation.updatedAt)}
                       </p>
                     </button>
@@ -750,14 +754,14 @@ export default function MessagesPage() {
                   <li className="text-sm text-muted-foreground" role="status">Loading messages…</li>
                 )}
                 {threadMessages.length === 0 && !isThreadLoading && !threadError && (
-                  <li className="text-sm text-muted-foreground">No messages in this thread yet.</li>
+                  <li><EmptyState kind="empty" title="No messages in this thread yet" /></li>
                 )}
                 {threadMessages.map((message) => {
                   const own = message.senderId === me.id;
                   return (
                     <li key={message.id} className={own ? "flex justify-end" : "flex justify-start"}>
                       <div
-                        className={`max-w-[85%] rounded-xl border p-3.5 ${
+                        className={`max-w-[85%] rounded-xl border p-4 ${
                           own ? "border-primary/25 bg-primary/10" : "border-border bg-muted/40"
                         }`}
                       >
@@ -783,7 +787,7 @@ export default function MessagesPage() {
                               })
                             }
                             aria-label={`Preview ${message.attachmentName ?? "image attachment"}`}
-                            className="mt-2 block w-fit cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="mt-2 block min-h-11 min-w-11 w-fit cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <img
                               src={`/api/files/${message.attachmentKey}`}
@@ -797,7 +801,7 @@ export default function MessagesPage() {
                             href={`/api/files/${message.attachmentKey}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
+                            className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
                           >
                             <Paperclip className="size-4" />
                             <span className="max-w-48 truncate">{message.attachmentName ?? "Attachment"}</span>
@@ -852,7 +856,7 @@ export default function MessagesPage() {
                     onClick={() => void sendToExisting()}
                     disabled={sending}
                     aria-label="Send message"
-                    className="size-10 shrink-0 rounded-lg"
+                    className="min-h-11 min-w-11 shrink-0 rounded-lg"
                   >
                     <Send className="size-4" />
                   </Button>
@@ -862,7 +866,7 @@ export default function MessagesPage() {
                 {attachment && (
                   <button
                     type="button"
-                    className="mt-1 text-xs text-muted-foreground underline underline-offset-2"
+                    className="mt-1 inline-flex min-h-11 min-w-11 items-center text-xs text-muted-foreground underline underline-offset-2"
                     onClick={() => setAttachment(null)}
                   >
                     Remove selected attachment
@@ -891,7 +895,7 @@ export default function MessagesPage() {
 
           <div className="grid gap-4">
               {canAnnounceToBatches && (
-              <div className="grid gap-1.5">
+              <div className="grid gap-2">
                 <Label htmlFor="picker-mode">Recipients</Label>
                 <Select
                   items={[
@@ -913,7 +917,7 @@ export default function MessagesPage() {
               )}
 
               {effectivePickerMode === "BATCH" ? (
-                <div className="grid gap-1.5">
+                <div className="grid gap-2">
                   <Label htmlFor="picker-batch">Duty batch</Label>
                   <Select
                     items={[
@@ -952,7 +956,7 @@ export default function MessagesPage() {
                 </div>
               ) : (
                 <div className="grid gap-2">
-                  <search className="grid gap-1.5">
+                  <search className="grid gap-2">
                     <Label htmlFor="picker-contact-search">Search contacts</Label>
                     <Input
                       id="picker-contact-search"
@@ -966,12 +970,14 @@ export default function MessagesPage() {
                       spellCheck={false}
                     />
                   </search>
-                  <fieldset className="grid max-h-48 gap-1.5 overflow-y-auto rounded-md border border-input p-2">
+                  <fieldset className="grid max-h-48 gap-2 overflow-y-auto rounded-md border border-input p-2">
                     <legend className="px-1 text-xs text-muted-foreground">Recipients</legend>
                     {filteredPickerContacts.length === 0 && (
-                      <p className="p-2 text-sm text-muted-foreground">
-                        {contactSearch ? "No contacts match your search." : "No eligible contacts available."}
-                      </p>
+                      <EmptyState
+                        kind={contactSearch ? "filtered" : "empty"}
+                        title={contactSearch ? "No contacts match your search" : "No eligible contacts available"}
+                        className="p-2"
+                      />
                     )}
                     {filteredPickerContacts.map((contact) => (
                       <label key={contact.id} className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
@@ -1007,7 +1013,7 @@ export default function MessagesPage() {
                 <InlineError message={pickerFieldErrors.recipients} id="picker-recipients-error" />
               )}
 
-              <div className="grid gap-1.5">
+              <div className="grid gap-2">
                 <Label htmlFor="picker-body">First message</Label>
                 <Textarea
                   id="picker-body"

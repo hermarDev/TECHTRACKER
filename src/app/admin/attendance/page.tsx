@@ -144,9 +144,9 @@ function AdminAttendanceContent() {
   }, [page, pageSize, search, statusFilter]);
 
   const review = async (id: string, status: "APPROVED" | "REJECTED", advanceToNext = false) => {
-    const remark = remarks[id] ?? "";
-    if (!remark.trim()) {
-      setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
+    const remark = (remarks[id] ?? "").trim();
+    if (status === "REJECTED" && !remark) {
+      setRemarkErrors((old) => ({ ...old, [id]: "Rejection remarks are required." }));
       setReviewItemId(id);
       return;
     }
@@ -176,10 +176,7 @@ function AdminAttendanceContent() {
   };
 
   const requestApproval = (id: string, advanceToNext = false) => {
-    if (!(remarks[id] ?? "").trim()) {
-      setRemarkErrors((old) => ({ ...old, [id]: "Review remarks are mandatory." }));
-      return;
-    }
+    setRemarkErrors((old) => ({ ...old, [id]: "" }));
     setApproveTargetId(id);
     setApproveTargetNext(advanceToNext);
   };
@@ -188,12 +185,6 @@ function AdminAttendanceContent() {
     const selected = items.filter((item) => selectedIds.includes(item.id) && item.status === "PENDING");
     if (selected.length === 0) {
       toast.error("Select pending attendance records first.");
-      return;
-    }
-    const missingRemark = selected.find((item) => !(remarks[item.id] ?? "").trim());
-    if (missingRemark) {
-      setRemarkErrors((old) => ({ ...old, [missingRemark.id]: "Review remarks are mandatory." }));
-      toast.error("Add review remarks to each selected record before approving.");
       return;
     }
     setBulkApproveIds(selected.map((item) => item.id));
@@ -278,45 +269,23 @@ function AdminAttendanceContent() {
     { key: "hours", header: "Recorded hours", render: (item) => <span className="tabular-ledger">{item.recordedHours.toFixed(2)} h</span> },
     { key: "status", header: "Status", render: (item) => <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} /> },
     {
-      key: "remarks",
-      header: "Review remarks (required)",
-      mobileLabel: "Review remarks (required)",
-      render: (item) => item.status === "PENDING" ? (
-        <div className="min-w-0 space-y-1.5 md:min-w-48">
-          <Textarea
-            rows={2}
-            value={remarks[item.id] ?? ""}
-            onChange={(event) => {
-              setRemarks((current) => ({ ...current, [item.id]: event.target.value }));
-              setRemarkErrors((current) => ({ ...current, [item.id]: "" }));
-            }}
-            aria-label={`Review remarks for ${item.student.fullName}`}
-            aria-invalid={Boolean(remarkErrors[item.id])}
-            aria-describedby={remarkErrors[item.id] ? `queue-remark-error-${item.id}` : undefined}
-            className="min-h-11 min-w-0 resize-y"
-          />
-          {remarkErrors[item.id] && <InlineError message={remarkErrors[item.id]} id={`queue-remark-error-${item.id}`} />}
-        </div>
-      ) : <span className="text-sm text-muted-foreground">No review needed</span>,
-    },
-    {
       key: "actions",
       header: "Actions",
       mobileLabel: "Actions",
       render: (item) => (
         <div className="flex min-w-40 flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setReviewItemId(item.id)}>
+          <Button type="button" variant="outline" className="min-h-11 lg:min-h-9" onClick={() => setReviewItemId(item.id)}>
             <ImageIcon aria-hidden="true" className="size-4" />
             Evidence
           </Button>
           {item.status === "PENDING" && (
             <>
-              <Button type="button" className="min-h-11 sm:min-h-9" onClick={() => requestApproval(item.id)}>Approve</Button>
-              <Button type="button" variant="destructive" className="min-h-11 sm:min-h-9" onClick={() => void review(item.id, "REJECTED")}>Reject</Button>
+              <Button type="button" className="min-h-11 lg:min-h-9" onClick={() => requestApproval(item.id)}>Approve</Button>
+              <Button type="button" variant="destructive" className="min-h-11 lg:min-h-9" onClick={() => void review(item.id, "REJECTED")}>Reject</Button>
             </>
           )}
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`More actions for ${item.student.fullName}`} />}>
+            <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon" className="size-11 lg:size-9" aria-label={`More actions for ${item.student.fullName}`} />}>
               <MoreHorizontal className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -344,7 +313,7 @@ function AdminAttendanceContent() {
             </DropdownMenuContent>
           </DropdownMenu>
           {item.status === "PENDING" && (
-            <label className="inline-flex min-h-11 items-center gap-2 px-1 text-xs font-medium sm:min-h-9">
+            <label className="inline-flex min-h-11 items-center gap-2 px-1 text-xs font-medium lg:min-h-9">
               <Checkbox
                 checked={selectedIds.includes(item.id)}
                 onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...new Set([...current, item.id])] : current.filter((id) => id !== item.id))}
@@ -420,10 +389,10 @@ function AdminAttendanceContent() {
   const reviewItem = items.find((item) => item.id === reviewItemId) ?? null;
 
   return (
-    <AppShell user={user} title="Attendance Review Queue" subtitle="Review, correct, and escalate duty evidence.">
+    <AppShell user={user} title="Attendance Review Queue" subtitle="Review, correct, and escalate duty evidence">
       <SectionCard
         title="Attendance queue"
-        description="Review every pending punch with a required coordinator note. Approved hours are credited to the student's Pre-OJT total."
+        description="Review every pending punch with a required coordinator note. Approved hours are credited to the student's Pre-OJT total"
       >
         <div className="space-y-4">
           <DataTableToolbar
@@ -450,7 +419,7 @@ function AdminAttendanceContent() {
                 value={statusFilter || "ALL"}
                 onValueChange={(value) => { setPage(1); setSelectedIds([]); setStatusFilter(value === "ALL" ? "" : (value ?? "")); }}
               >
-                <SelectTrigger size="sm" className="min-h-11 w-36 sm:min-h-9" aria-label="Filter by attendance status">
+                <SelectTrigger size="sm" className="min-h-11 w-36 lg:min-h-9" aria-label="Filter by attendance status">
                   <SelectValue placeholder="All statuses" />
                 </SelectTrigger>
                 <SelectContent>
@@ -467,7 +436,7 @@ function AdminAttendanceContent() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
+                  className="min-h-11 lg:min-h-9"
                   onClick={() => setCleanApprovalConfirmOpen(true)}
                   disabled={cleanPendingCount === 0 || cleanApprovalBusy}
                 >
@@ -476,7 +445,7 @@ function AdminAttendanceContent() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
+                  className="min-h-11 lg:min-h-9"
                   onClick={() => setSelectedIds((current) =>
                     selectedPendingCount === pendingOnPage.length
                       ? current.filter((id) => !pendingOnPage.some((item) => item.id === id))
@@ -488,7 +457,7 @@ function AdminAttendanceContent() {
                 </Button>
                 <Button
                   type="button"
-                  className="min-h-11 sm:min-h-9"
+                  className="min-h-11 lg:min-h-9"
                   onClick={requestBulkApproval}
                   disabled={selectedPendingCount === 0}
                 >
@@ -507,7 +476,7 @@ function AdminAttendanceContent() {
             <EmptyState
               kind={search || statusFilter ? "filtered" : "empty"}
               title={search || statusFilter ? "No attendance records match" : "No attendance records yet"}
-              description={search || statusFilter ? "Change or clear your filters to see more records." : "Student duty records will appear here after the first Time-In."}
+              description={search || statusFilter ? "Change or clear your filters to see more records" : "Student duty records will appear here after the first Time-In"}
             />
           ) : (
             <>
@@ -532,7 +501,7 @@ function AdminAttendanceContent() {
 
           {/* Review evidence: photos + remarks */}
           <Dialog open={reviewItemId !== null} onOpenChange={(open) => !open && setReviewItemId(null)}>
-            <DialogContent className="sm:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto">
+            <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden sm:max-w-2xl">
               <DialogHeader>
                 <DialogTitle>Attendance evidence</DialogTitle>
                 <DialogDescription>
@@ -541,24 +510,24 @@ function AdminAttendanceContent() {
                 </DialogDescription>
               </DialogHeader>
               {reviewItem && (
-                <div className="grid gap-4">
-                  <div className="grid gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-3">
-                    <div>
+                <div className="grid min-w-0 gap-4">
+                  <div className="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-3">
+                    <div className="min-w-0">
                       <p className="text-xs text-muted-foreground">Recorded Time In</p>
                       <p className="font-mono text-xs font-medium tabular-ledger">
                         {formatMandaueDateTime(reviewItem.timeIn)}
                       </p>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-xs text-muted-foreground">Recorded Time Out</p>
                       <p className="font-mono text-xs font-medium tabular-ledger">
                         {reviewItem.timeOut ? formatMandaueDateTime(reviewItem.timeOut) : "Open shift"}
                       </p>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-xs text-muted-foreground">Recorded Duration</p>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold tabular-ledger">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="whitespace-nowrap font-mono text-xs font-semibold tabular-ledger">
                           {reviewItem.recordedHours.toFixed(2)} hrs
                         </span>
                         <StatusBadge status={reviewItem.isIrregular ? "IRREGULAR" : reviewItem.status} />
@@ -566,12 +535,33 @@ function AdminAttendanceContent() {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor={`remarks-${reviewItem.id}`}>Review remarks <span aria-hidden="true">*</span></Label>
+                    <Label htmlFor={`remarks-${reviewItem.id}`}>
+                      Review remarks <span className="font-normal text-muted-foreground">(optional for approval, required for rejection)</span>
+                    </Label>
+                    <div className="flex flex-wrap gap-1.5" aria-label="Common rejection reasons">
+                      {[
+                        "Unclear / blurry photo",
+                        "Off-schedule without approval",
+                        "Incomplete shift / missing Time-Out",
+                        "Duplicate punch",
+                      ].map((reason) => (
+                        <button
+                          key={reason}
+                          type="button"
+                          onClick={() => {
+                            setRemarks((old) => ({ ...old, [reviewItem.id]: reason }));
+                            setRemarkErrors((old) => ({ ...old, [reviewItem.id]: "" }));
+                          }}
+                          className="min-h-11 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-7"
+                        >
+                          + {reason}
+                        </button>
+                      ))}
+                    </div>
                     <Textarea
                       id={`remarks-${reviewItem.id}`}
                       rows={3}
-                      required
-                      placeholder="Add a note for this review"
+                      placeholder="Optional for approval; required if rejecting"
                       value={remarks[reviewItem.id] ?? ""}
                       onChange={(e) => {
                         setRemarks((old) => ({ ...old, [reviewItem.id]: e.target.value }));
@@ -595,7 +585,7 @@ function AdminAttendanceContent() {
                       <EvidencePreview
                         fileKey={reviewItem.photoInKey}
                         alt={`Time-In evidence for ${reviewItem.student.fullName}`}
-                        emptyLabel="No Time-In photo recorded."
+                        emptyLabel="No Time-In photo recorded"
                       />
                     </div>
                     <div className="space-y-2">
@@ -603,11 +593,11 @@ function AdminAttendanceContent() {
                       <EvidencePreview
                         fileKey={reviewItem.photoOutKey}
                         alt={`Time-Out evidence for ${reviewItem.student.fullName}`}
-                        emptyLabel="No Time-Out photo recorded yet."
+                        emptyLabel="No Time-Out photo recorded yet"
                       />
                     </div>
                   </div>
-                  <DialogFooter>
+                  <DialogFooter className="flex-wrap gap-2">
                     {reviewItem.status === "PENDING" && <>
                       <Button type="button" className="min-h-11" onClick={() => requestApproval(reviewItem.id)}>Approve</Button>
                       <Button type="button" variant="outline" className="min-h-11" onClick={() => requestApproval(reviewItem.id, true)}>Approve &amp; Next</Button>
@@ -751,7 +741,7 @@ function AdminAttendanceContent() {
           }
         }}
         title={approveTargetNext ? "Approve attendance and open the next record?" : "Approve attendance log?"}
-        description="Recorded hours from this shift will be credited toward the student's 100-hour Pre-OJT total."
+        description="Recorded hours from this shift will be credited toward the student's 100-hour Pre-OJT total"
         confirmLabel={approveTargetNext ? "Approve & Next" : "Approve & credit hours"}
         cancelLabel="Cancel"
         busy={approveBusy}
@@ -771,7 +761,7 @@ function AdminAttendanceContent() {
         open={cleanApprovalConfirmOpen}
         onOpenChange={(open) => { if (!cleanApprovalBusy) setCleanApprovalConfirmOpen(open); }}
         title={`Approve ${cleanPendingCount} clean pending attendance records?`}
-        description={`${cleanPendingCount} clean pending record${cleanPendingCount === 1 ? "" : "s"} will be credited using their recorded hours.`}
+        description={`${cleanPendingCount} clean pending record${cleanPendingCount === 1 ? "" : "s"} will be credited using their recorded hours`}
         confirmLabel="Approve clean records"
         cancelLabel="Review first"
         busy={cleanApprovalBusy}
@@ -781,7 +771,7 @@ function AdminAttendanceContent() {
         open={bulkApproveIds.length > 0}
         onOpenChange={(open) => { if (!open && !bulkApproveBusy) setBulkApproveIds([]); }}
         title={`Approve ${bulkApproveIds.length} attendance record${bulkApproveIds.length === 1 ? "" : "s"}?`}
-        description="Each selected record will be credited using its recorded hours and the remarks shown in the queue."
+        description="Each selected record will be credited using its recorded hours and the remarks shown in the queue"
         confirmLabel="Approve selected records"
         cancelLabel="Review records"
         busy={bulkApproveBusy}

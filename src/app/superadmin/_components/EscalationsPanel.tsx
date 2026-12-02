@@ -265,10 +265,10 @@ export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-        <h3 className="flex items-center gap-2 text-base font-semibold">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
           <Gavel className="size-4 text-muted-foreground" aria-hidden="true" />
           Escalation cases
-        </h3>
+        </h2>
         <Select
           items={[
             { value: "ALL", label: "All sources" },

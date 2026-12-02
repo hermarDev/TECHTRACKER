@@ -145,10 +145,10 @@ export function AuditPanel() {
 
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-      <h3 className="flex items-center gap-2 text-base font-semibold">
+      <h2 className="flex items-center gap-2 text-base font-semibold">
         <ScrollText className="size-4 text-muted-foreground" />
         Full system audit trail
-      </h3>
+      </h2>
 
       <DataTableToolbar
         search={search}
@@ -161,7 +161,7 @@ export function AuditPanel() {
         filters={(
           <>
             <div className="grid min-w-0 gap-1">
-              <Label htmlFor="audit-action-filter" className="sr-only">Filter by action</Label>
+              <Label htmlFor="audit-action-filter" className="text-xs">Action code</Label>
               <Input
                 id="audit-action-filter"
                 value={actionFilter}
@@ -169,7 +169,6 @@ export function AuditPanel() {
                   setPage(1);
                   setActionFilter(event.target.value);
                 }}
-                placeholder="Action code"
                 className="min-h-11 w-full sm:w-48"
               />
             </div>

@@ -186,7 +186,7 @@ export default function ProfilePage() {
     event.preventDefault();
     if (!isValidPasswordLength(newPassword)) {
       setPasswordMode("error");
-      setPasswordMessage("Use at least 8 characters and no more than 72 UTF-8 bytes.");
+      setPasswordMessage("Use at least 8 characters (72 characters max).");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -243,7 +243,7 @@ export default function ProfilePage() {
       <div className="flex min-h-screen flex-1 items-center justify-center bg-muted/40 px-4">
         <div
           role="alert"
-          className="flex max-w-md items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+          className="flex max-w-md items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
         >
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{loadError}</span>
@@ -297,7 +297,7 @@ export default function ProfilePage() {
             {detailsMode === "success" && (
               <div
                 role="status"
-                className="mb-4 flex items-start gap-2.5 rounded-lg border border-success-surface/40 bg-success-surface/10 px-3.5 py-3 text-sm text-success"
+                className="mb-4 flex items-start gap-3 rounded-lg border border-success-surface/40 bg-success-surface/10 px-4 py-3 text-sm text-success"
               >
                 <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{detailsMessage}</span>
@@ -306,7 +306,7 @@ export default function ProfilePage() {
             {detailsMode === "error" && (
               <div
                 role="alert"
-                className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                className="mb-4 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
               >
                 <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{detailsMessage}</span>
@@ -375,7 +375,7 @@ export default function ProfilePage() {
                     role={phoneFieldError ? "alert" : undefined}
                     className={phoneFieldError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
                   >
-                    {phoneFieldError ?? "Optional. Enter 11 digits starting with 09; shown as 0917-555-0101."}
+                    {phoneFieldError ?? "Optional — 11-digit number (09XX-XXX-XXXX)"}
                   </p>
                 </div>
               </div>
@@ -449,16 +449,14 @@ export default function ProfilePage() {
               Change Password
             </CardTitle>
             <CardDescription>
-              Your current password is required. The new password must have at least 8 characters
-              and no more than 72 UTF-8 bytes. It must differ from your current password and match
-              the confirmation.
+              Enter your current password, then choose a new one (at least 8 characters).
             </CardDescription>
           </CardHeader>
           <CardContent>
             {passwordMode === "success" && (
               <div
                 role="status"
-                className="mb-4 flex items-start gap-2.5 rounded-lg border border-success-surface/40 bg-success-surface/10 px-3.5 py-3 text-sm text-success"
+                className="mb-4 flex items-start gap-3 rounded-lg border border-success-surface/40 bg-success-surface/10 px-4 py-3 text-sm text-success"
               >
                 <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{passwordMessage}</span>
@@ -467,7 +465,7 @@ export default function ProfilePage() {
             {passwordMode === "error" && (
               <div
                 role="alert"
-                className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                className="mb-4 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
               >
                 <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{passwordMessage}</span>
@@ -500,15 +498,15 @@ export default function ProfilePage() {
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
               <ul className="space-y-1 text-xs" aria-label="Password requirements">
-                <li className={passwordLengthValid ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                <li className={passwordLengthValid ? "flex items-center gap-2 text-success" : "flex items-center gap-2 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>At least 8 characters; no more than 72 UTF-8 bytes</span>
+                  <span>At least 8 characters</span>
                 </li>
-                <li className={passwordDiffers ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                <li className={passwordDiffers ? "flex items-center gap-2 text-success" : "flex items-center gap-2 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Different from your current password</span>
                 </li>
-                <li className={passwordsMatch ? "flex items-center gap-1.5 text-success" : "flex items-center gap-1.5 text-muted-foreground"}>
+                <li className={passwordsMatch ? "flex items-center gap-2 text-success" : "flex items-center gap-2 text-muted-foreground"}>
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Passwords match</span>
                 </li>

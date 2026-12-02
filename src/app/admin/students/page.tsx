@@ -444,7 +444,7 @@ export default function AdminStudentsPage() {
       render: (student) => (
         <div className="flex flex-wrap items-center gap-1.5">
           {student.status === "PENDING_VERIFICATION" && (
-            <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
+            <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
               <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}
             </Button>
           )}
@@ -493,11 +493,11 @@ export default function AdminStudentsPage() {
           </Alert>
         )}
 
-        <SectionCard title="Student directory" description="Verify accounts and search students by identity, batch, or section." contentClassName="space-y-4">
+        <SectionCard title="Student directory" description="Verify accounts and search students by identity, batch, or section" contentClassName="space-y-4">
           <DataTableToolbar
             search={searchDraft}
             onSearchChange={(value) => { setPage(1); setSearchDraft(value); }}
-            searchPlaceholder="Search name, ID, email, or section..."
+            searchPlaceholder="Search name, ID, email, or section"
             searchLabel="Search students by name, ID, email, or section"
             hasActiveFilters={Boolean(searchDraft || statusFilter || unassignedOnly)}
             onClearFilters={() => {
@@ -563,7 +563,7 @@ export default function AdminStudentsPage() {
             <EmptyState
               kind={searchDraft || statusFilter || unassignedOnly ? "filtered" : "empty"}
               title={searchDraft || statusFilter || unassignedOnly ? "No students match these filters" : "No students in your directory yet"}
-              description={searchDraft || statusFilter || unassignedOnly ? "Change or clear filters to see other students." : "Students appear here after they register and are placed in one of your batches."}
+              description={searchDraft || statusFilter || unassignedOnly ? "Change or clear filters to see other students" : "Students appear here after they register and are placed in one of your batches"}
             />
           ) : (
             <>
@@ -591,7 +591,7 @@ export default function AdminStudentsPage() {
               {wizardStep === 1 && "Upload a CSV or XLSX roster file (up to 5 MB)."}
               {wizardStep === 2 && "Review the parsed preview before choosing how duplicates are handled."}
               {wizardStep === 3 && `Choose duplicate handling and ${user.role === "ADMIN" ? "a required batch assignment" : "an optional batch assignment"}.`}
-              {wizardStep === 4 && "Confirm to run the import; a per-row summary is shown afterwards."}
+              {wizardStep === 4 && "Confirm to run the import; a per-row summary is shown afterwards"}
             </DialogDescription>
           </DialogHeader>
 
@@ -914,7 +914,7 @@ export default function AdminStudentsPage() {
           if (!open) setVerifyTarget(null);
         }}
         title={verifyTarget ? `Verify ${verifyTarget.fullName}?` : ""}
-        description="This student account will be activated immediately and allowed to sign in."
+        description="This student account will be activated immediately and allowed to sign in"
         confirmLabel="Verify & activate student"
         cancelLabel="Cancel"
         busy={verifyTarget !== null && verifyingId === verifyTarget.id}

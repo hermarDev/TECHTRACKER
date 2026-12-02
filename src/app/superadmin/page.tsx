@@ -244,7 +244,7 @@ function SuperAdminContent() {
             {TAB_META.map((meta) => {
               const Icon = meta.icon;
               return (
-                <TabsTrigger key={meta.value} value={meta.value} className="min-h-11 shrink-0 px-3">
+                <TabsTrigger key={meta.value} value={meta.value} className="min-h-11 lg:min-h-9 shrink-0 px-3">
                   <Icon className="size-4" />
                   {meta.label}
                 </TabsTrigger>
@@ -295,7 +295,7 @@ function SuperAdminContent() {
             </SectionCard>
           </div>
         ) : (
-          <section aria-label="Subsystem workspace" className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
+          <section aria-label="Subsystem workspace" className="min-w-0">
             {tab === "admins" && <AdminsPanel onMutate={refreshOverview} />}
             {tab === "config" && <ConfigPanel />}
             {tab === "escalations" && <EscalationsPanel onMutate={refreshOverview} />}

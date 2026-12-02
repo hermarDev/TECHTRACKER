@@ -59,7 +59,7 @@ function ResetPasswordForm() {
       <main className="flex flex-1 flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-[480px] space-y-6">
           <div className="text-center">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
               Set a new password
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
@@ -72,7 +72,7 @@ function ResetPasswordForm() {
               {success ? (
                 <div
                   role="status"
-                  className="flex items-start gap-2.5 rounded-lg border border-success-surface/40 bg-success-surface/10 px-3.5 py-3 text-sm text-success"
+                  className="flex items-start gap-3 rounded-lg border border-success-surface/40 bg-success-surface/10 px-4 py-3 text-sm text-success"
                 >
                   <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                   <div className="space-y-1">
@@ -91,7 +91,7 @@ function ResetPasswordForm() {
                   {error && (
                     <div
                       role="alert"
-                      className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                      className="mb-4 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
                     >
                       <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                       <span>{error}</span>
@@ -100,7 +100,7 @@ function ResetPasswordForm() {
                   {!token && (
                     <div
                       role="alert"
-                      className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                      className="mb-4 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
                     >
                       <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                       <span>Missing reset token. Open the link from your password reset email.</span>
@@ -125,7 +125,7 @@ function ResetPasswordForm() {
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       aria-invalid={Boolean(error)}
                     />
-                    <Button type="submit" className="h-11 w-full gap-2 text-sm font-semibold" disabled={submitting || !token}>
+                    <Button type="submit" className="min-h-11 w-full gap-2 text-sm font-semibold" disabled={submitting || !token}>
                       <KeyRound className="size-4" aria-hidden="true" />
                       <span>{submitting ? "Updating..." : "Update password"}</span>
                     </Button>

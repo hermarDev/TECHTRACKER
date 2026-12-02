@@ -283,7 +283,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
       key: "shift",
       header: "Shift",
       render: (item) => (
-        <div className="grid min-w-0 gap-1.5">
+        <div className="grid min-w-0 gap-2">
           <span className="break-words">{item.schedule?.label ?? "Unscheduled"}</span>
           <span className="font-mono text-xs tabular-ledger text-muted-foreground">
             {item.schedule && (
@@ -294,7 +294,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
           {item.isPriorDay && (
             <span className="text-xs text-muted-foreground">Prior-day shift: {item.shiftDate}</span>
           )}
-          <div className="flex min-w-0 flex-wrap gap-1.5">
+          <div className="flex min-w-0 flex-wrap gap-2">
             {item.isIrregular && <StatusBadge status="IRREGULAR" />}
             {item.isOverdueTimeOut && <StatusBadge status="OPEN" label="Overdue Time-Out" />}
           </div>
@@ -365,7 +365,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
           kind="error"
           title="Live duty is unavailable"
           description={error}
-          action={<Button type="button" variant="outline" onClick={() => void refreshFromButton()} disabled={isRefreshing}>Retry</Button>}
+          action={<Button type="button" variant="outline" className="min-h-11" onClick={() => void refreshFromButton()} disabled={isRefreshing}>Retry</Button>}
         />
       )}
       {!data && !error && <EmptyState kind="loading" title="Loading live duty" />}
@@ -489,7 +489,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 </div>
               </div>
             )}
-            <div className="grid gap-1.5">
+            <div className="grid gap-2">
               <Label htmlFor="live-duty-task-title">Title</Label>
               <Input
                 id="live-duty-task-title"
@@ -500,7 +500,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 className="min-h-11"
               />
             </div>
-            <div className="grid gap-1.5">
+            <div className="grid gap-2">
               <Label htmlFor="live-duty-task-category">Category</Label>
               <Select
                 items={taskCategories.map((category) => ({ value: category, label: category }))}
@@ -516,7 +516,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid gap-1.5">
+            <div className="grid gap-2">
               <Label htmlFor="live-duty-task-instructions">Instructions</Label>
               <Textarea
                 id="live-duty-task-instructions"
@@ -525,9 +525,10 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 required
                 maxLength={10000}
                 rows={4}
+                className="min-h-11"
               />
             </div>
-            <div className="grid gap-1.5">
+            <div className="grid gap-2">
               <Label htmlFor="live-duty-task-target-lab">Target Lab (optional)</Label>
               <Input
                 id="live-duty-task-target-lab"
@@ -537,7 +538,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 className="min-h-11"
               />
             </div>
-            <div className="grid gap-1.5">
+            <div className="grid gap-2">
               <Label htmlFor="live-duty-task-deadline">Deadline (Mandaue)</Label>
               <Input
                 id="live-duty-task-deadline"
@@ -550,10 +551,10 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
             </div>
             {taskOptionsError && <p role="alert" className="text-sm text-destructive">{taskOptionsError}</p>}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setQuickAssignOpen(false)} disabled={taskSubmitting}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setQuickAssignOpen(false)} disabled={taskSubmitting}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={taskSubmitting || taskOptionsLoading || taskCategories.length === 0}>
+              <Button type="submit" className="min-h-11" disabled={taskSubmitting || taskOptionsLoading || taskCategories.length === 0}>
                 {taskSubmitting ? "Assigning…" : "Assign task"}
               </Button>
             </DialogFooter>

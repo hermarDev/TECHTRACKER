@@ -366,10 +366,10 @@ function AdminTasksContent() {
   }
 
   return (
-    <AppShell user={user} title="Task Assignment & Review" subtitle="Assign technical work and review completion reports.">
+    <AppShell user={user} title="Task Assignment & Review" subtitle="Assign technical work and review completion reports">
       <SectionCard
         title="Task work queue"
-        description="Assign technical work, track submissions, and open a task to review student reports."
+        description="Assign technical work, track submissions, and open a task to review student reports"
         contentClassName="space-y-4"
       >
         <div className="flex flex-wrap items-center justify-end gap-2 pb-4 [&_button]:max-w-full [&_button]:whitespace-normal">
@@ -454,7 +454,7 @@ function AdminTasksContent() {
                     required
                     rows={4}
                     className="w-full h-24 rounded-md border bg-background p-3 text-sm"
-                    placeholder="Detailed instructions for the task..."
+                    placeholder="Detailed instructions for the task"
                     value={formData.instructions}
                     onChange={(e) => setFormData({ ...formData, instructions: e.target.value })}
                   />
@@ -672,7 +672,7 @@ function AdminTasksContent() {
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => { setPage(1); setSearch(value); }}
-            searchPlaceholder="Search tasks..."
+            searchPlaceholder="Search tasks"
             hasActiveFilters={Boolean(search || statusFilter) || originFilter !== "ALL"}
             onClearFilters={() => {
               setPage(1);
@@ -692,7 +692,7 @@ function AdminTasksContent() {
                   value={originFilter}
                   onValueChange={(value) => { setPage(1); setOriginFilter((value as TaskOriginFilter | null) ?? "ALL"); }}
                 >
-                  <SelectTrigger size="sm" className="min-h-11 w-40 sm:min-h-9" aria-label="Filter tasks by origin">
+                  <SelectTrigger size="sm" className="min-h-11 w-40 lg:min-h-9" aria-label="Filter tasks by origin">
                     <SelectValue placeholder="All origins" />
                   </SelectTrigger>
                   <SelectContent>
@@ -711,7 +711,7 @@ function AdminTasksContent() {
             <EmptyState
               kind={search || statusFilter || originFilter !== "ALL" ? "filtered" : "empty"}
               title={statusFilter === "OVERDUE" ? "No overdue tasks on this page" : search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
-              description={search || statusFilter || originFilter !== "ALL" ? "Change or clear filters to see other tasks." : "Create a task to begin tracking student work."}
+              description={search || statusFilter || originFilter !== "ALL" ? "Change or clear filters to see other tasks" : "Create a task to begin tracking student work"}
             />
           ) : (
             <>

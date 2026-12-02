@@ -4,11 +4,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { CheckCircle2, CircleAlert, ClipboardList, FileDown, FileText, Search, Wrench } from "lucide-react";
+import { CheckCircle2, CircleAlert, FileDown, FileText, Search, Wrench } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
@@ -269,7 +270,7 @@ function InspectionsContent() {
               <p className="text-xs text-muted-foreground">{assignedRooms.length} assigned room{assignedRooms.length === 1 ? "" : "s"}</p>
             </div>
             {assignedRooms.length === 0 ? (
-              <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">No lab room is currently assigned to your account.</p>
+              <EmptyState kind="empty" title="No lab room is currently assigned" description="Assigned laboratory rooms will appear here." />
             ) : (
               <ul className="grid min-w-0 gap-2">
                 {assignedRooms.map((room) => {
@@ -351,21 +352,18 @@ function InspectionsContent() {
           ) : isLoadingInspections ? (
             <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading inspections…</p>
           ) : rows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <ClipboardList className="size-8 text-muted-foreground" aria-hidden="true" />
-              <p className="text-sm font-medium">
-                {inspectionSearch.trim()
-                  ? "No inspections match your search."
-                  : statusFilter
-                    ? "No inspections match the selected status."
-                    : "No inspections recorded yet"}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {inspectionSearch.trim() || statusFilter
-                  ? "Change or clear the filters to see more inspections."
-                  : "Open a room checklist below to submit the first audit."}
-              </p>
-            </div>
+            <EmptyState
+              kind={inspectionSearch.trim() || statusFilter ? "filtered" : "empty"}
+              title={inspectionSearch.trim()
+                ? "No inspections match your search"
+                : statusFilter
+                  ? "No inspections match the selected status"
+                  : "No inspections recorded yet"}
+              description={inspectionSearch.trim() || statusFilter
+                ? "Change or clear the filters to see more inspections."
+                : "Open a room checklist below to submit the first audit."}
+              className="py-12"
+            />
           ) : (
             <div className="mt-4 min-w-0 space-y-3">
               <ResponsiveTable
@@ -382,16 +380,16 @@ function InspectionsContent() {
                   { key: "submitted", header: "Submitted", render: (row) => <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
                   { key: "status", header: "Status", render: (row) => <StatusBadge status={row.status} /> },
                   { key: "actions", header: "Actions", render: (row) => (
-                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+                    <div className="flex flex-wrap items-center gap-2 md:justify-end">
                       <DropdownMenu>
                         <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="min-h-11" aria-label={`Export inspection for ${row.room.name}`} />}>
                           <FileDown className="size-4" /> Export
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem render={<a href={`/api/inspections/${row.id}/export?format=csv`} download />}>
+                          <DropdownMenuItem className="min-h-11" render={<a href={`/api/inspections/${row.id}/export?format=csv`} download />}>
                             <FileDown className="size-4" /> CSV
                           </DropdownMenuItem>
-                          <DropdownMenuItem render={<a href={`/api/inspections/${row.id}/export?format=pdf`} download />}>
+                          <DropdownMenuItem className="min-h-11" render={<a href={`/api/inspections/${row.id}/export?format=pdf`} download />}>
                             <FileText className="size-4" /> PDF
                           </DropdownMenuItem>
                         </DropdownMenuContent>
@@ -405,7 +403,7 @@ function InspectionsContent() {
                     </div>
                   ) },
                 ] satisfies ResponsiveTableColumn<InspectionRow>[]}
-                emptyState={<p className="py-8 text-center text-sm text-muted-foreground">No inspections match the current filters.</p>}
+                emptyState={<EmptyState kind="filtered" title="No inspections match the current filters" />}
               />
 
               <div className="mt-3 min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
@@ -453,7 +451,11 @@ function InspectionsContent() {
             </div>
           )}
           {filteredRooms.length === 0 ? (
-            <p className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground shadow-xs">{directoryRooms.length === 0 ? "No other laboratory rooms are available to browse." : "No laboratory rooms match your current search or filter."}</p>
+            <EmptyState
+              kind={directoryRooms.length === 0 ? "empty" : "filtered"}
+              title={directoryRooms.length === 0 ? "No other laboratory rooms are available" : "No laboratory rooms match your current search or filter"}
+              className="rounded-xl border border-border bg-card shadow-xs"
+            />
           ) : (
             <>
               <ul className="divide-y divide-border rounded-xl border border-border bg-card shadow-xs">
@@ -469,7 +471,7 @@ function InspectionsContent() {
                           <span className="mt-0.5 block truncate text-xs text-muted-foreground">{room.building} · {room.units.length} units</span>
                           <span className="mt-1 block text-xs text-muted-foreground">{functioning} functioning · {maintenance} maintenance · {repair} repair</span>
                         </span>
-                        <span className="inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-primary">Open checklist <Wrench className="size-4" aria-hidden="true" /></span>
+                        <span className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap text-sm font-medium text-primary">Open checklist <Wrench className="size-4" aria-hidden="true" /></span>
                       </Link>
                     </li>
                   );

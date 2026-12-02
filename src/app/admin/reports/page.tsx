@@ -275,7 +275,7 @@ export default function AdminReportsPage() {
         )}
 
         {/* Filters */}
-        <SectionCard title="Report filters" description="Choose a dataset and scope before generating an export." contentClassName="space-y-4">
+        <SectionCard title="Report filters" description="Choose a dataset and scope before generating an export" contentClassName="space-y-4">
           <div className="flex flex-wrap gap-2" role="group" aria-label="Quick dataset presets">
             {REPORT_TYPES.map((type) => (
               <Button
@@ -441,7 +441,7 @@ export default function AdminReportsPage() {
           {isStale ? (
             <EmptyState kind="filtered" title="Report filters updated" description={<>Previous rows stay hidden to avoid mixing report types. Click <strong>Generate report</strong> to load the new snapshot.</>} />
           ) : rows.length === 0 ? (
-            <EmptyState kind="filtered" title="No report rows match" description="Adjust the filters or generate the report again." />
+            <EmptyState kind="filtered" title="No report rows match" description="Adjust the filters or generate the report again" />
           ) : (
             <div className="min-w-0 space-y-3">
               <ResponsiveTable caption="Operational report results" columns={reportColumns} rows={rows} getRowKey={(row, index) => `${row.label}-${index}`} />

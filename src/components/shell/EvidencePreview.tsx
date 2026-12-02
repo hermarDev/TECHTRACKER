@@ -90,15 +90,6 @@ function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: stri
                 <RefreshCw className="size-3.5" aria-hidden="true" />
                 Retry preview
               </Button>
-              <a
-                href={baseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={buttonVariants({ variant: "outline", size: "sm" })}
-              >
-                <ExternalLink className="size-3.5" aria-hidden="true" />
-                Open original
-              </a>
             </div>
           </div>
         ) : (
@@ -118,19 +109,6 @@ function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: stri
           </button>
         )}
       </div>
-      {status === "loaded" && (
-        <div className="flex justify-end">
-          <a
-            href={baseUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
-          >
-            <ExternalLink className="size-3" aria-hidden="true" />
-            Open original
-          </a>
-        </div>
-      )}
       <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
         <DialogContent className="sm:max-w-3xl max-h-[90dvh] overflow-y-auto">
           <DialogHeader>

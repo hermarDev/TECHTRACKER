@@ -423,13 +423,13 @@ export default function AdminBatchesPage() {
       header: "Actions",
       render: (batch) => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setRosterBatch(batch)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setRosterBatch(batch)}>
             <Users className="size-4" />Students ({batch.students.length})
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => openEdit(batch)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 lg:min-h-9" onClick={() => openEdit(batch)}>
             <Pencil className="size-4" />Edit
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setPendingToggle(batch)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setPendingToggle(batch)}>
             <PowerOff className="size-4" />{batch.isActive ? "Deactivate" : "Activate"}
           </Button>
         </div>
@@ -459,14 +459,14 @@ export default function AdminBatchesPage() {
           </Alert>
         )}
 
-        <SectionCard title="Batch directory" description="Review duty batches, coordinators, schedules, and enrollment." contentClassName="space-y-4">
+        <SectionCard title="Batch directory" description="Review duty batches, coordinators, schedules, and enrollment" contentClassName="space-y-4">
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => {
               setPage(1);
               setSearch(value);
             }}
-            searchPlaceholder="Search batch or section..."
+            searchPlaceholder="Search batch or section"
             searchLabel="Search batches by name or section"
           />
 
@@ -474,7 +474,7 @@ export default function AdminBatchesPage() {
             <EmptyState
               kind={search ? "filtered" : "empty"}
               title={search ? "No batches match this search" : "No batches yet"}
-              description={search ? "Change the search to find another batch." : "Create a duty batch and shift schedule to begin."}
+              description={search ? "Change the search to find another batch" : "Create a duty batch and shift schedule to begin"}
             />
           ) : (
             <>
@@ -498,7 +498,7 @@ export default function AdminBatchesPage() {
 
       {/* 13W — 2-Step Batch Creation Wizard */}
       <Dialog open={wizardOpen} onOpenChange={setWizardOpen}>
-        <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto [&_[data-slot=dialog-close]]:min-h-[44px] [&_[data-slot=dialog-close]]:min-w-[44px]">
+        <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto [&_[data-slot=dialog-close]]:min-h-11 [&_[data-slot=dialog-close]]:min-w-11">
           <DialogHeader>
             <DialogTitle>New Batch</DialogTitle>
             <DialogDescription>
@@ -564,7 +564,7 @@ export default function AdminBatchesPage() {
                   }}
                   error={wizardFieldErrors.academicYear}
                 />
-                <label className="flex min-h-[44px] items-center gap-2 text-sm">
+                <label className="flex min-h-11 items-center gap-2 text-sm">
                   <Checkbox
                     checked={wizard.values.isActive}
                     onCheckedChange={(checked) => wizard.setValues({ isActive: checked === true })}
@@ -589,7 +589,7 @@ export default function AdminBatchesPage() {
                           type="button"
                           variant={selected ? "secondary" : "outline"}
                           aria-pressed={selected}
-                          className="min-h-[44px] max-w-full whitespace-normal text-left"
+                          className="min-h-11 max-w-full whitespace-normal text-left"
                           onClick={() => {
                             wizard.setValues({
                               scheduleLabel: preset.scheduleLabel,
@@ -657,7 +657,7 @@ export default function AdminBatchesPage() {
                   <Input
                     id="wizard-grace"
                     type="number"
-                    className="min-h-[44px]"
+                    className="min-h-11"
                     min={0}
                     value={wizard.values.graceMinutes}
                     onChange={(e) => {
@@ -711,7 +711,7 @@ export default function AdminBatchesPage() {
                 <Input
                   id="wizard-student-search"
                   type="search"
-                  className="min-h-[44px]"
+                  className="min-h-11"
                   value={wizardStudentSearch}
                   onChange={(event) => setWizardStudentSearch(event.target.value)}
                   placeholder="Name, student ID, or section"
@@ -722,7 +722,7 @@ export default function AdminBatchesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-[44px] max-w-full whitespace-normal text-left"
+                  className="min-h-11 max-w-full whitespace-normal text-left"
                   disabled={filteredWizardStudents.length === 0}
                   onClick={() => wizard.setValues({
                     selectedStudentIds: Array.from(new Set([
@@ -736,7 +736,7 @@ export default function AdminBatchesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-[44px] max-w-full whitespace-normal text-left"
+                  className="min-h-11 max-w-full whitespace-normal text-left"
                   disabled={selectedCount === 0}
                   onClick={() => wizard.setValues({ selectedStudentIds: [] })}
                 >
@@ -746,7 +746,7 @@ export default function AdminBatchesPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    className="min-h-[44px] min-w-0 max-w-full whitespace-normal break-all text-left"
+                    className="min-h-11 min-w-0 max-w-full whitespace-normal break-all text-left"
                     onClick={() => wizard.setValues({
                       selectedStudentIds: Array.from(new Set([
                         ...wizard.values.selectedStudentIds,
@@ -771,7 +771,7 @@ export default function AdminBatchesPage() {
                     className="py-2"
                   />
                 ) : filteredWizardStudents.map((student) => (
-                  <label key={student.id} className="flex min-h-[44px] min-w-0 items-center gap-2 text-sm">
+                  <label key={student.id} className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
                     <Checkbox
                       checked={wizard.values.selectedStudentIds.includes(student.id)}
                       onCheckedChange={(checked) =>
@@ -782,7 +782,7 @@ export default function AdminBatchesPage() {
                         })
                       }
                     />
-                    <Users className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Users className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{student.fullName}</span>
                       <span className="block truncate text-xs tabular-ledger text-muted-foreground">
@@ -808,7 +808,7 @@ export default function AdminBatchesPage() {
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-[44px] w-full sm:w-auto"
+                className="min-h-11 w-full sm:w-auto"
                 onClick={() => setWizardStep(1)}
                 disabled={wizardBusy}
               >
@@ -821,7 +821,7 @@ export default function AdminBatchesPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    className="min-h-[44px] min-w-0 flex-1 whitespace-normal sm:flex-none"
+                    className="min-h-11 min-w-0 flex-1 whitespace-normal sm:flex-none"
                     onClick={() => void wizardCreate(false)}
                     disabled={wizardBusy}
                   >
@@ -829,7 +829,7 @@ export default function AdminBatchesPage() {
                   </Button>
                   <Button
                     type="button"
-                    className="min-h-[44px] min-w-0 flex-1 whitespace-normal sm:flex-none"
+                    className="min-h-11 min-w-0 flex-1 whitespace-normal sm:flex-none"
                     onClick={wizardNext}
                     disabled={wizardBusy}
                   >
@@ -839,7 +839,7 @@ export default function AdminBatchesPage() {
               ) : (
                 <Button
                   type="button"
-                  className="min-h-[44px] w-full whitespace-normal sm:w-auto"
+                  className="min-h-11 w-full whitespace-normal sm:w-auto"
                   onClick={() => void wizardCreate()}
                   disabled={wizardBusy}
                 >
@@ -922,7 +922,7 @@ export default function AdminBatchesPage() {
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border">
               {rosterBatch?.students.map((student) => (
-                <li key={student.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm">
+                <li key={student.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
                   <span className="font-medium">{student.fullName ?? "Unnamed student"}</span>
                   <span className="font-mono text-xs text-muted-foreground tabular-ledger">{student.studentIdNo ?? "—"}</span>
                 </li>

@@ -327,11 +327,11 @@ export function ConfigPanel() {
   }
 
   return (
-    <div className="grid min-w-0 gap-4 pb-28 lg:pb-0">
-      <h3 className="flex items-center gap-2 text-base font-semibold">
+    <div className={isDirty ? "grid min-w-0 gap-4 pb-28 lg:pb-0" : "grid min-w-0 gap-4"}>
+      <h2 className="flex items-center gap-2 text-base font-semibold">
         <SlidersHorizontal className="size-4 text-muted-foreground" />
         System completion, attendance, and task policies
-      </h3>
+      </h2>
       {error && (
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />

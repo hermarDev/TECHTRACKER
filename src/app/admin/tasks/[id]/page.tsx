@@ -124,10 +124,10 @@ export default function AdminTaskDetailPage() {
   if (!user || !task) return <main className="p-8"><EmptyState kind="loading" title="Loading task review" /></main>;
 
   return (
-    <AppShell user={user} title={task.title} subtitle="Student-visible return remarks and private staff notes.">
+    <AppShell user={user} title={task.title} subtitle="Student-visible return remarks and private staff notes">
       <div className="space-y-4">
         {task.assignments.length === 0 ? (
-          <EmptyState kind="empty" title="No student assignments" description="This task has no submissions to review." />
+          <EmptyState kind="empty" title="No student assignments" description="This task has no submissions to review" />
         ) : task.assignments.map((assignment) => (
           <SectionCard key={assignment.id} title={assignment.student.fullName} action={<StatusBadge status={assignment.status} />} contentClassName="space-y-4">
               <dl className="grid gap-3 sm:grid-cols-3">
@@ -157,7 +157,7 @@ export default function AdminTaskDetailPage() {
                                 className="min-h-11"
                                 onClick={() => openPreview(att.key)}
                               >
-                                {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
+                                {att.isImage ? <ImageIcon className="size-4 mr-1" /> : <File className="size-4 mr-1" />}
                                 {att.name}
                               </Button>
                             ))}
@@ -181,7 +181,7 @@ export default function AdminTaskDetailPage() {
                       setRemarks((old) => ({ ...old, [assignment.id]: e.target.value }));
                       setRemarkErrors((old) => ({ ...old, [assignment.id]: "" }));
                     }}
-                    placeholder="Enter remarks visible to the student..."
+                    placeholder="Enter remarks visible to the student"
                     rows={3}
                     aria-invalid={Boolean(remarkErrors[assignment.id])}
                     aria-describedby={
@@ -203,7 +203,7 @@ export default function AdminTaskDetailPage() {
                     id={`notes-${assignment.id}`}
                     value={notes[assignment.id] ?? ""}
                     onChange={(e) => setNotes((old) => ({ ...old, [assignment.id]: e.target.value }))}
-                    placeholder="Enter private notes for staff only..."
+                    placeholder="Enter private notes for staff only"
                     rows={3}
                   />
                 </div>
@@ -216,7 +216,7 @@ export default function AdminTaskDetailPage() {
                   onClick={() => void review(assignment.id, "ACCEPTED")}
                   disabled={assignment.status === "ACCEPTED"}
                 >
-                  <CheckCircle2 className="size-3 mr-1" />
+                  <CheckCircle2 className="size-4 mr-1" />
                   Accept
                 </Button>
                 <Button
@@ -226,7 +226,7 @@ export default function AdminTaskDetailPage() {
                   onClick={() => void review(assignment.id, "RETURNED")}
                   disabled={assignment.status === "RETURNED"}
                 >
-                  <AlertTriangle className="size-3 mr-1" />
+                  <AlertTriangle className="size-4 mr-1" />
                   Return
                 </Button>
               </div>
@@ -290,7 +290,7 @@ export default function AdminTaskDetailPage() {
                                   className="min-h-11"
                                   onClick={() => openPreview(att.key)}
                                 >
-                                  {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
+                                  {att.isImage ? <ImageIcon className="size-4 mr-1" /> : <File className="size-4 mr-1" />}
                                   {att.name}
                                 </Button>
                               ))}

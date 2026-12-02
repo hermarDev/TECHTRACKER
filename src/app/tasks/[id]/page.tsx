@@ -5,6 +5,8 @@ import Image from "next/image";
 import { useParams, useRouter } from "next/navigation";
 import { AppShell } from "@/components/shell/AppShell";
 import { EvidencePreview } from "@/components/shell/EvidencePreview";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
 import { canSubmitTaskStatus, isActiveAccountStatus } from "@/lib/ux/workflow";
@@ -12,7 +14,6 @@ import { useDraftForm } from "@/hooks/useDraftForm";
 import { toast } from "sonner";
 import { Loader2, File, Image as ImageIcon, X, Upload, CheckCircle2, CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -212,9 +213,11 @@ export default function TaskDetailPage() {
   if (!assignment) {
     return (
       <AppShell user={user} title={task.title} subtitle="Technical task / Detail and submission history">
-        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
-          This task has no assignment available for your account.
-        </div>
+        <EmptyState
+          kind="error"
+          title="Assignment unavailable"
+          description="This task has no assignment available for your account."
+        />
       </AppShell>
     );
   }
@@ -227,15 +230,12 @@ export default function TaskDetailPage() {
     <AppShell user={user} title={task.title} subtitle="Technical task / Detail and submission history">
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:items-start">
         <div className="space-y-6">
-          <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-            <CardHeader className="px-0 pb-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle>Task instructions</CardTitle>
-                <StatusBadge status={assignment.status} />
-              </div>
-              <CardDescription>{task.category} · Due {formatSafeDate(task.deadline)}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-5 px-0 pb-0">
+          <SectionCard
+            title="Task instructions"
+            description={task.category + " · Due " + formatSafeDate(task.deadline)}
+            action={<StatusBadge status={assignment.status} />}
+            contentClassName="space-y-5"
+          >
               {assignment.startedAt && (
                 <p className="text-xs text-muted-foreground">Started {formatSafeDateTime(assignment.startedAt)}</p>
               )}
@@ -253,15 +253,13 @@ export default function TaskDetailPage() {
                   Start task
                 </Button>
               )}
-            </CardContent>
-          </section>
+          </SectionCard>
 
-          <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-            <CardHeader className="px-0 pb-4">
-              <CardTitle>Completion Report</CardTitle>
-              <CardDescription>Submit your work summary and optional attachment (≤5MB)</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 px-0 pb-0">
+          <SectionCard
+            title="Completion Report"
+            description="Submit your work summary and optional attachment (≤5MB)"
+            contentClassName="space-y-4"
+          >
               <div className="space-y-2">
                 <Label htmlFor="summary">Completion Summary</Label>
                 <Textarea
@@ -278,7 +276,7 @@ export default function TaskDetailPage() {
                 <Label>Attachment (optional, ≤5MB)</Label>
                 <div className="flex flex-col gap-2">
                   <div className="flex gap-2">
-                    <Button variant="outline" onClick={() => document.getElementById("task-attachment")?.click()}>
+                    <Button variant="outline" className="min-h-11" onClick={() => document.getElementById("task-attachment")?.click()}>
                       <Upload className="size-4 mr-2" />
                       Choose File
                     </Button>
@@ -301,8 +299,8 @@ export default function TaskDetailPage() {
                         <p className="truncate font-medium">{attachment?.name}</p>
                         <p className="text-sm text-muted-foreground">{((attachment?.size ?? 0) / 1024 / 1024).toFixed(2)} MB</p>
                       </div>
-                      <Button variant="ghost" size="icon" onClick={removeAttachment}>
-                        <X className="size-4" />
+                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Remove attachment" onClick={removeAttachment}>
+                        <X className="size-4" aria-hidden="true" />
                       </Button>
                     </div>
                   )}
@@ -335,19 +333,13 @@ export default function TaskDetailPage() {
                   {message}
                 </div>
               )}
-            </CardContent>
-          </section>
+          </SectionCard>
         </div>
 
         <div className="space-y-6">
-          <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-            <CardHeader className="px-0 pb-4">
-              <CardTitle>Remarks</CardTitle>
-              <CardDescription>Coordinator feedback &amp; threaded remarks</CardDescription>
-            </CardHeader>
-            <CardContent className="px-0 pb-0">
+          <SectionCard title="Remarks" description="Coordinator feedback & threaded remarks">
               {visibleRemarks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No remarks yet. Feedback appears after coordinator review.</p>
+                <EmptyState kind="empty" title="No remarks yet" description="Feedback appears after coordinator review." />
               ) : (
                 <div className="space-y-4">
                   {visibleRemarks.map((remark, index) => (
@@ -360,17 +352,11 @@ export default function TaskDetailPage() {
                   ))}
                 </div>
               )}
-            </CardContent>
-          </section>
+          </SectionCard>
 
-          <section className="rounded-xl border border-border bg-card p-5 shadow-xs lg:p-6">
-            <CardHeader className="px-0 pb-4">
-              <CardTitle>Submission History</CardTitle>
-              <CardDescription>Previous versions of your completion reports</CardDescription>
-            </CardHeader>
-            <CardContent className="px-0 pb-0">
+          <SectionCard title="Submission History" description="Previous versions of your completion reports">
               {assignment.submissions.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No submissions yet.</p>
+                <EmptyState kind="empty" title="No submissions yet" description="Your completion reports will appear here." />
               ) : (
                 <div className="space-y-3">
                   {assignment.submissions
@@ -395,6 +381,7 @@ export default function TaskDetailPage() {
                                   type="button"
                                   variant="outline"
                                   size="sm"
+                                  className="min-h-11"
                                   onClick={() => openPreview(att.key)}
                                 >
                                   {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
@@ -408,8 +395,7 @@ export default function TaskDetailPage() {
                     })}
                 </div>
               )}
-            </CardContent>
-          </section>
+          </SectionCard>
         </div>
 
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
@@ -421,7 +407,7 @@ export default function TaskDetailPage() {
               <EvidencePreview fileKey={previewImage} alt="Submission attachment preview" />
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setIsPreviewOpen(false)}>Close</Button>
+              <Button variant="outline" className="min-h-11" onClick={() => setIsPreviewOpen(false)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

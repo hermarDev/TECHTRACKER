@@ -228,15 +228,15 @@ export default function AdminDashboardPage() {
         )}
 
         <div className="grid gap-5 lg:grid-cols-2">
-          <SectionCard title="Needs attention" description="Open each queue to review work awaiting action." className="order-first">
-            <ul className="grid gap-2.5">
+          <SectionCard title="Needs attention" description="Open each queue to review work awaiting action" className="order-first">
+            <ul className="grid gap-2">
               <li>
                 <Link
                   href="/admin/attendance"
-                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
-                    <CalendarClock className="size-4 text-primary" aria-hidden="true" />
+                    <CalendarClock className="size-4 text-muted-foreground" aria-hidden="true" />
                     Attendance reviews pending
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -248,10 +248,10 @@ export default function AdminDashboardPage() {
               <li>
                 <Link
                   href="/admin/students"
-                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
-                    <ClipboardCheck className="size-4 text-primary" aria-hidden="true" />
+                    <ClipboardCheck className="size-4 text-muted-foreground" aria-hidden="true" />
                     Student verifications pending
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -263,10 +263,10 @@ export default function AdminDashboardPage() {
               <li>
                 <Link
                   href="/admin/tasks?status=SUBMITTED"
-                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
-                    <ClipboardCheck className="size-4 text-primary" aria-hidden="true" />
+                    <ClipboardCheck className="size-4 text-muted-foreground" aria-hidden="true" />
                     Task submissions awaiting review
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -278,10 +278,10 @@ export default function AdminDashboardPage() {
               <li>
                 <Link
                   href="/inspections?status=SUBMITTED"
-                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-2.5 text-sm transition-colors hover:bg-muted"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
-                    <Laptop className="size-4 text-primary" aria-hidden="true" />
+                    <Laptop className="size-4 text-muted-foreground" aria-hidden="true" />
                     Lab inspections awaiting review
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -292,17 +292,17 @@ export default function AdminDashboardPage() {
               </li>
             </ul>
           </SectionCard>
-          <SectionCard title="Quick actions" description="Common coordinator workflows.">
-            <ul className="grid gap-2.5 sm:grid-cols-2">
+          <SectionCard title="Quick actions" description="Common coordinator workflows">
+            <ul className="grid gap-2 sm:grid-cols-2">
               {QUICK_ACTIONS.map((item) => {
                 const Icon = item.icon;
                 return (
                   <li key={item.href}>
                     <Link
                       href={item.href}
-                      className="flex min-h-12 items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm font-medium transition-colors hover:bg-muted"
+                      className="flex min-h-12 items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
                     >
-                      <Icon className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
                     </Link>
                   </li>
@@ -314,7 +314,7 @@ export default function AdminDashboardPage() {
 
         <LiveDutyPanel role="ADMIN" />
 
-        <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate.">
+        <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
             <KeyValue label="Duty hours recorded" value={metrics.dutyHours === null ? "—" : `${metrics.dutyHoursTruncated ? "≥ " : ""}${metrics.dutyHours.toFixed(2)} h`} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />

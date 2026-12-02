@@ -16,6 +16,7 @@ import {
 import { computeHoursProgress } from "@/lib/hours";
 import { formatMandaueDate, formatMandaueDateTime, formatMandaueTime, formatShiftRange } from "@/lib/time";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -680,7 +681,7 @@ export function SmartDutyClock({
                 )}
               </div>
 
-              <div className={`${variant === "compact" ? "mt-3" : "mt-6"} rounded-lg border border-border bg-muted/40 px-3.5 py-3`}>
+              <div className={`${variant === "compact" ? "mt-3" : "mt-6"} rounded-lg border border-border bg-muted/40 px-4 py-3`}>
                 <div className="flex min-w-0 items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold" data-testid="smart-duty-shift">
@@ -707,12 +708,12 @@ export function SmartDutyClock({
               </div>
 
               {duty.warning && (
-                <p className={`${variant === "compact" ? "mt-2 px-3 py-2 text-xs" : "mt-3 px-3 py-2.5 text-sm"} rounded-lg border border-warning-surface/35 bg-warning-surface/10 text-warning`} role="status" data-testid="smart-duty-warning">
+                <p className={`${variant === "compact" ? "mt-2 px-3 py-2 text-xs" : "mt-3 px-3 py-3 text-sm"} rounded-lg border border-warning-surface/35 bg-warning-surface/10 text-warning`} role="status" data-testid="smart-duty-warning">
                   {duty.warning}
                 </p>
               )}
               {selectedSchedule && !eligibleSchedules.some((schedule) => schedule.id === selectedSchedule.id) && !duty.openSession && (
-                <p className="mt-3 rounded-lg border border-warning-surface/35 bg-warning-surface/10 px-3 py-2.5 text-sm text-warning" role="status">
+                <p className="mt-3 rounded-lg border border-warning-surface/35 bg-warning-surface/10 px-3 py-3 text-sm text-warning" role="status">
                   This shift is outside its scheduled window. Your punch may need coordinator review.
                 </p>
               )}
@@ -727,7 +728,7 @@ export function SmartDutyClock({
                 </Button>
               )}
               {submitError && (
-                <p className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive" role="alert" data-testid="smart-duty-error">
+                <p className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-3 text-sm text-destructive" role="alert" data-testid="smart-duty-error">
                   {submitError}
                 </p>
               )}
@@ -749,7 +750,7 @@ export function SmartDutyClock({
               />
 
               {photoFile ? (
-                <div className="mt-5 rounded-lg border border-border bg-muted/30 p-3.5" data-testid="smart-duty-photo-ready">
+                <div className="mt-5 rounded-lg border border-border bg-muted/30 p-4" data-testid="smart-duty-photo-ready">
                   <p className="truncate text-sm font-medium">{photoFile.name}</p>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Photo ready · {(photoFile.size / 1024 / 1024).toFixed(2)} MB · server checks image contents
@@ -781,7 +782,7 @@ export function SmartDutyClock({
               )}
 
               {receipt && (
-                <div className="mt-4 rounded-lg border border-success-surface/35 bg-success-surface/10 p-3.5" role="status" data-testid="smart-duty-receipt">
+                <div className="mt-4 rounded-lg border border-success-surface/35 bg-success-surface/10 p-4" role="status" data-testid="smart-duty-receipt">
                   <p className="flex items-center gap-2 text-sm font-semibold text-success">
                     <CheckCircle2 className="size-4" aria-hidden="true" />
                     {receipt.action === "TIME_IN" ? "Time-In recorded" : "Time-Out recorded"}
@@ -885,7 +886,7 @@ export function SmartDutyClock({
             {isLoading && records.length === 0 ? (
               <p className="py-6 text-sm text-muted-foreground" role="status">Loading attendance records…</p>
             ) : records.length === 0 ? (
-              <p className="py-6 text-sm text-muted-foreground">No duty records yet. Your confirmed sessions will appear here.</p>
+              <EmptyState kind="empty" title="No duty records yet" description="Your confirmed sessions will appear here." />
             ) : (
               <ul className="mt-2 divide-y divide-border">
                 {records.slice(0, 5).map((record) => (
@@ -1085,7 +1086,7 @@ export function SmartDutyClock({
                   type="button"
                   aria-pressed={selected}
                   className={
-                    "flex min-h-14 items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 " +
+                    "flex min-h-14 items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 " +
                     (selected ? "border-primary bg-accent" : "border-border bg-card hover:bg-muted")
                   }
                   data-testid={"smart-duty-schedule-" + schedule.id}

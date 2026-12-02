@@ -45,7 +45,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col bg-background text-foreground">
         {children}
-        <Toaster position="top-center" offset={{ top: 72 }} mobileOffset={{ top: 72, left: 16, right: 16 }} richColors closeButton />
+        <Toaster offset={{ top: 72, right: 24 }} mobileOffset={{ top: 72, left: 16, right: 16 }} richColors closeButton />
       </body>
     </html>
   );

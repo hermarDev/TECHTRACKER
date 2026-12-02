@@ -11,6 +11,7 @@ import type { Role, TaskAssignmentStatus } from "@/lib/types";
 import { formatSafeDate } from "@/lib/task-format";
 import { toast } from "sonner";
 import { AppShell } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 
@@ -198,7 +199,7 @@ export default function StudentDashboardPage() {
             </Link>
           </div>
           {activeTasks.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">No tasks need your attention right now.</p>
+            <EmptyState kind="empty" title="No tasks need your attention right now" />
           ) : (
             <ul className="divide-y divide-border">
               {activeTasks.slice(0, 5).map((assignment) => (
