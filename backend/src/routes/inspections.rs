@@ -256,13 +256,7 @@ async fn list(
 }
 
 fn inspection_search_pattern(search: &str) -> String {
-    format!(
-        "%{}%",
-        search
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    )
+    super::like_pattern(search)
 }
 
 async fn create(

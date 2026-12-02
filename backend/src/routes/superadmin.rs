@@ -218,7 +218,7 @@ async fn audit_export(
         if search.contains('\0') {
             return Err(AppError::BadRequest("Invalid audit search".into()));
         }
-        let pattern = pg_text_expr(&like_pattern(search));
+        let pattern = pg_text_expr(&super::like_pattern(search));
         query.push_str(&format!(
             " AND (a.action ILIKE {pattern} ESCAPE '!' OR a.\"entityType\" ILIKE {pattern} ESCAPE '!' OR a.\"entityId\" ILIKE {pattern} ESCAPE '!' OR u.\"fullName\" ILIKE {pattern} ESCAPE '!' OR u.email ILIKE {pattern} ESCAPE '!' OR u.section ILIKE {pattern} ESCAPE '!')"
         ));
@@ -263,16 +263,6 @@ async fn audit_export(
         .map_err(|error| AppError::Internal(error.to_string()))
 }
 
-fn like_pattern(value: &str) -> String {
-    format!(
-        "%{}%",
-        value
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    )
-}
-
 fn pg_text_expr(value: &str) -> String {
     // COPY accepts raw SQL only; hex encoding keeps filter values outside SQL syntax.
     format!(
@@ -313,7 +303,7 @@ async fn rooms_list(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let pattern = like_pattern(search);
+        let pattern = super::like_pattern(search);
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND (name ILIKE ")
@@ -329,7 +319,7 @@ async fn rooms_list(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let pattern = like_pattern(building);
+        let pattern = super::like_pattern(building);
         count_query
             .push(" AND building ILIKE ")
             .push_bind(pattern.clone())
@@ -1307,7 +1297,7 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 mod tests {
     use super::{
         capacity_exceeded, csv_sql_cell, duplicate_unit_codes, escalation_notification_link,
-        like_pattern, next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units,
+        next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units,
         BulkUnitInput, NormalizedBulkUnit,
     };
 
@@ -1341,10 +1331,6 @@ mod tests {
         assert!(expression.contains("CHR(9), CHR(13)"));
     }
 
-    #[test]
-    fn search_patterns_treat_wildcards_as_literal_text() {
-        assert_eq!(like_pattern("lab_%!"), "%lab!_!%!!%");
-    }
     #[test]
     fn next_unit_ids_continue_after_highest_number_and_keep_padding() {
         let existing = vec![
@@ -1649,13 +1635,7 @@ async fn admins_list(
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"User\" WHERE role::text='ADMIN'");
     let mut data_query = QueryBuilder::new("SELECT u.id,u.email,u.\"fullName\",u.phone,u.status::text,u.\"createdAt\"::timestamptz,(SELECT COUNT(*)::bigint FROM \"Batch\" b WHERE b.\"coordinatorId\"=u.id) AS \"coordinatedBatches\",(SELECT COUNT(*)::bigint FROM \"LabRoom\" r WHERE r.\"assignedAdminId\"=u.id) AS \"assignedRooms\" FROM \"User\" u WHERE u.role::text='ADMIN'");
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
+        let pattern = super::like_pattern(search);
         count_query
             .push(" AND (\"fullName\" ILIKE ")
             .push_bind(pattern.clone())

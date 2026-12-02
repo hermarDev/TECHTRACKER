@@ -398,13 +398,7 @@ async fn students_list(
         "SELECT u.id,u.email,u.\"fullName\",u.\"studentIdNo\",u.program,u.section,u.status::text,u.\"batchId\",u.\"requiredHours\",u.\"preOjtCompleted\",u.\"createdAt\"::timestamptz,b.name AS \"batchName\",b.section AS \"batchSection\" FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT'",
     );
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
+        let pattern = super::like_pattern(search);
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND (u.\"fullName\" ILIKE ")
@@ -654,13 +648,7 @@ async fn batches_list(
     let mut count_query = QueryBuilder::new("SELECT COUNT(*) AS c FROM \"Batch\" WHERE TRUE");
     let mut data_query = QueryBuilder::new("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE TRUE");
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
-        let pattern = format!(
-            "%{}%",
-            search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
+        let pattern = super::like_pattern(search);
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND (name ILIKE ")
