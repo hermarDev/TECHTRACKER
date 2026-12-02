@@ -230,4 +230,104 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     await expect(page.getByTestId("unit-grid")).toBeVisible();
     await page.screenshot({ path: "test-results/evidence-desktop-dark.png", fullPage: false });
   });
+
+  test("Admin Lab Audit queue opens detail sheet before marking reviewed and houses Export inside detail", async ({
+    page,
+  }, testInfo) => {
+    let status = "SUBMITTED";
+    await page.route("**/api/inspections/rooms", (route) =>
+      route.fulfill({ json: { rooms: [MOCK_ROOM], allowOpenLabInspections: true } }),
+    );
+    await page.route("**/api/inspections?*", (route) =>
+      route.fulfill({
+        json: {
+          page: 1,
+          pageSize: 15,
+          total: 1,
+          data: [
+            {
+              id: "insp-101",
+              roomId: MOCK_ROOM.id,
+              status,
+              createdAt: "2026-12-02T01:00:00.000Z",
+              summaryNote: "Checked all workstations before class",
+              room: { name: MOCK_ROOM.name, building: MOCK_ROOM.building },
+              inspector: { fullName: "Student Inspector" },
+              items: [
+                { condition: "NEEDS_REPAIR", remarks: "PSU dead", photoKey: null },
+                { condition: "FUNCTIONING", remarks: null, photoKey: null },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/api/inspections/insp-101", (route) =>
+      route.fulfill({
+        json: {
+          inspection: {
+            id: "insp-101",
+            roomId: MOCK_ROOM.id,
+            inspectorId: "stu-1",
+            status,
+            summaryNote: "Checked all workstations before class",
+            reviewedById: status === "REVIEWED" ? "adm-1" : null,
+            reviewedAt: status === "REVIEWED" ? "2026-12-02T01:10:00.000Z" : null,
+            createdAt: "2026-12-02T01:00:00.000Z",
+            canReview: true,
+            room: { id: MOCK_ROOM.id, name: MOCK_ROOM.name, building: MOCK_ROOM.building },
+            inspector: { id: "stu-1", fullName: "Student Inspector", email: "stu@test.local" },
+            reviewedBy: status === "REVIEWED" ? { id: "adm-1", fullName: "Admin Reviewer" } : null,
+            items: [
+              {
+                id: "item-1",
+                unitId: "u4",
+                unitCode: "COMPLAB1-WS-04",
+                condition: "NEEDS_REPAIR",
+                remarks: "PSU dead",
+                photoKey: null,
+                photoUrl: null,
+              },
+              {
+                id: "item-2",
+                unitId: "u1",
+                unitCode: "COMPLAB1-WS-01",
+                condition: "FUNCTIONING",
+                remarks: null,
+                photoKey: null,
+                photoUrl: null,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await page.route("**/api/inspections/insp-101/review", (route) => {
+      status = "REVIEWED";
+      return route.fulfill({ json: { inspection: { id: "insp-101", status: "REVIEWED" } } });
+    });
+
+    await login(page, ADMIN_EMAIL, /\/admin$/);
+    await page.goto("/inspections");
+
+    const tableContainer = page.getByTestId(
+      testInfo.project.name === "mobile" ? "responsive-table-mobile" : "responsive-table-desktop",
+    );
+    await expect(tableContainer.getByText("1 of 2 flagged")).toBeVisible();
+    await expect(tableContainer.getByText("1 repair")).toBeVisible();
+    // Export is no longer on every table row
+    await expect(tableContainer.getByRole("button", { name: /^Export/ })).toHaveCount(0);
+
+    // Clicking Review opens the detail sheet instead of a blind ConfirmDialog
+    await tableContainer.getByRole("button", { name: "Review" }).click();
+    await expect(page).toHaveURL(/inspect=insp-101/);
+    const sheet = page.locator('[data-slot="sheet-content"]');
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText("COMPLAB1-WS-04")).toBeVisible();
+    await expect(sheet.getByText("PSU dead")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: /Export inspection/ })).toBeVisible();
+
+    await sheet.getByRole("button", { name: "Mark as reviewed" }).click();
+    await expect(sheet.getByText(/Reviewed by/)).toBeVisible();
+  });
 });
