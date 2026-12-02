@@ -1297,8 +1297,8 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 mod tests {
     use super::{
         capacity_exceeded, csv_sql_cell, duplicate_unit_codes, escalation_notification_link,
-        next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units,
-        BulkUnitInput, NormalizedBulkUnit,
+        next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units, BulkUnitInput,
+        NormalizedBulkUnit,
     };
 
     #[test]

@@ -727,7 +727,7 @@ async fn list(
         data_query.push(" AND t.origin=").push_bind(origin);
     }
     if !search.is_empty() {
-        let pattern = super::like_pattern(search);
+        let pattern = super::like_pattern(&search);
         count_query
             .push(" AND t.title ILIKE ")
             .push_bind(pattern.clone())
