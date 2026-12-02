@@ -8,6 +8,7 @@ export interface ResponsiveTableColumn<Row> {
   render: (row: Row) => React.ReactNode;
   mobileLabel?: string;
   rowHeader?: boolean;
+  align?: "left" | "right";
 }
 
 export interface ResponsiveTableProps<Row> {
@@ -47,7 +48,18 @@ export function ResponsiveTable<Row>({
           <caption className="sr-only">{caption}</caption>
           <thead className="bg-muted/60 text-xs text-muted-foreground">
             <tr>
-              {columns.map((column) => <th key={column.key} scope="col" className="whitespace-nowrap px-4 py-3 font-medium">{column.header}</th>)}
+              {columns.map((column) => (
+                <th
+                  key={column.key}
+                  scope="col"
+                  className={cn(
+                    "whitespace-nowrap px-4 py-3 font-medium",
+                    column.align === "right" && "text-right",
+                  )}
+                >
+                  {column.header}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -57,8 +69,8 @@ export function ResponsiveTable<Row>({
                   const isRowHeader = column.rowHeader ?? columnIndex === 0;
                   const content = column.render(row);
                   return isRowHeader
-                    ? <th key={column.key} scope="row" className="px-4 py-3 font-medium text-foreground">{content}</th>
-                    : <td key={column.key} className="px-4 py-3 text-foreground">{content}</td>;
+                    ? <th key={column.key} scope="row" className={cn("px-4 py-3 font-medium text-foreground", column.align === "right" && "text-right")}>{content}</th>
+                    : <td key={column.key} className={cn("px-4 py-3 text-foreground", column.align === "right" && "text-right")}>{content}</td>;
                 })}
               </tr>
             ))}

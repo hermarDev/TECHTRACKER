@@ -51,6 +51,18 @@ pub(crate) fn like_pattern(value: &str) -> String {
     )
 }
 
+pub(crate) fn strip_image_metadata_for_upload(
+    bytes: Vec<u8>,
+    mime: &str,
+) -> crate::error::Result<Vec<u8>> {
+    if mime.starts_with("image/") {
+        crate::storage::strip_image_metadata(&bytes)
+            .map_err(|e| crate::error::AppError::BadRequest(e.into()))
+    } else {
+        Ok(bytes)
+    }
+}
+
 pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let mut ps = page_size.unwrap_or(15);
@@ -216,10 +228,31 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
 
 #[cfg(test)]
 mod tests {
-    use super::like_pattern;
+    use super::{like_pattern, strip_image_metadata_for_upload};
+    use crate::storage::sniff_mime;
 
     #[test]
     fn search_patterns_treat_wildcards_as_literal_text() {
         assert_eq!(like_pattern("lab_%!"), "%lab!_!%!!%");
+    }
+
+    #[test]
+    fn upload_strips_jpeg_app1_metadata_and_preserves_pdf_bytes() {
+        let exif = b"Exif\0\0GPS coordinates";
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(exif);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let (mime, _) = sniff_mime(&jpeg).unwrap();
+
+        let cleaned = strip_image_metadata_for_upload(jpeg, mime).unwrap();
+        assert_eq!(cleaned, [0xFF, 0xD8, 0xFF, 0xD9]);
+
+        let pdf = b"%PDF-1.7\nmetadata stays intact".to_vec();
+        let (mime, _) = sniff_mime(&pdf).unwrap();
+        assert_eq!(
+            strip_image_metadata_for_upload(pdf.clone(), mime).unwrap(),
+            pdf
+        );
     }
 }

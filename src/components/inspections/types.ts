@@ -150,3 +150,46 @@ export function computeChecklistCounts(units: RoomUnit[], itemFor: (unit: RoomUn
     withPhoto,
   };
 }
+
+export type FindingsSummary = {
+  total: number;
+  functioning: number;
+  maintenance: number;
+  repair: number;
+  flagged: number;
+  photos: number;
+  headline: string;
+  breakdown: string | null;
+};
+
+export function summarizeInspectionFindings(
+  items: ReadonlyArray<{ condition: string; photoKey?: string | null }>,
+): FindingsSummary {
+  let functioning = 0;
+  let maintenance = 0;
+  let repair = 0;
+  let photos = 0;
+
+  for (const item of items) {
+    if (item.condition === "NEEDS_REPAIR") repair += 1;
+    else if (item.condition === "NEEDS_MAINTENANCE") maintenance += 1;
+    else functioning += 1;
+    if (item.photoKey) photos += 1;
+  }
+
+  const total = items.length;
+  const flagged = maintenance + repair;
+  const headline =
+    total === 0
+      ? "No unit records"
+      : flagged === 0
+        ? `All OK · ${total} checked`
+        : `${flagged} of ${total} flagged`;
+
+  const parts: string[] = [];
+  if (repair > 0) parts.push(`${repair} repair`);
+  if (maintenance > 0) parts.push(`${maintenance} maint`);
+  const breakdown = parts.length > 0 ? parts.join(" · ") : null;
+
+  return { total, functioning, maintenance, repair, flagged, photos, headline, breakdown };
+}

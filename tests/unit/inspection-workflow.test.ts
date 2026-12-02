@@ -10,6 +10,7 @@ import {
   isUnitIncomplete,
   isUnitMissingRemarks,
   matchesUnitFilter,
+  summarizeInspectionFindings,
 } from "@/components/inspections/types";
 
 describe("Lab Audit workflow helpers", () => {
@@ -61,5 +62,29 @@ describe("Lab Audit workflow helpers", () => {
     expect(k1).not.toBe(k2);
     expect(k1).not.toBe(k3);
     expect(k2).not.toBe(k3);
+  });
+
+  it("summarizes inspection findings distinctly for empty, clean, and flagged submissions", () => {
+    const empty = summarizeInspectionFindings([]);
+    expect(empty.headline).toBe("No unit records");
+    expect(empty.breakdown).toBeNull();
+
+    const clean = summarizeInspectionFindings([
+      { condition: "FUNCTIONING", photoKey: null },
+      { condition: "FUNCTIONING", photoKey: "uploads/u1/ok.jpg" },
+    ]);
+    expect(clean.headline).toBe("All OK · 2 checked");
+    expect(clean.breakdown).toBeNull();
+    expect(clean.photos).toBe(1);
+
+    const flagged = summarizeInspectionFindings([
+      { condition: "FUNCTIONING", photoKey: null },
+      { condition: "NEEDS_MAINTENANCE", photoKey: null },
+      { condition: "NEEDS_REPAIR", photoKey: "uploads/u1/bad.jpg" },
+    ]);
+    expect(flagged.headline).toBe("2 of 3 flagged");
+    expect(flagged.breakdown).toBe("1 repair · 1 maint");
+    expect(flagged.flagged).toBe(2);
+    expect(flagged.photos).toBe(1);
   });
 });

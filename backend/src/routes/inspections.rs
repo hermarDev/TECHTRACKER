@@ -22,6 +22,7 @@ struct InspQuery {
     #[serde(rename = "roomId")]
     room_id: Option<String>,
     status: Option<String>,
+    flagged: Option<bool>,
     search: Option<String>,
 }
 
@@ -53,11 +54,27 @@ fn owns_inspection_photo_key(user_id: &str, key: &str) -> bool {
     crate::storage::is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
 }
 
+fn can_view_inspection(
+    role: &str,
+    user_id: &str,
+    inspector_id: &str,
+    assigned_admin: Option<&str>,
+    assigned_student: Option<&str>,
+) -> bool {
+    match role {
+        "SUPERADMIN" => true,
+        "ADMIN" => assigned_admin == Some(user_id),
+        "STUDENT" => inspector_id == user_id || assigned_student == Some(user_id),
+        _ => false,
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/inspections", get(list).post(create))
         .route("/api/inspections/rooms", get(rooms))
         .route("/api/inspections/rooms/:roomId", get(room_detail))
+        .route("/api/inspections/:id", get(detail))
         .route("/api/inspections/:id/export", get(export))
         .route("/api/inspections/:id/review", post(review))
 }
@@ -132,6 +149,11 @@ async fn list(
             count_query.push(" AND i.status::text=").push_bind(s);
             data_query.push(" AND i.status::text=").push_bind(s);
         }
+    }
+    if q.flagged == Some(true) {
+        let clause = " AND EXISTS (SELECT 1 FROM \"InspectionItem\" ii WHERE ii.\"inspectionId\"=i.id AND ii.condition::text<>'FUNCTIONING')";
+        count_query.push(clause);
+        data_query.push(clause);
     }
     if let Some(search) = q
         .search
@@ -582,12 +604,13 @@ async fn export(
     let inspector_id: String = meta.try_get("inspectorId")?;
     let assigned_admin: Option<String> = meta.try_get("assignedAdminId").ok();
     let assigned_student: Option<String> = meta.try_get("assignedStudentId").ok();
-    let allowed = match auth.0.role.as_str() {
-        "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-        "STUDENT" => inspector_id == auth.0.sub || assigned_student.as_deref() == Some(&auth.0.sub),
-        _ => false,
-    };
+    let allowed = can_view_inspection(
+        &auth.0.role,
+        &auth.0.sub,
+        &inspector_id,
+        assigned_admin.as_deref(),
+        assigned_student.as_deref(),
+    );
     if !allowed {
         return Err(AppError::Forbidden);
     }
@@ -703,6 +726,111 @@ async fn export(
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+async fn detail(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let row = sqlx::query(
+        "SELECT i.id, i.\"roomId\", i.\"inspectorId\", i.status::text AS status, i.\"summaryNote\", \
+         i.\"reviewedById\", i.\"reviewedAt\"::timestamptz AS \"reviewedAt\", i.\"createdAt\"::timestamptz AS \"createdAt\", \
+         r.name AS \"roomName\", r.building AS \"roomBuilding\", r.\"assignedAdminId\", r.\"assignedStudentId\", \
+         ins.\"fullName\" AS \"inspectorName\", ins.email AS \"inspectorEmail\", \
+         rev.\"fullName\" AS \"reviewerName\" \
+         FROM \"Inspection\" i \
+         JOIN \"LabRoom\" r ON r.id = i.\"roomId\" \
+         JOIN \"User\" ins ON ins.id = i.\"inspectorId\" \
+         LEFT JOIN \"User\" rev ON rev.id = i.\"reviewedById\" \
+         WHERE i.id = $1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let inspector_id: String = row.try_get("inspectorId")?;
+    let assigned_admin: Option<String> = row.try_get("assignedAdminId").ok();
+    let assigned_student: Option<String> = row.try_get("assignedStudentId").ok();
+
+    if !can_view_inspection(
+        &auth.0.role,
+        &auth.0.sub,
+        &inspector_id,
+        assigned_admin.as_deref(),
+        assigned_student.as_deref(),
+    ) {
+        return Err(AppError::Forbidden);
+    }
+
+    let can_review = auth.0.role == "SUPERADMIN"
+        || (auth.0.role == "ADMIN" && assigned_admin.as_deref() == Some(&auth.0.sub));
+
+    let items = sqlx::query(
+        "SELECT ii.id, ii.\"unitId\", COALESCE(u.\"unitCode\", ii.\"unitId\") AS \"unitCode\", \
+         ii.condition::text AS condition, ii.remarks, ii.\"photoKey\" \
+         FROM \"InspectionItem\" ii \
+         LEFT JOIN \"ComputerUnit\" u ON u.id = ii.\"unitId\" \
+         WHERE ii.\"inspectionId\" = $1 \
+         ORDER BY CASE ii.condition::text WHEN 'NEEDS_REPAIR' THEN 0 WHEN 'NEEDS_MAINTENANCE' THEN 1 ELSE 2 END, \
+         COALESCE(u.\"unitCode\", ii.\"unitId\") ASC",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let items_json: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|it| {
+            let photo_key: Option<String> = it.try_get("photoKey").unwrap_or(None);
+            let photo_url = photo_key.as_ref().map(|k| format!("/api/files/{k}"));
+            json!({
+                "id": it.try_get::<String, _>("id").unwrap_or_default(),
+                "unitId": it.try_get::<String, _>("unitId").unwrap_or_default(),
+                "unitCode": it.try_get::<String, _>("unitCode").unwrap_or_default(),
+                "condition": it.try_get::<String, _>("condition").unwrap_or_default(),
+                "remarks": it.try_get::<Option<String>, _>("remarks").unwrap_or(None),
+                "photoKey": photo_key,
+                "photoUrl": photo_url,
+            })
+        })
+        .collect();
+
+    let reviewed_by_id: Option<String> = row.try_get("reviewedById").unwrap_or(None);
+    let reviewer_name: Option<String> = row.try_get("reviewerName").unwrap_or(None);
+    let reviewed_by = reviewed_by_id.as_ref().map(|rid| {
+        json!({
+            "id": rid,
+            "fullName": reviewer_name.unwrap_or_else(|| "Admin".to_string()),
+        })
+    });
+
+    Ok(Json(json!({
+        "inspection": {
+            "id": row.try_get::<String, _>("id")?,
+            "roomId": row.try_get::<String, _>("roomId")?,
+            "inspectorId": inspector_id,
+            "status": row.try_get::<String, _>("status")?,
+            "summaryNote": row.try_get::<Option<String>, _>("summaryNote").unwrap_or(None),
+            "reviewedById": reviewed_by_id,
+            "reviewedAt": row.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
+            "createdAt": row.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+            "canReview": can_review,
+            "room": {
+                "id": row.try_get::<String, _>("roomId")?,
+                "name": row.try_get::<String, _>("roomName")?,
+                "building": row.try_get::<String, _>("roomBuilding")?,
+            },
+            "inspector": {
+                "id": inspector_id,
+                "fullName": row.try_get::<String, _>("inspectorName")?,
+                "email": row.try_get::<String, _>("inspectorEmail")?,
+            },
+            "reviewedBy": reviewed_by,
+            "items": items_json,
+        }
+    })))
+}
+
 async fn review(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -788,7 +916,7 @@ async fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspection_search_pattern, owns_inspection_photo_key};
+    use super::{can_view_inspection, inspection_search_pattern, owns_inspection_photo_key};
 
     #[test]
     fn inspection_search_escapes_like_wildcards() {
@@ -802,5 +930,45 @@ mod tests {
             "uploads/user-1/../other/file.jpg"
         ));
         assert!(owns_inspection_photo_key("user-1", "uploads/user-1/ok.jpg"));
+    }
+
+    #[test]
+    fn can_view_inspection_enforces_room_and_role_scope() {
+        assert!(can_view_inspection(
+            "SUPERADMIN",
+            "sa-1",
+            "stu-1",
+            None,
+            None
+        ));
+        assert!(can_view_inspection(
+            "ADMIN",
+            "adm-1",
+            "stu-1",
+            Some("adm-1"),
+            None
+        ));
+        assert!(!can_view_inspection(
+            "ADMIN",
+            "adm-2",
+            "stu-1",
+            Some("adm-1"),
+            None
+        ));
+        assert!(can_view_inspection("STUDENT", "stu-1", "stu-1", None, None));
+        assert!(can_view_inspection(
+            "STUDENT",
+            "stu-2",
+            "stu-1",
+            None,
+            Some("stu-2")
+        ));
+        assert!(!can_view_inspection(
+            "STUDENT",
+            "stu-3",
+            "stu-1",
+            None,
+            Some("stu-2")
+        ));
     }
 }

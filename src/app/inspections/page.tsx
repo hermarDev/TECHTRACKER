@@ -2,19 +2,20 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { toast } from "sonner";
-import { CheckCircle2, CircleAlert, FileDown, FileText, Search, Wrench } from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { CircleAlert, ClipboardCheck, Eye, Paperclip, Search, Wrench } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
-import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { InspectionDetailSheet } from "@/components/inspections/InspectionDetailSheet";
+import { summarizeInspectionFindings } from "@/components/inspections/types";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -25,12 +26,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 
 type RoomUnit = { id: string; unitCode: string; condition: string };
 type Room = { id: string; name: string; building: string; isAssigned?: boolean; units: RoomUnit[] };
@@ -51,7 +46,9 @@ function withPhotoCount(rows: InspectionRow[]): number {
 
 function InspectionsContent() {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
+  const selectedInspectionId = searchParams.get("inspect");
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [rooms, setRooms] = React.useState<Room[]>([]);
@@ -64,11 +61,12 @@ function InspectionsContent() {
     const status = searchParams.get("status") ?? "";
     return ["SUBMITTED", "REVIEWED"].includes(status) ? status : "";
   });
+  const [flaggedFilter, setFlaggedFilter] = React.useState(() =>
+    searchParams.get("flagged") === "true" ? "true" : "",
+  );
   const [error, setError] = React.useState<string | null>(null);
   const [queueError, setQueueError] = React.useState<string | null>(null);
   const [isLoadingInspections, setIsLoadingInspections] = React.useState(true);
-  const [busyId, setBusyId] = React.useState<string | null>(null);
-  const [reviewTarget, setReviewTarget] = React.useState<InspectionRow | null>(null);
   const [roomSearch, setRoomSearch] = React.useState("");
   const [roomScope, setRoomScope] = React.useState<"ALL" | "ASSIGNED" | "OPEN">("ALL");
   const [buildingFilter, setBuildingFilter] = React.useState("ALL");
@@ -76,6 +74,17 @@ function InspectionsContent() {
   const [roomPageSize, setRoomPageSize] = React.useState(15);
   const [inspectionSearch, setInspectionSearch] = React.useState("");
   const visibleInspections = rows;
+
+  const setInspectParam = React.useCallback(
+    (id: string | null) => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (id) next.set("inspect", id);
+      else next.delete("inspect");
+      const query = next.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams],
+  );
 
   const assignedRooms = React.useMemo(
     () => user?.role === "STUDENT" ? rooms.filter((room) => room.isAssigned !== false) : [],
@@ -160,11 +169,12 @@ function InspectionsContent() {
   }, [router]);
 
   const loadInspections = React.useCallback(
-    async (targetPage: number, targetSize: number, status: string, search: string) => {
+    async (targetPage: number, targetSize: number, status: string, search: string, flagged: string) => {
       setIsLoadingInspections(true);
       setQueueError(null);
       const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
       if (status) params.set("status", status);
+      if (flagged === "true") params.set("flagged", "true");
       if (search.trim()) params.set("search", search.trim());
       try {
         const res = await fetch("/api/inspections?" + params.toString());
@@ -202,32 +212,10 @@ function InspectionsContent() {
   React.useEffect(() => {
     if (!user) return;
     const timer = window.setTimeout(() => {
-      void loadInspections(page, pageSize, statusFilter, inspectionSearch);
+      void loadInspections(page, pageSize, statusFilter, inspectionSearch, flaggedFilter);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [loadInspections, page, pageSize, statusFilter, inspectionSearch, user]);
-
-  const review = async (id: string) => {
-    setBusyId(id);
-    try {
-      const res = await fetch(`/api/inspections/${id}/review`, { method: "POST" });
-      const body = (await res.json()) as { error?: string };
-      if (res.status === 401) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      if (!res.ok) {
-        toast.error(body.error ?? "Review could not be recorded.");
-        return;
-      }
-      toast.success("Inspection marked as Reviewed.");
-      await loadInspections(page, pageSize, statusFilter, inspectionSearch);
-    } catch {
-      toast.error("Review could not be recorded. Check your connection and retry.");
-    } finally {
-      setBusyId(null);
-    }
-  };
+  }, [loadInspections, page, pageSize, statusFilter, inspectionSearch, flaggedFilter, user]);
 
   if (!user) {
     if (error) {
@@ -339,13 +327,33 @@ function InspectionsContent() {
                   <SelectItem value="REVIEWED">Reviewed</SelectItem>
                 </SelectContent>
               </Select>
+              <span className="text-xs text-muted-foreground">Findings</span>
+              <Select
+                items={[
+                  { value: "ALL", label: "All findings" },
+                  { value: "FLAGGED", label: "Flagged only" },
+                ]}
+                value={flaggedFilter === "true" ? "FLAGGED" : "ALL"}
+                onValueChange={(value) => {
+                  setPage(1);
+                  setFlaggedFilter(value === "FLAGGED" ? "true" : "");
+                }}
+              >
+                <SelectTrigger className="min-h-11 w-36" aria-label="Filter by findings">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All findings</SelectItem>
+                  <SelectItem value="FLAGGED">Flagged only</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
           {queueError ? (
             <div role="alert" className="grid justify-items-center gap-3 py-12 text-center">
               <p className="text-sm text-destructive">{queueError}</p>
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadInspections(page, pageSize, statusFilter, inspectionSearch)}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadInspections(page, pageSize, statusFilter, inspectionSearch, flaggedFilter)}>
                 Retry loading inspections
               </Button>
             </div>
@@ -353,13 +361,13 @@ function InspectionsContent() {
             <p className="py-12 text-center text-sm text-muted-foreground" role="status">Loading inspections…</p>
           ) : rows.length === 0 ? (
             <EmptyState
-              kind={inspectionSearch.trim() || statusFilter ? "filtered" : "empty"}
+              kind={inspectionSearch.trim() || statusFilter || flaggedFilter ? "filtered" : "empty"}
               title={inspectionSearch.trim()
                 ? "No inspections match your search"
-                : statusFilter
-                  ? "No inspections match the selected status"
+                : statusFilter || flaggedFilter
+                  ? "No inspections match the selected filters"
                   : "No inspections recorded yet"}
-              description={inspectionSearch.trim() || statusFilter
+              description={inspectionSearch.trim() || statusFilter || flaggedFilter
                 ? "Change or clear the filters to see more inspections."
                 : "Open a room checklist below to submit the first audit."}
               className="py-12"
@@ -373,35 +381,74 @@ function InspectionsContent() {
                 columns={[
                   { key: "room", header: "Room", rowHeader: true, render: (row) => <span className="font-medium">{row.room.name}<span className="block text-xs font-normal text-muted-foreground">{row.room.building}</span></span> },
                   { key: "inspector", header: "Inspector", render: (row) => row.inspector.fullName },
-                  { key: "units", header: "Units flagged", render: (row) => {
-                    const flagged = row.items.filter((item) => item.condition !== "FUNCTIONING").length;
-                    return <><span className="tabular-ledger">{flagged}</span><span className="text-muted-foreground"> of </span><span className="tabular-ledger">{row.items.length}</span></>;
-                  } },
+                  {
+                    key: "units",
+                    header: "Findings",
+                    render: (row) => {
+                      const summary = summarizeInspectionFindings(row.items);
+                      const hasNote = Boolean(row.summaryNote && row.summaryNote.trim().length > 0);
+                      return (
+                        <div className="space-y-1">
+                          {summary.total === 0 ? (
+                            <Badge variant="secondary">{summary.headline}</Badge>
+                          ) : summary.flagged === 0 ? (
+                            <span className="tabular-ledger text-foreground">{summary.headline}</span>
+                          ) : (
+                            <div>
+                              <span className="font-medium tabular-ledger text-warning">{summary.headline}</span>
+                              {summary.breakdown && (
+                                <span className="block text-xs text-muted-foreground">{summary.breakdown}</span>
+                              )}
+                            </div>
+                          )}
+                          {(summary.photos > 0 || hasNote) && (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              {summary.photos > 0 && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Paperclip className="size-3" aria-hidden="true" />
+                                  {summary.photos} photo{summary.photos === 1 ? "" : "s"}
+                                </span>
+                              )}
+                              {hasNote && <span className="truncate max-w-44">Note: {row.summaryNote!.trim()}</span>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    },
+                  },
                   { key: "submitted", header: "Submitted", render: (row) => <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
                   { key: "status", header: "Status", render: (row) => <StatusBadge status={row.status} /> },
-                  { key: "actions", header: "Actions", render: (row) => (
-                    <div className="flex flex-wrap items-center gap-2 md:justify-end">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="min-h-11" aria-label={`Export inspection for ${row.room.name}`} />}>
-                          <FileDown className="size-4" /> Export
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem className="min-h-11" render={<a href={`/api/inspections/${row.id}/export?format=csv`} download />}>
-                            <FileDown className="size-4" /> CSV
-                          </DropdownMenuItem>
-                          <DropdownMenuItem className="min-h-11" render={<a href={`/api/inspections/${row.id}/export?format=pdf`} download />}>
-                            <FileText className="size-4" /> PDF
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      {canReview && row.status === "SUBMITTED" && (
-                        <Button type="button" size="sm" className="min-h-11" disabled={busyId === row.id} onClick={() => setReviewTarget(row)}>
-                          <CheckCircle2 className="size-4" />
-                          {busyId === row.id ? "Marking…" : "Admin Review"}
-                        </Button>
-                      )}
-                    </div>
-                  ) },
+                  {
+                    key: "actions",
+                    header: "Actions",
+                    align: "right",
+                    render: (row) => {
+                      const needsReview = canReview && row.status === "SUBMITTED";
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                          <Button
+                            type="button"
+                            variant={needsReview ? "default" : "outline"}
+                            size="sm"
+                            className="min-h-11"
+                            onClick={() => setInspectParam(row.id)}
+                          >
+                            {needsReview ? (
+                              <>
+                                <ClipboardCheck className="size-4" aria-hidden="true" />
+                                Review
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="size-4" aria-hidden="true" />
+                                View
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      );
+                    },
+                  },
                 ] satisfies ResponsiveTableColumn<InspectionRow>[]}
                 emptyState={<EmptyState kind="filtered" title="No inspections match the current filters" />}
               />
@@ -485,25 +532,10 @@ function InspectionsContent() {
         </section>
 
       </div>
-      <ConfirmDialog
-        open={reviewTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setReviewTarget(null);
-        }}
-        title="Mark inspection as reviewed?"
-        description={
-          reviewTarget
-            ? `Inspection for ${reviewTarget.room.name} by ${reviewTarget.inspector.fullName} will be locked as Reviewed.`
-            : ""
-        }
-        confirmLabel="Mark as reviewed"
-        cancelLabel="Cancel"
-        busy={reviewTarget !== null && busyId === reviewTarget.id}
-        onConfirm={async () => {
-          if (!reviewTarget) return;
-          await review(reviewTarget.id);
-          setReviewTarget(null);
-        }}
+      <InspectionDetailSheet
+        inspectionId={selectedInspectionId}
+        onClose={() => setInspectParam(null)}
+        onReviewed={() => void loadInspections(page, pageSize, statusFilter, inspectionSearch, flaggedFilter)}
       />
     </AppShell>
   );

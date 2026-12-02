@@ -72,14 +72,6 @@ const TASK_STATUSES: [&str; 5] = [
 
 const MAX_TASK_ATTACHMENTS: usize = 5;
 
-fn strip_image_metadata_for_upload(bytes: Vec<u8>, mime: &str) -> Result<Vec<u8>> {
-    if mime.starts_with("image/") {
-        crate::storage::strip_image_metadata(&bytes).map_err(|e| AppError::BadRequest(e.into()))
-    } else {
-        Ok(bytes)
-    }
-}
-
 fn ensure_task_attachment_capacity(uploads: &[(Vec<u8>, &'static str)]) -> Result<()> {
     if uploads.len() >= MAX_TASK_ATTACHMENTS {
         return Err(AppError::BadRequest(
@@ -356,7 +348,7 @@ async fn create_self(
                         "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.".into(),
                     )
                 })?;
-                let bytes = strip_image_metadata_for_upload(bytes, mime)?;
+                let bytes = super::strip_image_metadata_for_upload(bytes, mime)?;
                 if !["image/jpeg", "image/png", "image/webp", "application/pdf"].contains(&mime) {
                     return Err(AppError::BadRequest(format!(
                         "Unsupported file type ({}).",
@@ -1143,7 +1135,7 @@ async fn submit(
                     mime
                 )));
             }
-            let bytes = strip_image_metadata_for_upload(bytes, mime)?;
+            let bytes = super::strip_image_metadata_for_upload(bytes, mime)?;
             uploads.push((bytes, ext));
         }
     }
@@ -1384,31 +1376,8 @@ async fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ensure_task_attachment_capacity, strip_image_metadata_for_upload, MAX_TASK_ATTACHMENTS,
-    };
+    use super::{ensure_task_attachment_capacity, MAX_TASK_ATTACHMENTS};
     use crate::error::AppError;
-    use crate::storage::sniff_mime;
-
-    #[test]
-    fn task_upload_strips_jpeg_app1_metadata_and_preserves_pdf_bytes() {
-        let exif = b"Exif\0\0GPS coordinates";
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
-        jpeg.extend_from_slice(exif);
-        jpeg.extend_from_slice(&[0xFF, 0xD9]);
-        let (mime, _) = sniff_mime(&jpeg).unwrap();
-
-        let cleaned = strip_image_metadata_for_upload(jpeg, mime).unwrap();
-        assert_eq!(cleaned, [0xFF, 0xD8, 0xFF, 0xD9]);
-
-        let pdf = b"%PDF-1.7\nmetadata stays intact".to_vec();
-        let (mime, _) = sniff_mime(&pdf).unwrap();
-        assert_eq!(
-            strip_image_metadata_for_upload(pdf.clone(), mime).unwrap(),
-            pdf
-        );
-    }
 
     #[test]
     fn task_submission_allows_five_attachments_and_rejects_the_sixth() {
