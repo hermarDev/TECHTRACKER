@@ -1152,8 +1152,18 @@ async fn handle_time_out(
     let updated = sqlx::query("UPDATE \"AttendanceLog\" SET \"timeOut\"=$1, \"photoOutKey\"=$2, \"photoOutHash\"=$3, \"recordedHours\"=$4, \"isIrregular\"=CASE WHEN $5::text IS NULL THEN \"isIrregular\" ELSE TRUE END, \"irregularReason\"=CASE WHEN $5::text IS NULL THEN \"irregularReason\" ELSE $5 END, status=CASE WHEN $6 THEN 'APPROVED'::\"AttendanceStatus\" ELSE status END, \"creditedHours\"=CASE WHEN $6 THEN $7 ELSE \"creditedHours\" END, \"reviewedAt\"=CASE WHEN $6 THEN NOW() ELSE \"reviewedAt\" END, \"reviewerRemarks\"=CASE WHEN $6 THEN 'Auto-approved: clean scheduled shift' ELSE \"reviewerRemarks\" END, \"updatedAt\"=NOW() WHERE id=$8 AND status='PENDING'")
         .bind(now).bind(&key).bind(&photo_hash).bind(recorded)
         .bind(overlong_reason.as_deref()).bind(auto_approve).bind(credited).bind(&aid)
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx).await;
+    let updated = match updated {
+        Ok(updated) => updated,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
+            return Err(e.into());
+        }
+    };
     if updated.rows_affected() == 0 {
+        let _ = tx.rollback().await;
+        let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
         return Err(AppError::Conflict(
             "This attendance record is no longer pending.".into(),
         ));
