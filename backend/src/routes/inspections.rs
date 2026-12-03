@@ -80,32 +80,8 @@ async fn list(
     let mut data_query = QueryBuilder::new(
         "SELECT i.id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
     );
-    match scope.role {
-        crate::scope::Role::Student => {
-            if allow_open {
-                for query in [&mut count_query, &mut data_query] {
-                    query
-                        .push(" AND (i.\"inspectorId\"=")
-                        .push_bind(&auth.0.sub)
-                        .push(" OR r.\"assignedStudentId\"=")
-                        .push_bind(&auth.0.sub)
-                        .push(")");
-                }
-            } else {
-                count_query
-                    .push(" AND r.\"assignedStudentId\"=")
-                    .push_bind(&auth.0.sub);
-                data_query
-                    .push(" AND r.\"assignedStudentId\"=")
-                    .push_bind(&auth.0.sub);
-            }
-        }
-        crate::scope::Role::Admin => {
-            scope.push_room_scope(&mut count_query, "r");
-            scope.push_room_scope(&mut data_query, "r");
-        }
-        crate::scope::Role::SuperAdmin => {}
-    }
+    scope.push_inspection_list_scope(&mut count_query, "i", "r", allow_open);
+    scope.push_inspection_list_scope(&mut data_query, "i", "r", allow_open);
     if let Some(rid) = &q.room_id {
         count_query.push(" AND i.\"roomId\"=").push_bind(rid);
         data_query.push(" AND i.\"roomId\"=").push_bind(rid);
@@ -269,24 +245,23 @@ async fn create(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound)?;
+    let scope = auth.scope()?;
     let assigned_admin: Option<String> = room.try_get("assignedAdminId").ok();
     let assigned_student: Option<String> = room.try_get("assignedStudentId").ok();
     let is_active: bool = room.try_get("isActive").unwrap_or(false);
-    let allow_open = if auth.0.role == "STUDENT" {
+    let allow_open = if scope.role == crate::scope::Role::Student {
         crate::policy::SystemPolicy::load(&state.db)
             .await?
             .allow_open_lab_inspections
     } else {
         true
     };
-    // canInspectRoom logic
-    let can = match auth.0.role.as_str() {
-        "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-        "STUDENT" => (allow_open && is_active) || assigned_student.as_deref() == Some(&auth.0.sub),
-        _ => false,
-    };
-    if !can {
+    if !scope.can_inspect_room(
+        assigned_admin.as_deref(),
+        assigned_student.as_deref(),
+        is_active,
+        allow_open,
+    ) {
         return Err(AppError::Forbidden);
     }
     // Every unit must belong to the room being inspected.
@@ -417,9 +392,7 @@ async fn create(
 }
 
 async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let allow_open = crate::policy::SystemPolicy::load(&state.db)
         .await?
         .allow_open_lab_inspections;
@@ -433,12 +406,12 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
         .filter(|r| {
             let assigned_admin: Option<String> = r.try_get("assignedAdminId").ok().flatten();
             let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
-            match auth.0.role.as_str() {
-                "SUPERADMIN" => true,
-                "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-                "STUDENT" => allow_open || assigned_student.as_deref() == Some(&auth.0.sub),
-                _ => false,
-            }
+            scope.can_inspect_room(
+                assigned_admin.as_deref(),
+                assigned_student.as_deref(),
+                true,
+                allow_open,
+            )
         })
         .collect();
     let room_ids: Vec<String> = accessible_rooms
@@ -467,12 +440,10 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
             let rid: String = r.try_get("id").unwrap_or_default();
             let assigned_admin: Option<String> = r.try_get("assignedAdminId").ok().flatten();
             let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
-            let is_assigned = match auth.0.role.as_str() {
-                "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
-                "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-                "SUPERADMIN" => true,
-                _ => false,
-            };
+            let is_assigned = scope.is_assigned_to_room(
+                assigned_admin.as_deref(),
+                assigned_student.as_deref(),
+            );
             let units_json = units_by_room.remove(&rid).unwrap_or_default();
             json!({
                 "id": rid,
@@ -493,9 +464,7 @@ async fn room_detail(
     auth: AuthUser,
     Path(room_id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let allow_open = crate::policy::SystemPolicy::load(&state.db)
         .await?
         .allow_open_lab_inspections;
@@ -509,13 +478,12 @@ async fn room_detail(
     .ok_or(AppError::NotFound)?;
     let assigned_admin: Option<String> = room.try_get("assignedAdminId")?;
     let assigned_student: Option<String> = room.try_get("assignedStudentId")?;
-    let allowed = match auth.0.role.as_str() {
-        "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-        "STUDENT" => allow_open || assigned_student.as_deref() == Some(&auth.0.sub),
-        _ => false,
-    };
-    if !allowed {
+    if !scope.can_inspect_room(
+        assigned_admin.as_deref(),
+        assigned_student.as_deref(),
+        true,
+        allow_open,
+    ) {
         return Err(AppError::Forbidden);
     }
     let units = sqlx::query(
@@ -524,12 +492,8 @@ async fn room_detail(
     .bind(&room_id)
     .fetch_all(&state.db)
     .await?;
-    let is_assigned = match auth.0.role.as_str() {
-        "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin.as_deref() == Some(&auth.0.sub),
-        "STUDENT" => assigned_student.as_deref() == Some(&auth.0.sub),
-        _ => false,
-    };
+    let is_assigned =
+        scope.is_assigned_to_room(assigned_admin.as_deref(), assigned_student.as_deref());
     Ok(Json(json!({
         "room": {
             "id": room.try_get::<String,_>("id")?,
@@ -730,8 +694,7 @@ async fn detail(
         return Err(AppError::Forbidden);
     }
 
-    let can_review = auth.0.role == "SUPERADMIN"
-        || (auth.0.role == "ADMIN" && assigned_admin.as_deref() == Some(&auth.0.sub));
+    let can_review = scope.can_review_inspection(assigned_admin.as_deref());
 
     let items = sqlx::query(
         "SELECT ii.id, ii.\"unitId\", COALESCE(u.\"unitCode\", ii.\"unitId\") AS \"unitCode\", \
@@ -804,9 +767,8 @@ async fn review(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let insp = sqlx::query(
         "SELECT i.status::text, r.\"assignedAdminId\" FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE i.id=$1",
     )
@@ -816,7 +778,7 @@ async fn review(
     .ok_or(AppError::NotFound)?;
     let status: String = insp.try_get("status")?;
     let assigned_admin: Option<String> = insp.try_get("assignedAdminId").ok();
-    if auth.0.role == "ADMIN" && assigned_admin.as_deref() != Some(&auth.0.sub) {
+    if !scope.can_review_inspection(assigned_admin.as_deref()) {
         return Err(AppError::Forbidden);
     }
     if status != "SUBMITTED" {
