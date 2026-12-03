@@ -1165,7 +1165,7 @@ describe("P1 unassigned student tasks", () => {
       expect(soloTask.assignments).toHaveLength(1);
       expect(soloTask.assignments[0]).toMatchObject({ studentId: logger.id, status: "ACCEPTED" });
       expect(await prisma.notification.count({
-        where: { userId: coordinator.id, link: `/tasks/${soloTask.id}` },
+        where: { userId: coordinator.id, link: `/admin/tasks/${soloTask.id}` },
       })).toBe(1);
 
       const groupRes = await api("/api/tasks/self", {
