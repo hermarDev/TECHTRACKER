@@ -9,12 +9,17 @@ export interface PaginatedFetcher {
   ): Promise<{ ok: boolean; status: number; body: T & { error?: string } }>;
 }
 
+export async function jsonFetch<T>(
+  url: string,
+  init?: RequestInit,
+): Promise<{ ok: boolean; status: number; body: T & { error?: string } }> {
+  const res = await fetch(url, init);
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  return { ok: res.ok, status: res.status, body };
+}
+
 export const httpPaginatedFetcher: PaginatedFetcher = {
-  async fetchJson<T>(url: string, signal?: AbortSignal) {
-    const res = await fetch(url, { signal });
-    const body = (await res.json().catch(() => ({}))) as T & { error?: string };
-    return { ok: res.ok, status: res.status, body };
-  },
+  fetchJson: <T,>(url: string, signal?: AbortSignal) => jsonFetch<T>(url, { signal }),
 };
 
 export function buildPaginatedUrl(
