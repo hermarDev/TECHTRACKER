@@ -26,6 +26,7 @@ struct PageQ {
     section: Option<String>,
     #[serde(rename = "isActive")]
     is_active: Option<String>,
+    unassigned: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -50,6 +51,7 @@ struct ReportsQuery {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/admin/audit", get(audit))
+        .route("/api/admin/overview", get(overview))
         .route("/api/admin/reports", get(reports))
         .route(
             "/api/admin/students",
@@ -75,6 +77,140 @@ async fn audit(
     Ok(Json(
         super::query_audit_logs(&state.db, &q, coordinator_scope).await?,
     ))
+}
+
+async fn overview(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>> {
+    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
+        return Err(AppError::Forbidden);
+    }
+    let coordinator = (auth.0.role == "ADMIN").then_some(auth.0.sub.as_str());
+    let summary = sqlx::query_scalar(
+        r#"WITH batches AS (
+            SELECT id FROM "Batch" WHERE $1::text IS NULL OR "coordinatorId"=$1
+        ), students AS (
+            SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE u.status='PENDING_VERIFICATION') AS pending
+            FROM "User" u WHERE u.role='STUDENT'
+                AND ($1 IS NULL OR u."batchId" IN (SELECT id FROM batches))
+        ), attendance AS (
+            SELECT COUNT(*) FILTER (WHERE a.status='PENDING') AS pending,
+                COUNT(*) FILTER (WHERE a.status='ESCALATED') AS escalated,
+                COALESCE(SUM(a."recordedHours"),0) AS recorded,
+                COALESCE(SUM(a."creditedHours") FILTER (WHERE a.status='APPROVED'),0) AS credited,
+                COALESCE(SUM(a."recordedHours") FILTER (WHERE a.status IN ('PENDING','ESCALATED')),0) AS pending_hours
+            FROM "AttendanceLog" a JOIN batches b ON b.id=a."batchId"
+        ), tasks AS (
+            SELECT t.id FROM "Task" t WHERE $1 IS NULL OR t."createdById"=$1
+                OR (t.origin='UNASSIGNED' AND t."batchId" IN (SELECT id FROM batches))
+        ), assignments AS (
+            SELECT COUNT(*) AS total,
+                COUNT(DISTINCT a."taskId") FILTER (WHERE a.status='SUBMITTED') AS pending
+            FROM "TaskAssignment" a JOIN tasks t ON t.id=a."taskId"
+        ), rooms AS (
+            SELECT id, "isActive" FROM "LabRoom" WHERE $1 IS NULL OR "assignedAdminId"=$1
+        ), inspections AS (
+            SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE i.status='SUBMITTED') AS pending
+            FROM "Inspection" i JOIN rooms r ON r.id=i."roomId"
+        ), defects AS (
+            SELECT COUNT(DISTINCT r.id) AS rooms, COUNT(*) AS units
+            FROM "ComputerUnit" u JOIN rooms r ON r.id=u."roomId"
+            WHERE r."isActive" AND u.condition IN ('NEEDS_MAINTENANCE','NEEDS_REPAIR')
+        )
+        SELECT jsonb_build_object(
+            'studentsTotal',students.total, 'studentsPending',students.pending,
+            'batchesTotal',(SELECT COUNT(*) FROM batches),
+            'attendancePending',attendance.pending, 'attendanceEscalated',attendance.escalated,
+            'tasksTotal',(SELECT COUNT(*) FROM tasks), 'tasksPendingReview',assignments.pending,
+            'assignmentsTotal',assignments.total, 'inspectionsTotal',inspections.total,
+            'inspectionsPendingReview',inspections.pending, 'defectRooms',defects.rooms,
+            'flaggedUnits',defects.units, 'dutyHours',attendance.recorded,
+            'creditedHours',attendance.credited, 'pendingHours',attendance.pending_hours
+        ) FROM students, attendance, assignments, inspections, defects"#,
+    )
+    .bind(coordinator);
+    let unfiltered = ReportsQuery::default();
+    let (mut summary, daily_activity, batch_progress): (serde_json::Value, _, _) = tokio::try_join!(
+        summary.fetch_one(&state.db),
+        daily_activity(&state.db, coordinator),
+        batch_duty_progress(&state.db, coordinator, &unfiltered, None, None),
+    )?;
+    summary["dailyActivity"] = json!(daily_activity);
+    summary["batchDutyProgress"] = json!(batch_progress);
+    Ok(Json(summary))
+}
+
+async fn daily_activity(
+    db: &sqlx::PgPool,
+    coordinator: Option<&str>,
+) -> std::result::Result<Vec<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"WITH days AS (
+            SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date - offset_days AS day
+            FROM generate_series(0, 6) AS offset_days
+        )
+        SELECT jsonb_build_object(
+            'date', to_char(days.day, 'YYYY-MM-DD'),
+            'completed', COUNT(a.id) FILTER (WHERE a.status='APPROVED'),
+            'open', COUNT(a.id) FILTER (WHERE a."timeOut" IS NULL),
+            'hours', COALESCE(SUM(a."creditedHours") FILTER (WHERE a.status='APPROVED'),0)
+        )
+        FROM days LEFT JOIN "AttendanceLog" a
+            ON a."shiftDate" >= days.day AND a."shiftDate" < days.day + 1
+            AND ($1::text IS NULL OR EXISTS (
+                SELECT 1 FROM "Batch" b WHERE b.id=a."batchId" AND b."coordinatorId"=$1
+            ))
+        GROUP BY days.day ORDER BY days.day"#,
+    )
+    .bind(coordinator)
+    .fetch_all(db)
+    .await
+}
+
+async fn batch_duty_progress(
+    db: &sqlx::PgPool,
+    coordinator: Option<&str>,
+    filters: &ReportsQuery,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+) -> std::result::Result<Vec<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"WITH batches AS (
+            SELECT id, name FROM "Batch"
+            WHERE ($1::text IS NULL OR "coordinatorId"=$1) AND ($2::text IS NULL OR id=$2)
+        ), approved AS (
+            SELECT a."studentId", SUM(a."creditedHours") AS hours
+            FROM "AttendanceLog" a JOIN batches b ON b.id=a."batchId"
+            WHERE a.status='APPROVED'
+                AND ($5::date IS NULL OR a."shiftDate"::date >= $5)
+                AND ($6::date IS NULL OR a."shiftDate"::date <= $6)
+            GROUP BY a."studentId"
+        )
+        SELECT jsonb_build_object(
+            'batchId', b.id, 'batchName', b.name,
+            'totalStudents', COUNT(u.id),
+            'completedCount', COUNT(u.id) FILTER (WHERE COALESCE(approved.hours,0) >= u."requiredHours"),
+            'avgHours', COALESCE(AVG(COALESCE(approved.hours,0)),0),
+            'targetHours', COALESCE((SELECT "requiredPreOjtHours" FROM "SystemConfig" WHERE id='singleton'),100.0)
+        )
+        FROM batches b
+        LEFT JOIN "User" u ON u."batchId"=b.id AND u.role='STUDENT'
+            AND ($3::text IS NULL OR u.section=$3) AND ($4::text IS NULL OR u.program=$4)
+        LEFT JOIN approved ON approved."studentId"=u.id
+        GROUP BY b.id, b.name
+        HAVING ($3 IS NULL AND $4 IS NULL) OR COUNT(u.id)>0
+        ORDER BY b.name"#,
+    )
+    .bind(coordinator)
+    .bind(filters.batch_id.as_deref())
+    .bind(filters.section.as_deref().filter(|s| !s.is_empty()))
+    .bind(filters.program.as_deref().filter(|s| !s.is_empty()))
+    .bind(date_from)
+    .bind(date_to)
+    .fetch_all(db)
+    .await
 }
 
 fn apply_report_limit(
@@ -243,12 +379,20 @@ async fn reports(
                 }
             }
             if let Some(d) = date_from {
-                data_query.push(" AND a.\"shiftDate\" >= ").push_bind(d);
-                count_query.push(" AND a.\"shiftDate\" >= ").push_bind(d);
+                data_query
+                    .push(" AND a.\"shiftDate\"::date >= ")
+                    .push_bind(d);
+                count_query
+                    .push(" AND a.\"shiftDate\"::date >= ")
+                    .push_bind(d);
             }
             if let Some(d) = date_to {
-                data_query.push(" AND a.\"shiftDate\" <= ").push_bind(d);
-                count_query.push(" AND a.\"shiftDate\" <= ").push_bind(d);
+                data_query
+                    .push(" AND a.\"shiftDate\"::date <= ")
+                    .push_bind(d);
+                count_query
+                    .push(" AND a.\"shiftDate\"::date <= ")
+                    .push_bind(d);
             }
             let total = count_query
                 .build()
@@ -282,6 +426,14 @@ async fn reports(
             if admin_scope {
                 data_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
                 count_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
+            }
+            for query in [&mut data_query, &mut count_query] {
+                if let Some(date) = date_from {
+                    query.push(" AND a.\"shiftDate\"::date >= ").push_bind(date);
+                }
+                if let Some(date) = date_to {
+                    query.push(" AND a.\"shiftDate\"::date <= ").push_bind(date);
+                }
             }
             let total = count_query
                 .build()
@@ -369,36 +521,11 @@ async fn reports(
         "totalPages": (total as f64 / page_size as f64).ceil() as i64,
     });
     if kind.as_deref() == Some("duty-hours") && !is_export {
-        let mut daily_query = QueryBuilder::new(
-            "WITH days AS (SELECT d::date AS day FROM generate_series((NOW() AT TIME ZONE 'Asia/Manila')::date - 6, (NOW() AT TIME ZONE 'Asia/Manila')::date, interval '1 day') d) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COUNT(a.id) FILTER (WHERE a.status::text='APPROVED')::bigint AS completed, COUNT(a.id) FILTER (WHERE a.\"timeOut\" IS NULL)::bigint AS open, COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0)::float8 AS hours FROM days LEFT JOIN \"AttendanceLog\" a ON a.\"shiftDate\"::date=days.day",
-        );
-        if admin_scope {
-            daily_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
-        }
-        let daily_activity = daily_query
-            .push(" GROUP BY days.day ORDER BY days.day")
-            .build()
-            .fetch_all(&state.db)
-            .await?
-            .into_iter()
-            .map(|r| json!({"date": r.try_get::<String,_>("date").unwrap_or_default(), "completed": r.try_get::<i64,_>("completed").unwrap_or(0), "open": r.try_get::<i64,_>("open").unwrap_or(0), "hours": r.try_get::<f64,_>("hours").unwrap_or(0.0)}))
-            .collect::<Vec<_>>();
-        let mut batch_query = QueryBuilder::new(
-            "SELECT b.id AS \"batchId\", b.name AS \"batchName\", COUNT(DISTINCT u.id)::bigint AS \"totalStudents\", COUNT(DISTINCT u.id) FILTER (WHERE COALESCE(approved.hours,0) >= 100)::bigint AS \"completedCount\", COALESCE(AVG(COALESCE(approved.hours,0)),0)::float8 AS \"avgHours\" FROM \"Batch\" b LEFT JOIN \"User\" u ON u.\"batchId\"=b.id AND u.role::text='STUDENT' LEFT JOIN (SELECT \"studentId\", SUM(\"creditedHours\") AS hours FROM \"AttendanceLog\" WHERE status::text='APPROVED' GROUP BY \"studentId\") approved ON approved.\"studentId\"=u.id WHERE TRUE",
-        );
-        if admin_scope {
-            batch_query
-                .push(" AND b.\"coordinatorId\"=")
-                .push_bind(&auth.0.sub);
-        }
-        let batch_duty_progress = batch_query
-            .push(" GROUP BY b.id,b.name ORDER BY b.name")
-            .build()
-            .fetch_all(&state.db)
-            .await?
-            .into_iter()
-            .map(|r| json!({"batchId": r.try_get::<String,_>("batchId").unwrap_or_default(), "batchName": r.try_get::<String,_>("batchName").unwrap_or_default(), "avgHours": r.try_get::<f64,_>("avgHours").unwrap_or(0.0), "targetHours": 100, "completedCount": r.try_get::<i64,_>("completedCount").unwrap_or(0), "totalStudents": r.try_get::<i64,_>("totalStudents").unwrap_or(0)}))
-            .collect::<Vec<_>>();
+        let coordinator = admin_scope.then_some(auth.0.sub.as_str());
+        let (daily_activity, batch_duty_progress) = tokio::try_join!(
+            daily_activity(&state.db, coordinator),
+            batch_duty_progress(&state.db, coordinator, &q, date_from, date_to),
+        )?;
         response["dailyActivity"] = json!(daily_activity);
         response["batchDutyProgress"] = json!(batch_duty_progress);
     }
@@ -466,7 +593,11 @@ async fn students_list(
         count_query.push(" AND u.\"batchId\"=").push_bind(batch_id);
         data_query.push(" AND u.\"batchId\"=").push_bind(batch_id);
     }
-    if auth.0.role == "ADMIN" {
+    if q.unassigned == Some(true) {
+        for query in [&mut count_query, &mut data_query] {
+            query.push(" AND u.\"batchId\" IS NULL");
+        }
+    } else if auth.0.role == "ADMIN" {
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND b.\"coordinatorId\"=")
@@ -562,19 +693,20 @@ async fn students_patch(
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::BadRequest("Invalid input".into()))?;
+    let mut tx = state.db.begin().await?;
     let current =
-        sqlx::query("SELECT \"batchId\" FROM \"User\" WHERE id=$1 AND role::text='STUDENT'")
+        sqlx::query("SELECT \"batchId\" FROM \"User\" WHERE id=$1 AND role='STUDENT' FOR UPDATE")
             .bind(id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::NotFound)?;
     let current_batch: Option<String> = current.try_get("batchId")?;
     if auth.0.role == "ADMIN" {
         let batch_id = current_batch.as_deref().ok_or(AppError::Forbidden)?;
         let coordinator: String =
-            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
+            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE")
                 .bind(batch_id)
-                .fetch_one(&state.db)
+                .fetch_one(&mut *tx)
                 .await?;
         if coordinator != auth.0.sub {
             return Err(AppError::Forbidden);
@@ -589,17 +721,18 @@ async fn students_patch(
     let program = body.get("program").and_then(serde_json::Value::as_str);
     let section = body.get("section").and_then(serde_json::Value::as_str);
     let batch_id = body.get("batchId");
-    if let Some(Some(new_batch_id)) = batch_id.map(serde_json::Value::as_str) {
-        if auth.0.role == "ADMIN" {
-            let coordinator: String =
-                sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-                    .bind(new_batch_id)
-                    .fetch_optional(&state.db)
-                    .await?
-                    .ok_or(AppError::NotFound)?;
-            if coordinator != auth.0.sub {
-                return Err(AppError::Forbidden);
-            }
+    if batch_id.is_some_and(|value| !value.is_null() && !value.is_string()) {
+        return Err(AppError::BadRequest("Invalid batchId".into()));
+    }
+    if let Some(new_batch_id) = batch_id.and_then(serde_json::Value::as_str) {
+        let coordinator: String =
+            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE")
+                .bind(new_batch_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        if auth.0.role == "ADMIN" && coordinator != auth.0.sub {
+            return Err(AppError::Forbidden);
         }
     }
     if status.is_none() && program.is_none() && section.is_none() && batch_id.is_none() {
@@ -613,21 +746,27 @@ async fn students_patch(
         if let Some(status) = status {
             separated
                 .push("status=")
-                .push_bind(status)
+                .push_bind_unseparated(status)
                 .push_unseparated("::\"UserStatus\"");
+            if matches!(status, "DEACTIVATED" | "SUSPENDED") {
+                separated
+                    .push("\"tokenVersion\" = \"tokenVersion\" + CASE WHEN status::text <> ")
+                    .push_bind_unseparated(status)
+                    .push_unseparated(" THEN 1 ELSE 0 END");
+            }
         }
         if let Some(program) = program {
-            separated.push("program=").push_bind(program);
+            separated.push("program=").push_bind_unseparated(program);
         }
         if let Some(section) = section {
-            separated.push("section=").push_bind(section);
+            separated.push("section=").push_bind_unseparated(section);
         }
         if let Some(batch_id) = batch_id {
             separated.push("\"batchId\"=");
             if batch_id.is_null() {
                 separated.push_unseparated("NULL");
             } else {
-                separated.push_bind(batch_id.as_str().unwrap_or_default());
+                separated.push_bind_unseparated(batch_id.as_str().unwrap_or_default());
             }
         }
         separated.push_unseparated(", \"updatedAt\"=NOW() WHERE id=");
@@ -636,8 +775,9 @@ async fn students_patch(
         .push_bind(id)
         .push(" AND role::text='STUDENT'")
         .build()
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"preOjtCompleted\",\"preOjtCompletedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
     Ok(Json(
@@ -829,6 +969,20 @@ fn batch_students(body: &serde_json::Value) -> Result<Option<&[serde_json::Value
     Ok(Some(students))
 }
 
+async fn validate_batch_coordinator(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    coordinator_id: &str,
+) -> Result<()> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM \"User\" WHERE id=$1 AND role IN ('ADMIN','SUPERADMIN') AND status='ACTIVE' FOR SHARE",
+    )
+    .bind(coordinator_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    Ok(())
+}
+
 async fn batches_create(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -842,6 +996,10 @@ async fn batches_create(
         let batch = body
             .get("batch")
             .ok_or_else(|| AppError::BadRequest("Invalid batch.".into()))?;
+        let coordinator = batch.get("coordinatorId");
+        if coordinator.is_some_and(|value| !value.is_null() && !value.is_string()) {
+            return Err(AppError::BadRequest("Invalid coordinatorId".into()));
+        }
         let schedule = body
             .get("schedule")
             .ok_or_else(|| AppError::BadRequest("Invalid schedule.".into()))?;
@@ -904,9 +1062,7 @@ async fn batches_create(
                 "A batch with this name already exists".into(),
             ));
         }
-        let requested_coordinator = batch
-            .get("coordinatorId")
-            .and_then(serde_json::Value::as_str);
+        let requested_coordinator = coordinator.and_then(serde_json::Value::as_str);
         let coordinator_id = if auth.0.role == "ADMIN" {
             auth.0.sub.as_str()
         } else {
@@ -924,6 +1080,10 @@ async fn batches_create(
         }
         let grace_minutes = grace.unwrap_or(15) as i32;
         let mut tx = state.db.begin().await?;
+        validate_batch_coordinator(&mut tx, coordinator_id).await?;
+        if let Some(requested_id) = requested_coordinator.filter(|id| *id != coordinator_id) {
+            validate_batch_coordinator(&mut tx, requested_id).await?;
+        }
         let batch_id = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO \"Batch\" (id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())")
             .bind(&batch_id).bind(name).bind(section).bind(academic_year).bind(is_active).bind(coordinator_id).execute(&mut *tx).await?;
@@ -1013,19 +1173,16 @@ async fn batches_create(
                     .await?;
                 } else {
                     let (raw_token, hash_token) = crate::auth::create_opaque_token();
+                    let student_id = uuid::Uuid::new_v4().to_string();
                     sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"verificationToken\",\"verificationSentAt\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,'',$3,'STUDENT','PENDING_VERIFICATION',$4,$5,$6,$7,$8,$9,NOW(),NOW(),NOW())")
-                        .bind(uuid::Uuid::new_v4().to_string()).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).bind(hash_token).execute(&mut *tx).await?;
-                    let verify_url = format!(
-                        "{}/api/auth/verify?token={}",
-                        state.config.app_url.trim_end_matches('/'),
-                        raw_token
-                    );
-                    crate::audit::queue_email_outbox_tx(
+                        .bind(&student_id).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).bind(hash_token).execute(&mut *tx).await?;
+                    crate::import::queue_student_setup(
                         &mut tx,
+                        &state.config.app_url,
+                        &student_id,
                         &email,
-                        "TechTracker — Verify Your Student Account",
-                        "VERIFICATION",
-                        &format!("Hello {},\n\nVerify: {}\n", full_name.trim(), verify_url),
+                        full_name.trim(),
+                        &raw_token,
                     )
                     .await?;
                 }
@@ -1073,9 +1230,12 @@ async fn batches_create(
     if auth.0.role == "ADMIN" && coord != auth.0.sub {
         return Err(AppError::Forbidden);
     }
+    let mut tx = state.db.begin().await?;
+    validate_batch_coordinator(&mut tx, &coord).await?;
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO \"Batch\" (id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,true,$5,NOW(),NOW())")
-        .bind(&id).bind(input.name.trim()).bind(input.section.trim()).bind(input.academic_year.trim()).bind(&coord).execute(&state.db).await?;
+        .bind(&id).bind(input.name.trim()).bind(input.section.trim()).bind(input.academic_year.trim()).bind(&coord).execute(&mut *tx).await?;
+    tx.commit().await?;
     crate::audit::write_audit_log(
         &state,
         Some(&auth.0.sub),
