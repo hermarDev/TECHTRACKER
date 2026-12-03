@@ -3,6 +3,7 @@ use crate::auth::{create_opaque_token, hash_password};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
+use crate::validation::is_valid_password_length;
 use axum::extract::{Multipart, State};
 use axum::Json;
 use calamine::{open_workbook_auto_from_rs, Reader};
@@ -11,6 +12,36 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+
+pub(crate) async fn queue_student_setup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    app_url: &str,
+    student_id: &str,
+    email: &str,
+    full_name: &str,
+    raw_verification_token: &str,
+) -> Result<()> {
+    let (raw_reset, reset_hash) = create_opaque_token();
+    sqlx::query(
+        "INSERT INTO \"PasswordResetToken\" (id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,NOW() + interval '24 hours',NOW())",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(student_id)
+    .bind(reset_hash)
+    .execute(&mut **tx)
+    .await?;
+    let app_url = app_url.trim_end_matches('/');
+    audit::queue_email_outbox_tx(
+        tx,
+        email,
+        "TechTracker — Verify Your Student Account",
+        "VERIFICATION",
+        &format!(
+            "Hello {full_name},\n\nVerify: {app_url}/api/auth/verify?token={raw_verification_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n"
+        ),
+    )
+    .await
+}
 
 pub const MAX_IMPORT_BYTES: usize = 5 * 1024 * 1024;
 
@@ -256,6 +287,10 @@ pub async fn students_import(
             let email = r.email.as_deref().filter(|s| !s.is_empty())?.to_lowercase();
             let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
             r.full_name.as_deref().filter(|s| !s.is_empty())?;
+            let password = r.password.as_deref();
+            if password.is_some_and(|p| !is_valid_password_length(p)) {
+                return None;
+            }
             if seen_emails.contains(&email)
                 || seen_sids.contains(sid)
                 || existing_by_email.contains_key(&email)
@@ -265,11 +300,7 @@ pub async fn students_import(
             }
             seen_emails.insert(email);
             seen_sids.insert(sid);
-            r.password
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
+            password.map(str::to_string)
         })
         .collect();
     let hashed_passwords = tokio::task::spawn_blocking(move || {
@@ -297,6 +328,18 @@ pub async fn students_import(
             errors.push(RowError {
                 row: row.clone(),
                 message: "email, studentIdNo and fullName are required".into(),
+            });
+            continue;
+        }
+        if row
+            .password
+            .as_deref()
+            .is_some_and(|p| !is_valid_password_length(p))
+        {
+            errors.push(RowError {
+                row: row.clone(),
+                message: "Password must be at least 8 characters and no more than 72 UTF-8 bytes"
+                    .into(),
             });
             continue;
         }
@@ -372,11 +415,7 @@ pub async fn students_import(
         }
 
         let pw_hash = pre_hash.as_deref().unwrap_or("");
-        let (verification_token, raw_verification_token) = if row
-            .password
-            .as_deref()
-            .is_none_or(|password| password.trim().is_empty())
-        {
+        let (verification_token, raw_verification_token) = if row.password.is_none() {
             let (raw, hash) = create_opaque_token();
             (Some(hash), Some(raw))
         } else {
@@ -406,21 +445,13 @@ pub async fn students_import(
         }
 
         if let Some(raw_token) = raw_verification_token {
-            let verify_url = format!(
-                "{}/api/auth/verify?token={}",
-                state.config.app_url.trim_end_matches('/'),
-                raw_token
-            );
-            audit::queue_email_outbox_tx(
+            queue_student_setup(
                 &mut tx,
+                &state.config.app_url,
+                &id,
                 &email,
-                "TechTracker — Verify Your Student Account",
-                "VERIFICATION",
-                &format!(
-                    "Hello {},\n\nVerify: {}\n",
-                    row.full_name.as_deref().unwrap_or_default(),
-                    verify_url
-                ),
+                row.full_name.as_deref().unwrap_or_default(),
+                &raw_token,
             )
             .await?;
         }

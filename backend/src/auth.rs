@@ -229,6 +229,7 @@ mod tests {
             jwt_secret: "test-jwt-secret".into(),
             app_url: "http://localhost".into(),
             env: "test".into(),
+            mail: None,
         }
     }
 

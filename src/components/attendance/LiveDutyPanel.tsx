@@ -19,7 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { formatMandaueTime, formatShiftRange } from "@/lib/time";
+import { formatMandaueTime, formatShiftRange, stripShiftTimeFromLabel } from "@/lib/time";
 
 type LiveDutyRole = "ADMIN" | "SUPERADMIN";
 
@@ -89,6 +89,9 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [quickAssignOpen, setQuickAssignOpen] = React.useState(false);
+  const [bulkAssignOpen, setBulkAssignOpen] = React.useState(false);
+  const [selectedStudents, setSelectedStudents] = React.useState<Record<string, LiveDutyItem["student"]>>({});
+  const [bulkResult, setBulkResult] = React.useState<{ assigned: number; total: number; failures: Array<{ name: string; reason: string }> } | null>(null);
   const [quickAssignStudent, setQuickAssignStudent] = React.useState<LiveDutyItem["student"] | null>(null);
   const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
   const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
@@ -165,7 +168,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   }, [refresh]);
 
   React.useEffect(() => {
-    if (!quickAssignOpen) return;
+    if (!quickAssignOpen && !bulkAssignOpen) return;
     const controller = new AbortController();
     void fetch("/api/config/options", { signal: controller.signal })
       .then(async (response) => {
@@ -192,7 +195,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
         if (!controller.signal.aborted) setTaskOptionsLoading(false);
       });
     return () => controller.abort();
-  }, [quickAssignOpen]);
+  }, [quickAssignOpen, bulkAssignOpen]);
 
   const openQuickAssign = (item: LiveDutyItem) => {
     setQuickAssignStudent(item.student);
@@ -241,6 +244,53 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
     }
   };
 
+  const submitBulkAssign = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const students = Object.values(selectedStudents);
+    if (students.length === 0) return;
+    const deadline = new Date(`${taskForm.deadline}:00+08:00`);
+    if (Number.isNaN(deadline.getTime())) {
+      toast.error("Choose a valid Mandaue deadline.");
+      return;
+    }
+    setTaskSubmitting(true);
+    setBulkResult(null);
+    const results = await Promise.allSettled(students.map(async (student) => {
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: taskForm.title.trim(),
+          category: taskForm.category,
+          instructions: taskForm.instructions.trim(),
+          targetLab: taskForm.targetLab.trim() || null,
+          deadline: deadline.toISOString(),
+          studentIds: [student.id],
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Task could not be assigned.");
+      return student;
+    }));
+    const failures = results.flatMap((result, index) => result.status === "rejected"
+      ? [{ name: students[index].fullName, reason: result.reason instanceof Error ? result.reason.message : "Check your connection and retry." }]
+      : []);
+    const assigned = results.length - failures.length;
+    setBulkResult({ assigned, total: students.length, failures });
+    setTaskSubmitting(false);
+    if (assigned > 0) await refresh();
+  };
+
+  const openBulkAssign = () => {
+    setTaskForm({ title: "", category: "", instructions: "", targetLab: "", deadline: manilaDeadlineDefault() });
+    setTaskCategories([]);
+    setTaskTemplates([]);
+    setTaskOptionsError(null);
+    setTaskOptionsLoading(true);
+    setBulkResult(null);
+    setBulkAssignOpen(true);
+  };
+
   const periodItems = (data?.items ?? []).filter((item) => periodFilter === "TODAY" ? !item.isPriorDay : item.isPriorDay);
   const activeTodayCount = (data?.items ?? []).filter((item) => !item.isPriorDay).length;
   const priorDayUnclosedCount = (data?.items ?? []).filter((item) => item.isPriorDay).length;
@@ -253,9 +303,23 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const visibleItems = filteredItems.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const visibleStudentIds = visibleItems.map((item) => item.student.id);
+  const allVisibleSelected = visibleStudentIds.length > 0 && visibleStudentIds.every((id) => Boolean(selectedStudents[id]));
+  const toggleStudent = (student: LiveDutyItem["student"], checked: boolean) => setSelectedStudents((current) => {
+    const next = { ...current };
+    if (checked) next[student.id] = student;
+    else delete next[student.id];
+    return next;
+  });
   const canMessageStudents = role === "ADMIN";
 
   const columns: ResponsiveTableColumn<LiveDutyItem>[] = [
+    {
+      key: "selection",
+      header: "Select",
+      mobileLabel: "Select student",
+      render: (item) => <input type="checkbox" aria-label={`Select ${item.student.fullName}`} checked={Boolean(selectedStudents[item.student.id])} onChange={(event) => toggleStudent(item.student, event.target.checked)} className="min-h-11 min-w-11 cursor-pointer accent-primary" />,
+    },
     {
       key: "student",
       header: "Student",
@@ -284,7 +348,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
       header: "Shift",
       render: (item) => (
         <div className="grid min-w-0 gap-2">
-          <span className="break-words">{item.schedule?.label ?? "Unscheduled"}</span>
+          <span className="break-words">{item.schedule ? stripShiftTimeFromLabel(item.schedule.label) : "Unscheduled"}</span>
           <span className="font-mono text-xs tabular-ledger text-muted-foreground">
             {item.schedule && (
               <span className="block">{formatShiftRange(item.schedule.startTime, item.schedule.endTime)}</span>
@@ -378,6 +442,19 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
           </dl>
 
           <div className="flex min-w-0 flex-col gap-3">
+            <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+              <input type="checkbox" aria-label="Select all visible" checked={allVisibleSelected} onChange={(event) => {
+                setSelectedStudents((current) => {
+                  const next = { ...current };
+                  for (const item of visibleItems) {
+                    if (event.target.checked) next[item.student.id] = item.student;
+                    else delete next[item.student.id];
+                  }
+                  return next;
+                });
+              }} className="min-h-11 min-w-11 cursor-pointer accent-primary" />
+              Select all visible
+            </label>
             <Tabs value={periodFilter} onValueChange={(value) => {
               setPeriodFilter(value as "TODAY" | "PRIOR_DAY");
               setPage(1);
@@ -406,7 +483,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                   aria-pressed={scheduleLabel === schedule.label}
                   onClick={() => { setPage(1); setScheduleLabel(schedule.label); }}
                 >
-                  {schedule.label}
+                  {stripShiftTimeFromLabel(schedule.label)}
                   {scheduleRanges[schedule.label] && (
                     <span className="text-xs"> · {scheduleRanges[schedule.label]}</span>
                   )}
@@ -451,6 +528,18 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
               onPageChange={setPage}
               onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
             />
+          </div>
+        </div>
+      )}
+
+      {Object.keys(selectedStudents).length > 0 && (
+        <div data-testid="live-duty-bulk-actions" className="sticky-action-bar fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-sm lg:sticky lg:bottom-0 lg:mt-4 lg:rounded-lg lg:border lg:pb-3">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+            <span className="font-medium">{Object.keys(selectedStudents).length} selected</span>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" className="min-h-11" onClick={openBulkAssign}>Assign task</Button>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setSelectedStudents({})}>Clear</Button>
+            </div>
           </div>
         </div>
       )}
@@ -558,6 +647,28 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
                 {taskSubmitting ? "Assigning…" : "Assign task"}
               </Button>
             </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={bulkAssignOpen} onOpenChange={(open) => { if (!taskSubmitting) setBulkAssignOpen(open); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Assign task to selected students</DialogTitle>
+            <DialogDescription>Assigning to {Object.keys(selectedStudents).length} students. Each student receives an independent assignment.</DialogDescription>
+          </DialogHeader>
+          {bulkResult && <div role={bulkResult.failures.length ? "alert" : "status"} className="grid gap-2 rounded-lg border border-border bg-muted p-3 text-sm">
+            <p className="font-medium">Assigned to {bulkResult.assigned} of {bulkResult.total} students</p>
+            {bulkResult.failures.map((failure) => <p key={failure.name}>{failure.name}: {failure.reason}</p>)}
+          </div>}
+          <form className="grid gap-4" onSubmit={submitBulkAssign}>
+            {taskTemplates.length > 0 && <div className="grid gap-2"><p className="text-sm font-medium">Task templates</p><div role="group" aria-label="Task templates" className="flex flex-wrap gap-2">{taskTemplates.map((template, index) => <Button key={`${template.title}-${index}`} type="button" variant="outline" className="min-h-11" onClick={() => setTaskForm((current) => ({ ...current, title: template.title, category: taskCategories.includes(template.category) ? template.category : taskCategories[0] ?? "", instructions: template.instructions }))}>{template.title}</Button>)}</div></div>}
+            <div className="grid gap-2"><Label htmlFor="live-duty-bulk-title">Title</Label><Input id="live-duty-bulk-title" value={taskForm.title} onChange={(event) => setTaskForm((current) => ({ ...current, title: event.target.value }))} required maxLength={160} className="min-h-11" /></div>
+            <div className="grid gap-2"><Label htmlFor="live-duty-bulk-category">Category</Label><Select items={taskCategories.map((category) => ({ value: category, label: category }))} value={taskForm.category || null} onValueChange={(value) => setTaskForm((current) => ({ ...current, category: value ?? "" }))} disabled={taskOptionsLoading || taskCategories.length === 0}><SelectTrigger id="live-duty-bulk-category" className="min-h-11 w-full"><SelectValue placeholder={taskOptionsLoading ? "Loading categories…" : "Select category"} /></SelectTrigger><SelectContent>{taskCategories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent></Select></div>
+            <div className="grid gap-2"><Label htmlFor="live-duty-bulk-instructions">Description</Label><Textarea id="live-duty-bulk-instructions" value={taskForm.instructions} onChange={(event) => setTaskForm((current) => ({ ...current, instructions: event.target.value }))} required maxLength={10000} rows={4} className="min-h-11" /></div>
+            <div className="grid gap-2"><Label htmlFor="live-duty-bulk-target-lab">Lab room (optional)</Label><Input id="live-duty-bulk-target-lab" value={taskForm.targetLab} onChange={(event) => setTaskForm((current) => ({ ...current, targetLab: event.target.value }))} maxLength={120} className="min-h-11" /></div>
+            <div className="grid gap-2"><Label htmlFor="live-duty-bulk-deadline">Due date (Mandaue)</Label><Input id="live-duty-bulk-deadline" type="datetime-local" value={taskForm.deadline} onChange={(event) => setTaskForm((current) => ({ ...current, deadline: event.target.value }))} required className="min-h-11" /></div>
+            {taskOptionsError && <p role="alert" className="text-sm text-destructive">{taskOptionsError}</p>}
+            <DialogFooter><Button type="button" variant="outline" className="min-h-11" onClick={() => setBulkAssignOpen(false)} disabled={taskSubmitting}>Cancel</Button><Button type="submit" className="min-h-11" disabled={taskSubmitting || taskOptionsLoading || taskCategories.length === 0}>{taskSubmitting ? "Assigning…" : "Assign task"}</Button></DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

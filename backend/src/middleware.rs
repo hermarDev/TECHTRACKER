@@ -7,7 +7,25 @@ use axum::http::request::Parts;
 use sqlx::Row;
 
 #[derive(Clone, Debug)]
-pub struct AuthUser(pub SessionPayload);
+pub struct AuthUser(pub SessionPayload, bool);
+
+impl AuthUser {
+    pub fn must_change_password(&self) -> bool {
+        self.1
+    }
+}
+
+fn can_access_with_password_change_required(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    matches!(
+        (method, path),
+        (
+            &Method::GET | &Method::HEAD,
+            "/api/auth/me" | "/api/profile"
+        ) | (&Method::PATCH, "/api/profile")
+            | (&Method::POST, "/api/auth/logout")
+    )
+}
 
 #[async_trait]
 impl FromRequestParts<AppState> for AuthUser {
@@ -44,7 +62,7 @@ impl FromRequestParts<AppState> for AuthUser {
         // A valid signature is not enough: suspended or deleted users must lose access immediately,
         // and role/batch claims must match the database rather than a stale token.
         let row = sqlx::query(
-            "SELECT status::text, role::text, \"batchId\", \"tokenVersion\" FROM \"User\" WHERE id = $1",
+            "SELECT status::text, role::text, \"batchId\", \"tokenVersion\", \"mustChangePassword\" FROM \"User\" WHERE id = $1",
         )
         .bind(&payload.sub)
         .fetch_optional(&state.db)
@@ -58,10 +76,41 @@ impl FromRequestParts<AppState> for AuthUser {
         if db_tv != payload.token_version {
             return Err(AppError::Unauthorized);
         }
+        let must_change_password: bool = row.try_get("mustChangePassword")?;
+        if must_change_password
+            && !can_access_with_password_change_required(&parts.method, parts.uri.path())
+        {
+            return Err(AppError::Forbidden);
+        }
         let mut payload = payload;
         payload.role = row.try_get("role")?;
         payload.batch_id = row.try_get("batchId").unwrap_or(None);
 
-        Ok(AuthUser(payload))
+        Ok(AuthUser(payload, must_change_password))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_access_with_password_change_required;
+    use axum::http::Method;
+
+    #[test]
+    fn temporary_password_session_can_only_read_session_or_change_password_and_sign_out() {
+        for (method, path) in [
+            (Method::GET, "/api/auth/me"),
+            (Method::GET, "/api/profile"),
+            (Method::PATCH, "/api/profile"),
+            (Method::POST, "/api/auth/logout"),
+        ] {
+            assert!(can_access_with_password_change_required(&method, path));
+        }
+        for (method, path) in [
+            (Method::PUT, "/api/profile"),
+            (Method::GET, "/api/admin/students"),
+            (Method::GET, "/api/tasks"),
+        ] {
+            assert!(!can_access_with_password_change_required(&method, path));
+        }
     }
 }

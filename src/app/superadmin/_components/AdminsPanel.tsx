@@ -4,6 +4,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import * as React from "react";
 import { toast } from "sonner";
 import { CircleAlert, KeyRound, Pencil, Plus, Power, UserCog } from "lucide-react";
+import { ResetPasswordDialog } from "@/components/shell/ResetPasswordDialog";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
@@ -36,6 +37,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [createFieldErrors, setCreateFieldErrors] = React.useState({ fullName: "", email: "", password: "" });
   const [createBusy, setCreateBusy] = React.useState(false);
+  const [resetTarget, setResetTarget] = React.useState<AdminRow | null>(null);
   const [editing, setEditing] = React.useState<AdminRow | null>(null);
   const [pendingToggle, setPendingToggle] = React.useState<AdminRow | null>(null);
   const [toggleBusy, setToggleBusy] = React.useState(false);
@@ -85,7 +87,9 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
     const fieldErrors = {
       fullName: createDraft.fullName.trim().length < 2 ? "Full name must be at least 2 characters." : "",
       email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createDraft.email.trim()) ? "" : "Enter a valid email address.",
-      password: createDraft.password.length < 8 ? "Password must be at least 8 characters." : "",
+      password: [...createDraft.password].length < 8 || new TextEncoder().encode(createDraft.password).length > 72
+        ? "Use at least 8 characters and no more than 72 UTF-8 bytes."
+        : "",
     };
     setCreateFieldErrors(fieldErrors);
     if (fieldErrors.fullName || fieldErrors.email || fieldErrors.password) return;
@@ -191,6 +195,9 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           }}>
             <Pencil className="size-4" />Edit
           </Button>
+          <Button type="button" variant="outline" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setResetTarget(admin)}>
+            Reset password
+          </Button>
           <Button type="button" variant="ghost" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setPendingToggle(admin)}>
             <Power className="size-4" />{admin.status === "ACTIVE" ? "Deactivate" : "Activate"}
           </Button>
@@ -275,6 +282,8 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
         />
       </div>
 
+      {resetTarget && <ResetPasswordDialog target={resetTarget} onClose={() => setResetTarget(null)} />}
+
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
@@ -299,6 +308,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
             />
             <PasswordInput
               id="admin-password"
+              autoComplete="new-password"
               label="Temporary password"
               value={createDraft.password}
               onChange={(e) => setCreateDraft((d) => ({ ...d, password: e.target.value }))}

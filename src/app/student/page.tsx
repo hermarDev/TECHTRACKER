@@ -69,7 +69,7 @@ export default function StudentDashboardPage() {
         }
         const [profileResponse, tasksResponse, notificationsResponse] = await Promise.all([
           fetch("/api/profile"),
-          fetch("/api/tasks?page=1&pageSize=50"),
+          fetch("/api/tasks?activeOnly=true&page=1&pageSize=50"),
           fetch("/api/notifications?page=1&pageSize=50"),
         ]);
         if (cancelled) return;
@@ -86,42 +86,15 @@ export default function StudentDashboardPage() {
         }
         setUser(fullUser);
 
-        const allAssignments: TaskAssignment[] = [];
-        const collect = (tasks: TaskPageItem[]) => {
-          for (const task of tasks) {
-            for (const assignment of task.assignments ?? []) {
-              allAssignments.push({
-                id: assignment.id,
-                status: assignment.status,
-                task: { id: task.id, title: task.title, category: task.category, deadline: task.deadline },
-              });
-            }
-          }
-        };
-        if (tasksResponse.ok) {
-          const firstPage = (await tasksResponse.json()) as { items?: TaskPageItem[]; total?: number; pageSize?: number };
-          const tasks = firstPage.items ?? [];
-          collect(tasks);
-          const total = firstPage.total ?? tasks.length;
-          const pageSize = firstPage.pageSize ?? 50;
-          let fetched = tasks.length;
-          let page = 2;
-          while (fetched < total) {
-            const response = await fetch("/api/tasks?page=" + page + "&pageSize=" + pageSize);
-            if (response.status === 401) {
-              router.replace("/login?session=inactive");
-              return;
-            }
-            if (!response.ok) break;
-            const data = (await response.json()) as { items?: TaskPageItem[] };
-            const batch = data.items ?? [];
-            if (batch.length === 0) break;
-            collect(batch);
-            fetched += batch.length;
-            page += 1;
-          }
-        }
-        setTaskAssignments(allAssignments);
+        const { items } = (await tasksResponse.json()) as { items?: TaskPageItem[] | null };
+        if (cancelled) return;
+        setTaskAssignments((items ?? []).flatMap(({ id, title, category, deadline, assignments }) =>
+          (assignments ?? []).map((assignment) => ({
+            id: assignment.id,
+            status: assignment.status,
+            task: { id, title, category, deadline },
+          })),
+        ));
 
         if (notificationsResponse.ok) {
           const data = (await notificationsResponse.json()) as {

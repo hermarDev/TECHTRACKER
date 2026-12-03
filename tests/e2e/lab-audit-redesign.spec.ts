@@ -235,6 +235,7 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     page,
   }, testInfo) => {
     let status = "SUBMITTED";
+    const photoUrl = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='480'%3E%3C/svg%3E";
     await page.route("**/api/inspections/rooms", (route) =>
       route.fulfill({ json: { rooms: [MOCK_ROOM], allowOpenLabInspections: true } }),
     );
@@ -285,8 +286,8 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
                 unitCode: "COMPLAB1-WS-04",
                 condition: "NEEDS_REPAIR",
                 remarks: "PSU dead",
-                photoKey: null,
-                photoUrl: null,
+                photoKey: "inspection-photo",
+                photoUrl,
               },
               {
                 id: "item-2",
@@ -326,6 +327,17 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     await expect(sheet.getByText("COMPLAB1-WS-04")).toBeVisible();
     await expect(sheet.getByText("PSU dead")).toBeVisible();
     await expect(sheet.getByRole("button", { name: /Export inspection/ })).toBeVisible();
+
+    const photoTrigger = sheet.getByRole("button", { name: "View photo for COMPLAB1-WS-04" });
+    await expect(photoTrigger).toBeVisible();
+    await expect(photoTrigger.locator("img")).toHaveCSS("height", "40px");
+    await expect(sheet.locator('a[target="_blank"]')).toHaveCount(0);
+    await photoTrigger.click();
+    const lightbox = page.getByRole("dialog", { name: "Evidence photo · COMPLAB1-WS-04" });
+    await expect(lightbox.getByRole("img")).toHaveAttribute("src", photoUrl);
+    await lightbox.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(lightbox).toBeHidden();
+    await expect(photoTrigger).toBeFocused();
 
     await sheet.getByRole("button", { name: "Mark as reviewed" }).click();
     await expect(sheet.getByText(/Reviewed by/)).toBeVisible();

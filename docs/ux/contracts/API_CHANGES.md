@@ -106,8 +106,8 @@ opaque cursor returned by the previous history page.
 
 History pages are ordered newest first and use a timestamp plus message ID
 cursor so messages with identical timestamps do not get skipped. `nextCursor`
-is `null` when no older page remains. The caller must be an `ADMIN` or
-`STUDENT` and a member of the requested conversation; non-members receive
+is `null` when no older page remains. The caller must be an `ADMIN`,
+`STUDENT`, or `SUPERADMIN` and a member of the requested conversation; non-members receive
 `403`, missing conversations return `404`, and invalid page sizes/cursors
 return `400`.
 
@@ -195,3 +195,40 @@ When `type` is `DIRECT` and `recipientIds` has one distinct ID other than the
 caller, the API reuses an existing `DIRECT` conversation whose only members are
 the caller and that recipient, adds the message, and updates `updatedAt`. Other
 requests keep the existing conversation-creation behavior.
+
+## Admin dashboard overview (`GET /api/admin/overview`)
+
+Returns aggregated dashboard metrics for `ADMIN` and `SUPERADMIN`. Coordinator
+results use their coordinated batches, tasks they created or self-logged tasks
+in their batches, and rooms assigned to them. SuperAdmins see system-wide totals.
+
+- Student and batch counts are `studentsTotal`, `studentsPending`, and `batchesTotal`.
+- Attendance counts are `attendancePending` and `attendanceEscalated`. Hour totals
+  are `dutyHours` (recorded), `creditedHours` (approved), and `pendingHours`
+  (recorded on pending or escalated attendance).
+- Task counts are `tasksTotal`, `tasksPendingReview` (distinct tasks with a
+  submitted assignment), and `assignmentsTotal`.
+- Inspection and defect counts are `inspectionsTotal`, `inspectionsPendingReview`,
+  `defectRooms`, and `flaggedUnits`.
+- `dailyActivity` covers the last seven Asia/Manila calendar days, oldest first.
+  Each entry has `date` (`YYYY-MM-DD`), `completed` (approved records), `open`
+  (records without Time-Out), and `hours` (approved credited hours).
+- `batchDutyProgress` contains `batchId`, `batchName`, `totalStudents`,
+  `completedCount`, `avgHours`, and `targetHours` for each batch. Completion uses
+  each student's required hours, and `targetHours` is the configured default.
+
+## Unassigned student filter (`GET /api/admin/students?unassigned=true`)
+
+The optional `unassigned=true` filter returns students whose `batchId` is `null`.
+Coordinators can use it to find students eligible for placement into a batch.
+The filter applies to the `data` page and pagination totals alongside existing
+filters such as `status=ACTIVE`. Omitting it or passing `false` uses the default
+directory scope, which limits coordinators to batches they coordinate.
+
+## Active task filter (`GET /api/tasks?activeOnly=true`)
+
+The optional `activeOnly=true` filter returns tasks with a matching `ASSIGNED`,
+`IN_PROGRESS`, or `RETURNED` assignment. For a student, the matching assignment
+must belong to that student. Existing role scope and pagination still apply.
+An explicit `status` parameter takes precedence. Omitting `activeOnly` or
+passing `false` keeps the default task listing behavior.

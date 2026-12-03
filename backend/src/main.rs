@@ -4,6 +4,7 @@ mod config;
 mod db;
 mod error;
 mod import;
+mod mail;
 mod middleware;
 mod pdf;
 mod routes;
@@ -67,6 +68,8 @@ async fn main() -> anyhow::Result<()> {
 
     let config = config::Config::from_env()?;
     let pool = db::create_pool(&config.database_url).await?;
+    db::upgrade_user_schema(&pool).await?;
+    db::upgrade_email_outbox_schema(&pool).await?;
     let cleanup_pool = pool.clone();
     tokio::spawn(async move {
         loop {
@@ -87,6 +90,18 @@ async fn main() -> anyhow::Result<()> {
         .parse::<axum::http::HeaderValue>()
         .map_err(|e| anyhow::anyhow!("invalid APP_URL/NEXT_PUBLIC_APP_URL: {e}"))?;
     let is_production = config.is_prod();
+    if let Some(ref mail_cfg) = config.mail {
+        let mailer = mail::Mailer::from_config(mail_cfg)?;
+        tracing::info!(
+            smtp_host = %mail_cfg.host,
+            smtp_port = mail_cfg.port,
+            smtp_tls = mail_cfg.tls.as_str(),
+            "SMTP outbox worker enabled"
+        );
+        mail::spawn_outbox_worker(pool.clone(), mailer);
+    } else {
+        tracing::info!("SMTP_HOST not set; emails will remain queued in EmailOutbox");
+    }
     let state = state::AppState::new(config, pool);
     let cors = CorsLayer::new()
         .allow_origin(allowed_origin)

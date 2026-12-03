@@ -9,7 +9,7 @@ Mandatory UX and interaction rules for all TechTracker routes, roles, and future
 - **Role-specific layouts:**
   - **Student (`/student`, `/attendance`, `/tasks`, `/inspections`, `/messages`, `/notifications`, `/profile`):** Smart Duty Clock on both Home and Attendance; mobile primary bottom nav includes Home, Duty, Tasks, Chat, and More.
   - **Coordinator / Admin (`/admin/*`):** Review queues prioritized by pending/flagged work; mandatory remarks on rejection/return; mandatory justification + before/after preview on time corrections.
-  - **SuperAdmin (`/superadmin`):** Modular panels (`AdminsPanel`, `BatchesPanel`, `RoomsPanel`, `AlertsPanel`, `EscalationsPanel`, `ConfigPanel`, `AuditPanel`); `/messages` remains blocked by RBAC.
+  - **SuperAdmin (`/superadmin`, `/messages`):** Modular panels (`AdminsPanel`, `BatchesPanel`, `RoomsPanel`, `AlertsPanel`, `EscalationsPanel`, `ConfigPanel`, `AuditPanel`) plus full direct and batch messaging access.
   - **Pending (`/dashboard`):** Clear pending-verification state; never fire authenticated student API calls that produce 401 console noise.
 
 ## 2. Attendance & Evidence Rules (Non-Negotiable)

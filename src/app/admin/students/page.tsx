@@ -15,6 +15,7 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ResetPasswordDialog } from "@/components/shell/ResetPasswordDialog";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
@@ -118,6 +119,7 @@ export default function AdminStudentsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = React.useState<Student | null>(null);
+  const [resetTarget, setResetTarget] = React.useState<Student | null>(null);
   const [manageTarget, setManageTarget] = React.useState<Student | null>(null);
   const [manageStatus, setManageStatus] = React.useState<string>("ACTIVE");
   const [manageProgram, setManageProgram] = React.useState<string>("");
@@ -169,47 +171,14 @@ export default function AdminStudentsPage() {
 
   const [searchDraft, setSearchDraft] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
-  const unassignedCacheRef = React.useRef<{ key: string; rows: Student[] } | null>(null);
 
   const loadStudents = React.useCallback(
     async (targetPage: number, targetSize: number) => {
-      const baseParams = new URLSearchParams();
-      if (searchDraft.trim()) baseParams.set("search", searchDraft.trim());
-      if (statusFilter) baseParams.set("status", statusFilter);
-      if (unassignedOnly) {
-        const key = `${searchDraft.trim()}|${statusFilter}`;
-        let matchingRows = unassignedCacheRef.current?.key === key ? unassignedCacheRef.current.rows : null;
-        if (!matchingRows) {
-          const fetchPage = async (target: number) => {
-            const params = new URLSearchParams(baseParams);
-            params.set("page", String(target));
-            params.set("pageSize", "50");
-            const response = await fetch(`/api/admin/students?${params.toString()}`);
-            if (!response.ok) throw new Error("The student directory could not be loaded.");
-            return await response.json() as { data: Student[]; total: number };
-          };
-          try {
-            const first = await fetchPage(1);
-            const pageCount = Math.ceil(first.total / 50);
-            const remaining = await Promise.all(
-              Array.from({ length: Math.max(0, pageCount - 1) }, (_, index) => fetchPage(index + 2)),
-            );
-            matchingRows = [first, ...remaining].flatMap((result) => result.data).filter((student) => !student.batch);
-            unassignedCacheRef.current = { key, rows: matchingRows };
-          } catch {
-            toast.error("The student directory could not be loaded.");
-            return;
-          }
-        }
-        setRows(matchingRows.slice((targetPage - 1) * targetSize, targetPage * targetSize));
-        setPage(targetPage);
-        setPageSize(targetSize);
-        setTotal(matchingRows.length);
-        return;
-      }
-      baseParams.set("page", String(targetPage));
-      baseParams.set("pageSize", String(targetSize));
-      const res = await fetch(`/api/admin/students?${baseParams.toString()}`);
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
+      if (searchDraft.trim()) params.set("search", searchDraft.trim());
+      if (statusFilter) params.set("status", statusFilter);
+      if (unassignedOnly) params.set("unassigned", "true");
+      const res = await fetch(`/api/admin/students?${params}`);
       if (!res.ok) {
         toast.error("The student directory could not be loaded.");
         return;
@@ -281,7 +250,6 @@ export default function AdminStudentsPage() {
       }
       toast.success(`Updated ${manageTarget.fullName}.`);
       setManageTarget(null);
-      unassignedCacheRef.current = null;
       await loadStudents(page, pageSize);
     } catch {
       setManageError("The server could not be reached. Check your connection and retry.");
@@ -304,7 +272,6 @@ export default function AdminStudentsPage() {
         return;
       }
       toast.success(`${student.fullName} is now verified and active.`);
-      unassignedCacheRef.current = null;
       await loadStudents(page, pageSize);
     } catch {
       toast.error("Verification could not be recorded. Check your connection and retry.");
@@ -399,7 +366,6 @@ export default function AdminStudentsPage() {
         return;
       }
       setImportResult(body);
-      unassignedCacheRef.current = null;
       toast.success(
         `Import finished — ${body.summary.created} created, ${body.summary.skipped} skipped, ${body.summary.overwritten} overwritten, ${body.summary.flagged} flagged.`,
       );
@@ -446,6 +412,11 @@ export default function AdminStudentsPage() {
           {student.status === "PENDING_VERIFICATION" && (
             <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
               <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}
+            </Button>
+          )}
+          {user?.role === "SUPERADMIN" && (
+            <Button type="button" variant="outline" size="sm" className="min-h-11 lg:min-h-9" onClick={() => setResetTarget(student)}>
+              Reset password
             </Button>
           )}
           <DropdownMenu>
@@ -505,7 +476,6 @@ export default function AdminStudentsPage() {
               setSearchDraft("");
               setStatusFilter("");
               setUnassignedOnly(false);
-              unassignedCacheRef.current = null;
             }}
             filters={
               <div className="flex flex-wrap items-center gap-2">
@@ -853,6 +823,10 @@ export default function AdminStudentsPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {user?.role === "SUPERADMIN" && resetTarget && (
+        <ResetPasswordDialog target={resetTarget} onClose={() => setResetTarget(null)} />
+      )}
 
       <Dialog open={manageTarget !== null} onOpenChange={(open) => { if (!open && !manageBusy) setManageTarget(null); }}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">

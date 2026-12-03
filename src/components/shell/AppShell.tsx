@@ -46,6 +46,7 @@ export interface ShellUser {
   fullName: string;
   email: string;
   role: Role;
+  mustChangePassword?: boolean;
   studentIdNo?: string | null;
   section?: string | null;
 }
@@ -77,7 +78,8 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/superadmin?tab=escalations", label: "Escalations", group: "Governance", icon: Gavel },
       { href: "/superadmin?tab=config", label: "Policies & Rules", group: "Governance", icon: SlidersHorizontal },
       { href: "/superadmin?tab=audit", label: "Audit Trail", group: "Governance", icon: ScrollText },
-      { href: "/notifications", label: "Notifications", group: "Governance", icon: Bell },
+      { href: "/messages", label: "Messages", group: "Communication", icon: MessageSquare },
+      { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
   }
@@ -206,6 +208,7 @@ export function AppShell({
   }, [fetchNotifications, setUnread]);
 
   React.useEffect(() => {
+    if (user.mustChangePassword) return;
     const controller = new AbortController();
     refreshNotifications(controller.signal);
     const onVisibility = () => {
@@ -213,7 +216,7 @@ export function AppShell({
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { controller.abort(); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [refreshNotifications]);
+  }, [refreshNotifications, user.mustChangePassword]);
 
   const markNotifRead = async (item: { id: string; link: string | null; isRead: boolean }) => {
     if (!item.isRead) {
@@ -287,7 +290,7 @@ export function AppShell({
       {/* Desktop Institutional Rail */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground h-screen sticky top-0 overflow-hidden">
         <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-5">
-          <BrandLogo aria-hidden="true" />
+          <BrandLogo variant="on-dark" aria-hidden="true" />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold tracking-tight">TechTracker</p>
             <p className="truncate text-[11px] text-sidebar-foreground/70">ACLC Mandaue BSIT</p>
@@ -313,9 +316,9 @@ export function AppShell({
                         href={item.href}
                         aria-current={active ? "page" : undefined}
                         className={cn(
-                          "flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          "relative flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
                           active
-                            ? "bg-sidebar-accent text-sidebar-accent-foreground shadow-xs"
+                            ? "bg-sidebar-accent text-sidebar-accent-foreground shadow-xs before:absolute before:inset-y-2 before:left-0 before:border-l-2 before:border-[#E3EBFA]"
                             : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
                         )}
                       >

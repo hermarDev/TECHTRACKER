@@ -110,6 +110,10 @@ fn escalation_notification_link(role: &str) -> &'static str {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/superadmin/overview", get(overview))
+        .route(
+            "/api/superadmin/users/:id/reset-password",
+            post(reset_user_password),
+        )
         .route("/api/superadmin/audit", get(audit))
         .route("/api/superadmin/audit/export", get(audit_export))
         .route(
@@ -170,6 +174,24 @@ async fn overview(
     )
     .fetch_one(&state.db)
     .await?;
+    let daily_activity = sqlx::query(
+        "WITH days AS (SELECT d::date AS day FROM generate_series((NOW() AT TIME ZONE 'Asia/Manila')::date - 6, (NOW() AT TIME ZONE 'Asia/Manila')::date, interval '1 day') d) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COUNT(a.id) FILTER (WHERE a.status::text='APPROVED')::bigint AS completed, COUNT(a.id) FILTER (WHERE a.\"timeOut\" IS NULL)::bigint AS open, COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0)::float8 AS hours FROM days LEFT JOIN \"AttendanceLog\" a ON a.\"shiftDate\"::date=days.day GROUP BY days.day ORDER BY days.day",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| json!({"date": r.try_get::<String,_>("date").unwrap_or_default(), "completed": r.try_get::<i64,_>("completed").unwrap_or(0), "open": r.try_get::<i64,_>("open").unwrap_or(0), "hours": r.try_get::<f64,_>("hours").unwrap_or(0.0)}))
+    .collect::<Vec<_>>();
+    let inspection_outcomes = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM (SELECT DISTINCT ON (ii.\"unitId\") ii.condition FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" ORDER BY ii.\"unitId\",i.\"createdAt\" DESC) latest",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let task_completion = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE status::text IN ('ACCEPTED','SUBMITTED'))::bigint AS done, COUNT(*) FILTER (WHERE status::text='IN_PROGRESS')::bigint AS \"inProgress\", COUNT(*) FILTER (WHERE status::text IN ('ASSIGNED','RETURNED'))::bigint AS pending FROM \"TaskAssignment\"",
+    )
+    .fetch_one(&state.db)
+    .await?;
     Ok(Json(json!({
         "usersByRole": users_by_role,
         "batchCount": batch_count,
@@ -179,6 +201,9 @@ async fn overview(
         "unreadNotifications": unread_notifications,
         "personalUnreadNotifications": personal_unread_notifications,
         "priorDayOpenCount": prior_day_open_count,
+        "dailyActivity": daily_activity,
+        "inspectionOutcomes": {"functioning": inspection_outcomes.try_get::<i64,_>("functioning").unwrap_or(0), "maintenance": inspection_outcomes.try_get::<i64,_>("maintenance").unwrap_or(0), "repair": inspection_outcomes.try_get::<i64,_>("repair").unwrap_or(0)},
+        "taskCompletion": {"done": task_completion.try_get::<i64,_>("done").unwrap_or(0), "inProgress": task_completion.try_get::<i64,_>("inProgress").unwrap_or(0), "pending": task_completion.try_get::<i64,_>("pending").unwrap_or(0)},
     })))
 }
 
@@ -592,7 +617,6 @@ async fn rooms_create(
     let student_id = body
         .get("assignedStudentId")
         .and_then(serde_json::Value::as_str);
-    validate_room_assignees(&state, admin_id, student_id).await?;
     let units = body
         .get("units")
         .and_then(serde_json::Value::as_array)
@@ -600,6 +624,9 @@ async fn rooms_create(
         .unwrap_or_default();
     if body.get("units").is_some_and(|value| !value.is_array()) {
         return Err(AppError::BadRequest("Invalid units".into()));
+    }
+    if capacity_exceeded(capacity, 0, units.len()) {
+        return Err(AppError::Conflict("Room capacity exceeded".into()));
     }
     validate_units(&units)?;
     let existing = sqlx::query("SELECT id FROM \"LabRoom\" WHERE name=$1")
@@ -613,6 +640,7 @@ async fn rooms_create(
     }
     let id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
+    validate_room_assignees(&mut tx, admin_id, student_id).await?;
     sqlx::query("INSERT INTO \"LabRoom\" (id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\") VALUES ($1,$2,$3,$4,true,$5,$6,NOW())")
         .bind(&id).bind(name).bind(building).bind(capacity as i32).bind(admin_id).bind(student_id).execute(&mut *tx).await?;
     for unit in &units {
@@ -718,21 +746,50 @@ async fn rooms_patch(
     }
     let room_id = room_id
         .ok_or_else(|| AppError::BadRequest("roomId is required for room-level changes".into()))?;
-    let current = sqlx::query("SELECT id,name,building FROM \"LabRoom\" WHERE id=$1")
-        .bind(room_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    if let Some(value) = body.get("assignedAdminId") {
-        validate_room_assignees(&state, value.as_str(), None).await?;
-    }
-    if let Some(value) = body.get("assignedStudentId") {
-        validate_room_assignees(&state, None, value.as_str()).await?;
+    let admin_id = body.get("assignedAdminId");
+    let student_id = body.get("assignedStudentId");
+    for (field, value) in [
+        ("assignedAdminId", admin_id),
+        ("assignedStudentId", student_id),
+    ] {
+        if value.is_some_and(|value| !value.is_null() && !value.is_string()) {
+            return Err(AppError::BadRequest(format!("Invalid {field}")));
+        }
     }
     if let Some(units) = new_units {
         validate_units(units)?;
     }
+    let capacity = body.get("capacity").and_then(serde_json::Value::as_i64);
+    if capacity.is_some_and(|capacity| !(1..=500).contains(&capacity)) {
+        return Err(AppError::BadRequest("Invalid capacity".into()));
+    }
     let mut tx = state.db.begin().await?;
+    let current = sqlx::query("SELECT name,capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
+        .bind(room_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    validate_room_assignees(
+        &mut tx,
+        admin_id.and_then(serde_json::Value::as_str),
+        student_id.and_then(serde_json::Value::as_str),
+    )
+    .await?;
+    let requested = new_units.map_or(0, Vec::len);
+    if requested > 0 || capacity.is_some() {
+        let current_capacity = i64::from(current.try_get::<i32, _>("capacity")?);
+        let effective_capacity = capacity.unwrap_or(current_capacity);
+        let registered_count =
+            sqlx::query_scalar("SELECT COUNT(*) FROM \"ComputerUnit\" WHERE \"roomId\"=$1")
+                .bind(room_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if capacity_exceeded(effective_capacity, registered_count, requested)
+            || (effective_capacity < current_capacity && registered_count > effective_capacity)
+        {
+            return Err(AppError::Conflict("Room capacity exceeded".into()));
+        }
+    }
     if let Some(name) = body.get("name").and_then(serde_json::Value::as_str) {
         let name = name.trim();
         if name.chars().count() < 2 || name.chars().count() > 120 {
@@ -765,10 +822,7 @@ async fn rooms_patch(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(capacity) = body.get("capacity").and_then(serde_json::Value::as_i64) {
-        if !(1..=500).contains(&capacity) {
-            return Err(AppError::BadRequest("Invalid capacity".into()));
-        }
+    if let Some(capacity) = capacity {
         sqlx::query("UPDATE \"LabRoom\" SET capacity=$1 WHERE id=$2")
             .bind(capacity as i32)
             .bind(room_id)
@@ -782,7 +836,7 @@ async fn rooms_patch(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(value) = body.get("assignedAdminId") {
+    if let Some(value) = admin_id {
         let id = value.as_str();
         sqlx::query("UPDATE \"LabRoom\" SET \"assignedAdminId\"=$1 WHERE id=$2")
             .bind(id)
@@ -790,7 +844,7 @@ async fn rooms_patch(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(value) = body.get("assignedStudentId") {
+    if let Some(value) = student_id {
         let id = value.as_str();
         sqlx::query("UPDATE \"LabRoom\" SET \"assignedStudentId\"=$1 WHERE id=$2")
             .bind(id)
@@ -853,26 +907,28 @@ async fn load_room(state: &AppState, room_id: &str) -> Result<serde_json::Value>
 }
 
 async fn validate_room_assignees(
-    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     admin_id: Option<&str>,
     student_id: Option<&str>,
 ) -> Result<()> {
     if let Some(id) = admin_id {
-        let role: Option<String> =
-            sqlx::query_scalar("SELECT role::text FROM \"User\" WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await?;
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
         if !matches!(role.as_deref(), Some("ADMIN" | "SUPERADMIN")) {
             return Err(AppError::NotFound);
         }
     }
     if let Some(id) = student_id {
-        let role: Option<String> =
-            sqlx::query_scalar("SELECT role::text FROM \"User\" WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await?;
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
         if role.as_deref() != Some("STUDENT") {
             return Err(AppError::NotFound);
         }
@@ -1185,12 +1241,22 @@ async fn esc_patch(
     let ruled_at = Utc::now();
     let in_students_favour = status == "APPROVED" || status == "UPHELD";
     if source_type == "ATTENDANCE" {
-        let attendance = sqlx::query("SELECT \"recordedHours\" FROM \"AttendanceLog\" WHERE id=$1")
-            .bind(&source_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let attendance = sqlx::query(
+            "SELECT \"recordedHours\", \"timeOut\" FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE",
+        )
+        .bind(&source_id)
+        .fetch_optional(&mut *tx)
+        .await?;
         if let Some(attendance) = attendance {
             let credited: f64 = if in_students_favour {
+                if attendance
+                    .try_get::<Option<chrono::NaiveDateTime>, _>("timeOut")?
+                    .is_none()
+                {
+                    return Err(AppError::BadRequest(
+                        "Cannot approve an open shift without Time-Out.".into(),
+                    ));
+                }
                 let recorded_hours: f64 = attendance.try_get("recordedHours").unwrap_or(0.0);
                 crate::routes::attendance::apply_credit_rounding(&rule, recorded_hours)
             } else {
@@ -1709,8 +1775,7 @@ async fn admins_create(
         || b.email.len() > 254
         || b.full_name.trim().chars().count() < 2
         || b.full_name.trim().chars().count() > 120
-        || b.password.len() < 8
-        || b.password.len() > 128
+        || !crate::validation::is_valid_password_length(&b.password)
         || b.phone
             .as_deref()
             .is_some_and(|value| value.chars().count() > 40)
@@ -1733,7 +1798,7 @@ async fn admins_create(
     }
     let id = Uuid::new_v4().to_string();
     let hash = crate::auth::hash_password_async(b.password).await?;
-    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0)")
+    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
         .bind(&id).bind(&email).bind(&hash).bind(b.full_name.trim()).bind(b.phone.as_deref()).bind(b.program.as_deref()).bind(b.section.as_deref()).execute(&state.db).await?;
     crate::audit::write_audit_log(
         &state,
@@ -1746,6 +1811,105 @@ async fn admins_create(
     .await?;
     let created = sqlx::query("SELECT id,\"fullName\",email,role::text,status::text,\"createdAt\"::timestamptz FROM \"User\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok((StatusCode::CREATED, Json(json!({"admin": {"id": created.try_get::<String,_>("id")?, "fullName": created.try_get::<String,_>("fullName")?, "email": created.try_get::<String,_>("email")?, "role": created.try_get::<String,_>("role")?, "status": created.try_get::<String,_>("status")?, "createdAt": created.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339()}}))).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResetUserPasswordInput {
+    temporary_password: String,
+}
+
+fn validate_temporary_password(password: &str) -> Result<()> {
+    if !crate::validation::is_valid_password_length(password) {
+        return Err(AppError::BadRequest(
+            "Temporary password must be at least 8 characters and no more than 72 UTF-8 bytes"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn require_resettable_role(role: &str) -> Result<()> {
+    if !matches!(role, "ADMIN" | "STUDENT") {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn reset_user_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(input): Json<ResetUserPasswordInput>,
+) -> Result<Json<serde_json::Value>> {
+    require_sa(&auth)?;
+    validate_temporary_password(&input.temporary_password)?;
+
+    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE id=$1"#)
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    require_resettable_role(&role)?;
+
+    let hash = crate::auth::hash_password_async(input.temporary_password).await?;
+    let mut tx = state.db.begin().await?;
+    let target = sqlx::query(
+        r#"UPDATE "User"
+           SET "passwordHash"=$1, "mustChangePassword"=true, "tokenVersion"="tokenVersion"+1,
+               "failedLoginCount"=0, "lockedUntil"=NULL, "updatedAt"=NOW()
+           WHERE id=$2 AND role IN ('ADMIN', 'STUDENT')
+           RETURNING email, role::text"#,
+    )
+    .bind(&hash)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Conflict(
+        "Target account changed. Refresh and try again.".into(),
+    ))?;
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "AUTH_TEMPORARY_PASSWORD_SET",
+        "User",
+        &id,
+        json!({
+            "email": target.try_get::<String, _>("email")?,
+            "role": target.try_get::<String, _>("role")?,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "message": "Temporary password set. User must change it on next sign-in."
+    })))
+}
+
+#[cfg(test)]
+mod reset_user_password_tests {
+    use super::*;
+
+    #[test]
+    fn only_coordinator_and_student_passwords_can_be_reset() {
+        assert!(matches!(
+            require_resettable_role("SUPERADMIN"),
+            Err(AppError::Forbidden)
+        ));
+        assert!(require_resettable_role("ADMIN").is_ok());
+        assert!(require_resettable_role("STUDENT").is_ok());
+    }
+
+    #[test]
+    fn temporary_password_requires_eight_characters_and_at_most_seventy_two_bytes() {
+        assert!(validate_temporary_password("1234567").is_err());
+        assert!(validate_temporary_password("12345678").is_ok());
+        assert!(validate_temporary_password(&"é".repeat(7)).is_err());
+        assert!(validate_temporary_password(&"é".repeat(36)).is_ok());
+        assert!(validate_temporary_password(&"é".repeat(37)).is_err());
+    }
 }
 
 async fn admins_patch(
@@ -1789,7 +1953,7 @@ async fn admins_patch(
     {
         return Err(AppError::BadRequest("Invalid phone".into()));
     }
-    if status.is_some_and(|value| value != "ACTIVE" && value != "DEACTIVATED") {
+    if status.is_some_and(|value| !matches!(value, "ACTIVE" | "DEACTIVATED" | "SUSPENDED")) {
         return Err(AppError::BadRequest("Invalid admin status".into()));
     }
     let existing = sqlx::query(
@@ -1837,8 +2001,8 @@ async fn admins_patch(
             .await?;
     }
     if let Some(status) = status {
-        if status == "DEACTIVATED" {
-            sqlx::query("UPDATE \"User\" SET status=$1::\"UserStatus\",\"lockedUntil\"=NULL,\"failedLoginCount\"=0,\"updatedAt\"=NOW() WHERE id=$2").bind(status).bind(admin_id).execute(&mut *tx).await?;
+        if matches!(status, "DEACTIVATED" | "SUSPENDED") {
+            sqlx::query("UPDATE \"User\" SET status=$1::\"UserStatus\",\"tokenVersion\"=\"tokenVersion\"+CASE WHEN status::text<>$1 THEN 1 ELSE 0 END,\"lockedUntil\"=NULL,\"failedLoginCount\"=0,\"updatedAt\"=NOW() WHERE id=$2").bind(status).bind(admin_id).execute(&mut *tx).await?;
         } else {
             sqlx::query(
                 "UPDATE \"User\" SET status=$1::\"UserStatus\",\"updatedAt\"=NOW() WHERE id=$2",

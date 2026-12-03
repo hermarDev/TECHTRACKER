@@ -6,15 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   ArrowRight,
-  CalendarClock,
   CircleAlert,
   FileDown,
-  Gavel,
-  Laptop,
-  ScrollText,
-  Shield,
-  SlidersHorizontal,
-  UserCog,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 
@@ -27,24 +20,30 @@ import { EscalationsPanel } from "./_components/EscalationsPanel";
 import { RoomsPanel } from "./_components/RoomsPanel";
 import type { Overview } from "./_components/types";
 import { jsonFetch } from "./_components/api";
-import { KeyValue } from "@/components/shell/KeyValue";
 import { SectionCard } from "@/components/shell/SectionCard";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { MiniBarChart, OutcomeProgressBar, type DailyActivity } from "@/components/shell/DashboardCharts";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const TAB_META = [
-  { value: "overview", label: "Overview", icon: Shield },
-  { value: "live-duty", label: "Live Duty", icon: CalendarClock },
-  { value: "admins", label: "Coordinators", icon: UserCog },
-  { value: "escalations", label: "Escalations", icon: Gavel },
-  { value: "config", label: "Policies & Rules", icon: SlidersHorizontal },
-  { value: "rooms", label: "Lab Rooms", icon: Laptop },
-  { value: "audit", label: "Audit Log", icon: ScrollText },
+  { value: "overview", label: "Overview" },
+  { value: "live-duty", label: "Live Duty" },
+  { value: "admins", label: "Coordinators" },
+  { value: "escalations", label: "Escalations" },
+  { value: "config", label: "Policies & Rules" },
+  { value: "rooms", label: "Lab Rooms" },
+  { value: "audit", label: "Audit Log" },
 ] as const;
 
 type TabValue = (typeof TAB_META)[number]["value"];
+type DashboardOverview = Overview & {
+  dailyActivity?: DailyActivity[] | null;
+  inspectionOutcomes?: { functioning: number; maintenance: number; repair: number } | null;
+  taskCompletion?: { done: number; inProgress: number; pending: number } | null;
+};
+type RecentAudit = { id: string; action: string; entityType: string; createdAt: string; actor: { fullName: string } | null };
 
 // ============================================================================
 // Page shell
@@ -55,14 +54,15 @@ function SuperAdminContent() {
   const searchParams = useSearchParams();
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
   const [unread, setUnread] = React.useState(0);
-  const [overview, setOverview] = React.useState<Overview | null>(null);
+  const [overview, setOverview] = React.useState<DashboardOverview | null>(null);
+  const [recentAudit, setRecentAudit] = React.useState<RecentAudit[]>([]);
   const [error, setError] = React.useState<string | null>(null);
 
   const qTab = searchParams.get("tab");
   const tab: TabValue = qTab && TAB_META.some((t) => t.value === qTab) ? (qTab as TabValue) : "overview";
 
   const refreshOverview = React.useCallback(async () => {
-    const { ok, body } = await jsonFetch<Overview>("/api/superadmin/overview");
+    const { ok, body } = await jsonFetch<DashboardOverview>("/api/superadmin/overview");
     if (ok) setOverview(body);
   }, []);
 
@@ -87,7 +87,16 @@ function SuperAdminContent() {
           // Notification badge is best-effort in the local prototype.
         }
         if (meBody.user.role === "SUPERADMIN") {
-          await refreshOverview();
+          await Promise.all([
+            refreshOverview(),
+            fetch("/api/superadmin/audit?page=1&pageSize=5")
+              .then(async (response) => {
+                if (!response.ok) return;
+                const body = await response.json() as { data?: RecentAudit[] };
+                setRecentAudit(Array.isArray(body.data) ? body.data.slice(0, 5) : []);
+              })
+              .catch(() => setRecentAudit([])),
+          ]);
         }
       } catch {
         setError("TechTracker could not reach the server. Check your connection and retry.");
@@ -158,6 +167,15 @@ function SuperAdminContent() {
         { metric: "Prior-day open sessions", value: overview.priorDayOpenCount ?? 0 },
         { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unread },
         { metric: "System-wide unread alerts (all users)", value: overview.systemUnreadNotifications ?? overview.unreadNotifications },
+        ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} completed`, value: day.completed })) : []),
+        ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} open`, value: day.open })) : []),
+        ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} hours`, value: day.hours })) : []),
+        { metric: "Inspection outcomes functioning", value: overview.inspectionOutcomes?.functioning ?? 0 },
+        { metric: "Inspection outcomes maintenance", value: overview.inspectionOutcomes?.maintenance ?? 0 },
+        { metric: "Inspection outcomes repair", value: overview.inspectionOutcomes?.repair ?? 0 },
+        { metric: "Task completion done", value: overview.taskCompletion?.done ?? 0 },
+        { metric: "Task completion in progress", value: overview.taskCompletion?.inProgress ?? 0 },
+        { metric: "Task completion pending", value: overview.taskCompletion?.pending ?? 0 },
       ]);
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
@@ -178,32 +196,9 @@ function SuperAdminContent() {
   };
 
   const activeMeta = TAB_META.find((meta) => meta.value === tab) ?? TAB_META[0];
-  const attentionItems = [
-    {
-      label: "Open escalations",
-      value: overview ? openEscalationsCount : "—",
-      hint: "Flagged attendance and task rulings awaiting review",
-      href: "/superadmin?tab=escalations",
-    },
-    {
-      label: "Prior-day open sessions",
-      value: overview?.priorDayOpenCount ?? "—",
-      hint: "Unclosed attendance logs from earlier Manila dates",
-      href: "/superadmin?tab=live-duty",
-    },
-    {
-      label: "Personal unread notifications",
-      value: overview?.personalUnreadNotifications ?? unread,
-      hint: "Unread items in your SuperAdmin inbox",
-      href: "/notifications",
-    },
-    {
-      label: "System-wide unread alerts (all users)",
-      value: overview?.systemUnreadNotifications ?? overview?.unreadNotifications ?? "—",
-      hint: "Institution-wide unread notifications across all accounts",
-      href: "/notifications",
-    },
-  ];
+  const inspectionOutcomes = overview?.inspectionOutcomes;
+  const taskCompletion = overview?.taskCompletion;
+  const activity = Array.isArray(overview?.dailyActivity) ? overview.dailyActivity : [];
 
   return (
     <AppShell
@@ -211,6 +206,12 @@ function SuperAdminContent() {
       unreadNotifications={unread}
       title={activeMeta.label}
       subtitle="Executive oversight — accounts, rules, escalations, audit, and lab configuration"
+      actions={tab === "overview" ? (
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportOverviewCsv()} disabled={!overview}>
+          <FileDown className="size-4" />
+          Export CSV
+        </Button>
+      ) : undefined}
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
         {error && (
@@ -236,62 +237,71 @@ function SuperAdminContent() {
           </Select>
         </div>
 
-        <Tabs
-          value={tab}
-          onValueChange={selectTab}
-        >
-          <TabsList className="hidden w-full max-w-full justify-start overflow-x-auto whitespace-nowrap lg:flex">
-            {TAB_META.map((meta) => {
-              const Icon = meta.icon;
-              return (
-                <TabsTrigger key={meta.value} value={meta.value} className="min-h-11 lg:min-h-9 shrink-0 px-3">
-                  <Icon className="size-4" />
-                  {meta.label}
-                </TabsTrigger>
-              );
-            })}
-          </TabsList>
-        </Tabs>
-
         {tab === "overview" ? (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
-            <SectionCard
-              title="System overview"
-              description="Current institutional totals across students, coordinators, batches, and inspections."
-              action={
-                <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportOverviewCsv()} disabled={!overview}>
-                  <FileDown className="size-4" />
-                  Export summary CSV
-                </Button>
-              }
-            >
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-                {summaryCards.map((metric) => <KeyValue key={metric.label} label={metric.label} value={metric.value ?? "—"} valueClassName="font-mono tabular-ledger" />)}
-              </dl>
+            <section aria-label="Institution summary" className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4">
+              {summaryCards.map((metric, index) => {
+                const hrefs = ["/admin/students", "/superadmin?tab=admins", "/admin/batches", "/inspections"];
+                return (
+                  <Link key={metric.label} href={hrefs[index]} className="min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    <SectionCard title={metric.label}>
+                      <p className="font-mono text-2xl font-semibold tabular-ledger sm:text-3xl">{metric.value ?? "—"}</p>
+                      <span className="mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary">Open <ArrowRight className="size-4" aria-hidden="true" /></span>
+                    </SectionCard>
+                  </Link>
+                );
+              })}
+            </section>
+
+            <SectionCard title="Action center" description="Open priority queues that need review.">
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {[
+                  { label: "Prior-day unclosed sessions", value: overview?.priorDayOpenCount, hint: "Attendance sessions from earlier Manila dates", href: "/superadmin?tab=live-duty" },
+                  { label: "Open escalations", value: openEscalationsCount, hint: "Flagged attendance and task rulings awaiting review", href: "/superadmin?tab=escalations" },
+                ].map((item) => (
+                  <li key={item.label}>
+                    <Link href={item.href} className="flex min-h-12 items-center justify-between gap-4 rounded-lg border border-border p-3 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <span className="min-w-0"><span className="block text-sm font-semibold">{item.label}</span><span className="block text-xs text-muted-foreground">{item.hint}</span></span>
+                      <span className="flex shrink-0 items-center gap-2 font-mono text-xl font-semibold tabular-ledger">{item.value ?? "—"}<ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" /></span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
             </SectionCard>
 
-            <SectionCard
-              title="Requires attention"
-              description="Actionable governance queues and scoped notification totals."
-            >
-              <div className="grid gap-3 sm:grid-cols-2">
-                {attentionItems.map((item) => (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    className="flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border bg-card p-4 shadow-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold">{item.label}</p>
-                      <p className="text-xs text-muted-foreground">{item.hint}</p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono text-xl font-semibold tabular-ledger">{item.value}</span>
-                      <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
-                    </div>
-                  </Link>
-                ))}
+            <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+              <SectionCard title="Attendance activity (7 days)" description="Daily completed and open sessions.">
+                <MiniBarChart data={activity} metric="completed" compareOpen label="Completed and open attendance sessions by day" />
+              </SectionCard>
+              <div className="grid min-w-0 gap-5">
+                <SectionCard title="Lab inspection outcomes" description="Latest condition totals across inspected equipment.">
+                  {inspectionOutcomes ? <OutcomeProgressBar label="Inspection outcomes" segments={[
+                    { label: "Functioning", value: inspectionOutcomes.functioning, tone: "success" },
+                    { label: "Maintenance", value: inspectionOutcomes.maintenance, tone: "warning" },
+                    { label: "Repair", value: inspectionOutcomes.repair, tone: "destructive" },
+                  ]} /> : <EmptyState kind="empty" title="Inspection outcomes unavailable" />}
+                </SectionCard>
+                <SectionCard title="Task completion" description="Current task status totals.">
+                  {taskCompletion ? <OutcomeProgressBar label="Task status" segments={[
+                    { label: "Done", value: taskCompletion.done, tone: "success" },
+                    { label: "In progress", value: taskCompletion.inProgress, tone: "primary" },
+                    { label: "Pending", value: taskCompletion.pending, tone: "warning" },
+                  ]} /> : <EmptyState kind="empty" title="Task metrics unavailable" />}
+                </SectionCard>
               </div>
+            </div>
+
+            <SectionCard title="Recent system activity" description="Latest entries from the institutional audit trail." action={<Link href="/superadmin?tab=audit" className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">View audit trail <ArrowRight className="size-4" aria-hidden="true" /></Link>}>
+              {recentAudit.length === 0 ? <EmptyState kind="empty" title="No recent activity" /> : (
+                <ul className="divide-y divide-border">
+                  {recentAudit.map((entry) => (
+                    <li key={entry.id} className="flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 text-sm">
+                      <span className="min-w-0 break-words"><span className="font-medium">{entry.action}</span><span className="text-muted-foreground"> · {entry.entityType} · {entry.actor?.fullName ?? "System"}</span></span>
+                      <time className="shrink-0 text-xs text-muted-foreground" dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}</time>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </SectionCard>
           </div>
         ) : (

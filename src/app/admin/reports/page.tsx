@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { CircleAlert, FileDown, FileText } from "lucide-react";
 import type { Role } from "@/lib/types";
+import { manilaDateKey } from "@/lib/time";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
@@ -54,17 +55,6 @@ function buildQuery(
 }
 
 type DatePreset = "today" | "week" | "month";
-
-function manilaDateKey(date: Date): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
 
 function getDatePreset(preset: DatePreset, now = new Date()) {
   const today = manilaDateKey(now);

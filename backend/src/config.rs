@@ -1,8 +1,36 @@
+use lettre::message::Mailbox;
 use std::env;
 
 const DEV_JWT_SECRET: &str = "techtracker-local-dev-secret-change-me";
 const DEV_DATABASE_URL: &str = "postgresql://techtracker:techtracker@127.0.0.1:5444/techtracker";
 const DEFAULT_APP_URL: &str = "http://127.0.0.1:3219";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTlsMode {
+    StartTls,
+    Implicit,
+    None,
+}
+
+impl SmtpTlsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StartTls => "starttls",
+            Self::Implicit => "implicit",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MailConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from: Mailbox,
+    pub tls: SmtpTlsMode,
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -10,6 +38,7 @@ pub struct Config {
     pub jwt_secret: String,
     pub app_url: String,
     pub env: String,
+    pub mail: Option<MailConfig>,
 }
 
 impl Config {
@@ -51,11 +80,22 @@ impl Config {
             .unwrap_or_else(|| DEFAULT_APP_URL.to_string());
         validate_production_app_url(&env, &app_url)?;
 
+        let mail = configured_mail(
+            is_prod,
+            env::var("SMTP_HOST").ok(),
+            env::var("SMTP_PORT").ok(),
+            env::var("SMTP_USER").ok(),
+            env::var("SMTP_PASS").ok(),
+            env::var("MAIL_FROM").ok(),
+            env::var("SMTP_TLS").ok(),
+        )?;
+
         Ok(Self {
             database_url,
             jwt_secret,
             app_url,
             env,
+            mail,
         })
     }
 
@@ -97,11 +137,82 @@ fn validate_production_app_url(env: &str, app_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn configured_mail(
+    is_prod: bool,
+    smtp_host: Option<String>,
+    smtp_port: Option<String>,
+    smtp_user: Option<String>,
+    smtp_pass: Option<String>,
+    mail_from: Option<String>,
+    smtp_tls: Option<String>,
+) -> anyhow::Result<Option<MailConfig>> {
+    let Some(host) = non_empty_trimmed(smtp_host) else {
+        if is_prod {
+            anyhow::bail!("SMTP_HOST is required in production");
+        }
+        return Ok(None);
+    };
+
+    let tls = match non_empty_trimmed(smtp_tls)
+        .map(|v| v.to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("starttls") => SmtpTlsMode::StartTls,
+        Some("implicit") => SmtpTlsMode::Implicit,
+        Some("none") => {
+            if is_prod {
+                anyhow::bail!("SMTP_TLS=none is not allowed in production");
+            }
+            SmtpTlsMode::None
+        }
+        Some(other) => {
+            anyhow::bail!("invalid SMTP_TLS '{other}': expected starttls, implicit, or none")
+        }
+    };
+
+    let port = match non_empty_trimmed(smtp_port) {
+        Some(raw) => raw
+            .parse::<u16>()
+            .map_err(|e| anyhow::anyhow!("invalid SMTP_PORT '{raw}': {e}"))?,
+        None => match tls {
+            SmtpTlsMode::Implicit => 465,
+            SmtpTlsMode::StartTls | SmtpTlsMode::None => 587,
+        },
+    };
+
+    let (username, password) = match (non_empty_trimmed(smtp_user), non_empty_trimmed(smtp_pass)) {
+        (Some(u), Some(p)) => (Some(u), Some(p)),
+        (None, None) => (None, None),
+        _ => anyhow::bail!("SMTP_USER and SMTP_PASS must both be set when authenticating"),
+    };
+
+    let raw_from = non_empty_trimmed(mail_from)
+        .ok_or_else(|| anyhow::anyhow!("MAIL_FROM is required when SMTP_HOST is set"))?;
+    let from = raw_from
+        .parse::<Mailbox>()
+        .map_err(|e| anyhow::anyhow!("invalid MAIL_FROM '{raw_from}': {e}"))?;
+
+    Ok(Some(MailConfig {
+        host,
+        port,
+        username,
+        password,
+        from,
+        tls,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        configured_jwt_secret, validate_production, validate_production_app_url, DEFAULT_APP_URL,
-        DEV_JWT_SECRET,
+        configured_jwt_secret, configured_mail, validate_production, validate_production_app_url,
+        SmtpTlsMode, DEFAULT_APP_URL, DEV_JWT_SECRET,
     };
 
     #[test]
@@ -143,5 +254,98 @@ mod tests {
         assert!(
             validate_production_app_url("production", "https://tracker.example.edu.ph").is_ok()
         );
+    }
+
+    #[test]
+    fn mail_optional_in_dev_but_required_in_prod() {
+        assert!(configured_mail(false, None, None, None, None, None, None)
+            .unwrap()
+            .is_none());
+        assert!(configured_mail(true, None, None, None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn mail_rejects_tls_none_in_prod_but_allows_in_dev() {
+        assert!(configured_mail(
+            true,
+            Some("smtp.example.com".into()),
+            None,
+            None,
+            None,
+            Some("TechTracker <noreply@example.com>".into()),
+            Some("none".into()),
+        )
+        .is_err());
+
+        let dev_cfg = configured_mail(
+            false,
+            Some("127.0.0.1".into()),
+            Some("1025".into()),
+            None,
+            None,
+            Some("noreply@example.com".into()),
+            Some("none".into()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(dev_cfg.tls, SmtpTlsMode::None);
+        assert_eq!(dev_cfg.port, 1025);
+    }
+
+    #[test]
+    fn mail_validates_credentials_and_from_address() {
+        // Partial credentials rejected
+        assert!(configured_mail(
+            true,
+            Some("smtp.example.com".into()),
+            None,
+            Some("user".into()),
+            None,
+            Some("noreply@example.com".into()),
+            None,
+        )
+        .is_err());
+
+        // Invalid MAIL_FROM rejected
+        assert!(configured_mail(
+            true,
+            Some("smtp.example.com".into()),
+            None,
+            None,
+            None,
+            Some("not-an-email".into()),
+            None,
+        )
+        .is_err());
+
+        // Valid StartTLS defaults to port 587
+        let starttls = configured_mail(
+            true,
+            Some("smtp.example.com".into()),
+            None,
+            Some("user".into()),
+            Some("pass".into()),
+            Some("TechTracker <noreply@example.com>".into()),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(starttls.tls, SmtpTlsMode::StartTls);
+        assert_eq!(starttls.port, 587);
+
+        // Valid Implicit defaults to port 465
+        let implicit = configured_mail(
+            true,
+            Some("smtp.example.com".into()),
+            None,
+            Some("user".into()),
+            Some("pass".into()),
+            Some("noreply@example.com".into()),
+            Some("IMPLICIT".into()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(implicit.tls, SmtpTlsMode::Implicit);
+        assert_eq!(implicit.port, 465);
     }
 }

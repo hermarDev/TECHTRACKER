@@ -26,6 +26,7 @@ sha2 = "0.10"
 printpdf = "0.12"
 csv = "1.4"
 calamine = "0.38"
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

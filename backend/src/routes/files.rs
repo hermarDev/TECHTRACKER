@@ -76,7 +76,7 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
             return Ok(true);
         }
         let in_self_task = sqlx::query(
-            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE t.origin='UNASSIGNED' AND ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE t.origin='UNASSIGNED' AND (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)
@@ -100,7 +100,7 @@ async fn can_read(state: &AppState, user: &SessionPayload, key: &str) -> Result<
 
     if key.starts_with("tasks/") {
         let row = sqlx::query(
-            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE ts.\"attachmentKeys\" @> to_jsonb($1::text) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2)) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+            "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2)) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
         )
         .bind(key)
         .bind(&user.sub)
@@ -119,20 +119,10 @@ fn mime_guess(key: &str) -> &'static str {
         "image/png"
     } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         "image/jpeg"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
     } else if lower.ends_with(".webp") {
         "image/webp"
     } else if lower.ends_with(".pdf") {
         "application/pdf"
-    } else if lower.ends_with(".csv") {
-        "text/csv; charset=utf-8"
-    } else if lower.ends_with(".txt") {
-        "text/plain; charset=utf-8"
-    } else if lower.ends_with(".xlsx") {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    } else if lower.ends_with(".docx") {
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     } else {
         "application/octet-stream"
     }
@@ -147,16 +137,16 @@ mod tests {
         assert_eq!(mime_guess("a.PNG"), "image/png");
         assert_eq!(mime_guess("a.jpeg"), "image/jpeg");
         assert_eq!(mime_guess("a.pdf"), "application/pdf");
-        assert_eq!(mime_guess("a.csv"), "text/csv; charset=utf-8");
-        assert_eq!(
-            mime_guess("a.xlsx"),
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        );
+        assert_eq!(mime_guess("a.jpg"), "image/jpeg");
+        assert_eq!(mime_guess("a.webp"), "image/webp");
     }
 
     #[test]
     fn defaults_to_octet_stream() {
-        assert_eq!(mime_guess("a.exe"), "application/octet-stream");
-        assert_eq!(mime_guess("a.svg"), "application/octet-stream");
+        for key in [
+            "a.exe", "a.svg", "a.gif", "a.csv", "a.txt", "a.xlsx", "a.docx",
+        ] {
+            assert_eq!(mime_guess(key), "application/octet-stream");
+        }
     }
 }

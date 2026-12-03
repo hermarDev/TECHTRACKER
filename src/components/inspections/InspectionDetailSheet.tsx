@@ -6,16 +6,22 @@ import { toast } from "sonner";
 import {
   CheckCircle2,
   CircleAlert,
-  ExternalLink,
   FileDown,
   FileText,
   ImageOff,
-  Paperclip,
 } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -92,7 +98,17 @@ export function InspectionDetailSheet({
   const [submittingReview, setSubmittingReview] = React.useState(false);
   const [unitScope, setUnitScope] = React.useState<"ALL" | "FLAGGED">("ALL");
   const [brokenImages, setBrokenImages] = React.useState<Record<string, boolean>>({});
+  const [lightboxItem, setLightboxItem] = React.useState<{
+    inspectionId: string;
+    unitCode: string;
+    photoUrl: string;
+  } | null>(null);
+  const photoTriggerRef = React.useRef<HTMLButtonElement>(null);
   const [reloadNonce, setReloadNonce] = React.useState(0);
+
+  if (lightboxItem && lightboxItem.inspectionId !== inspectionId) {
+    setLightboxItem(null);
+  }
 
   const loading = Boolean(inspectionId) && loadedId !== inspectionId;
 
@@ -223,7 +239,7 @@ export function InspectionDetailSheet({
 
   return (
     <Sheet open={inspectionId !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-xl">
+      <SheetContent side="right" className="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
         <SheetHeader className="border-b border-border pr-12">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
@@ -333,20 +349,20 @@ export function InspectionDetailSheet({
                 </Alert>
               ) : (
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <div className="rounded-lg border border-border bg-card px-3 py-2">
-                    <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Repair</p>
+                  <div className="min-w-0 rounded-lg border border-border bg-card px-3 py-2">
+                    <p className="truncate text-[11px] uppercase tracking-wide text-muted-foreground">Repair</p>
                     <p className="mt-0.5 text-base font-semibold tabular-ledger text-foreground">{summary.repair}</p>
                   </div>
-                  <div className="rounded-lg border border-border bg-card px-3 py-2">
-                    <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Maintenance</p>
+                  <div className="min-w-0 rounded-lg border border-border bg-card px-3 py-2">
+                    <p className="truncate text-[11px] uppercase tracking-wide text-muted-foreground">Maintenance</p>
                     <p className="mt-0.5 text-base font-semibold tabular-ledger text-foreground">{summary.maintenance}</p>
                   </div>
-                  <div className="rounded-lg border border-border bg-card px-3 py-2">
-                    <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Functioning</p>
+                  <div className="min-w-0 rounded-lg border border-border bg-card px-3 py-2">
+                    <p className="truncate text-[11px] uppercase tracking-wide text-muted-foreground">Functioning</p>
                     <p className="mt-0.5 text-base font-semibold tabular-ledger text-foreground">{summary.functioning}</p>
                   </div>
-                  <div className="rounded-lg border border-border bg-card px-3 py-2">
-                    <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Photos</p>
+                  <div className="min-w-0 rounded-lg border border-border bg-card px-3 py-2">
+                    <p className="truncate text-[11px] uppercase tracking-wide text-muted-foreground">Photos</p>
                     <p className="mt-0.5 text-base font-semibold tabular-ledger text-foreground">{summary.photos}</p>
                   </div>
                 </div>
@@ -397,6 +413,7 @@ export function InspectionDetailSheet({
                     {visibleItems.map((item) => {
                       const isFlagged = item.condition !== "FUNCTIONING";
                       const imageFailed = Boolean(brokenImages[item.id]);
+                      const { photoUrl, unitCode } = item;
                       return (
                         <li
                           key={item.id}
@@ -433,28 +450,28 @@ export function InspectionDetailSheet({
                                   Photo unavailable
                                 </div>
                               ) : (
-                                <a
-                                  href={item.photoUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="group inline-flex flex-col gap-1.5 rounded-md border border-border bg-background p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                <button
+                                  type="button"
+                                  aria-label={`View photo for ${unitCode}`}
+                                  onClick={(event) => {
+                                    if (!inspectionId || !photoUrl) return;
+                                    photoTriggerRef.current = event.currentTarget;
+                                    setLightboxItem({ inspectionId, unitCode, photoUrl });
+                                  }}
+                                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-background px-1.5 pr-2 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   {/* eslint-disable-next-line @next/next/no-img-element */}
                                   <img
                                     src={item.photoUrl}
-                                    alt={`Evidence photo for ${item.unitCode}`}
+                                    alt=""
                                     loading="lazy"
                                     onError={() =>
                                       setBrokenImages((prev) => ({ ...prev, [item.id]: true }))
                                     }
-                                    className="max-h-40 w-auto rounded object-contain"
+                                    className="size-10 shrink-0 rounded object-cover"
                                   />
-                                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground group-hover:text-foreground">
-                                    <Paperclip className="size-3" aria-hidden="true" />
-                                    Open full photo
-                                    <ExternalLink className="size-3" aria-hidden="true" />
-                                  </span>
-                                </a>
+                                  View photo
+                                </button>
                               )}
                             </div>
                           )}
@@ -481,6 +498,30 @@ export function InspectionDetailSheet({
             </Button>
           </SheetFooter>
         )}
+        <Dialog open={lightboxItem !== null} onOpenChange={(open) => { if (!open) setLightboxItem(null); }}>
+          <DialogContent
+            className="sm:max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain"
+            finalFocus={photoTriggerRef}
+            showCloseButton={false}
+          >
+            <DialogHeader>
+              <DialogTitle>Evidence photo · {lightboxItem?.unitCode}</DialogTitle>
+            </DialogHeader>
+            {lightboxItem && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={lightboxItem.photoUrl}
+                alt={`Evidence photo for ${lightboxItem.unitCode}`}
+                className="max-h-[70dvh] w-full rounded-lg border border-border bg-muted/30 object-contain"
+              />
+            )}
+            <DialogFooter>
+              <DialogClose render={<Button type="button" variant="outline" className="min-h-11" />}>
+                Close
+              </DialogClose>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </SheetContent>
     </Sheet>
   );

@@ -29,7 +29,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { formatShiftRange } from "@/lib/time";
+import { formatShiftRange, stripShiftTimeFromLabel } from "@/lib/time";
 
 type Batch = {
   id: string;
@@ -206,7 +206,7 @@ export default function AdminBatchesPage() {
   React.useEffect(() => {
     if (!wizardOpen || wizardStep !== 2) return;
     void (async () => {
-      const res = await fetch("/api/admin/students?page=1&pageSize=50&status=ACTIVE");
+      const res = await fetch("/api/admin/students?page=1&pageSize=50&status=ACTIVE&unassigned=true");
       if (!res.ok) {
         toast.error("Verified students could not be loaded.");
         return;
@@ -407,7 +407,7 @@ export default function AdminBatchesPage() {
         <div className="grid min-w-0 gap-1">
           {batch.schedules.map((schedule) => (
             <span key={schedule.id} className="break-words text-xs">
-              <span className="font-medium">{schedule.label}</span>
+              <span className="font-medium">{stripShiftTimeFromLabel(schedule.label)}</span>
               <span className="ml-1 text-muted-foreground">{formatShiftRange(schedule.startTime, schedule.endTime)}</span>
             </span>
           ))}
