@@ -49,41 +49,40 @@ type Task = {
 export default function AdminTaskDetailPage() {
   const params = useParams<{ id: string }>();
   const [user, setUser] = React.useState<User | null>(null);
-  const [task, setTask] = React.useState<Task | null>(null);
+  const [loadedTask, setLoadedTask] = React.useState<{ routeId: string; task: Task } | null>(null);
+  const [loadError, setLoadError] = React.useState(false);
+  const [reloadKey, setReloadKey] = React.useState(0);
   const [remarks, setRemarks] = React.useState<Record<string, string>>({});
   const [remarkErrors, setRemarkErrors] = React.useState<Record<string, string>>({});
   const [notes, setNotes] = React.useState<Record<string, string>>({});
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = React.useState(false);
 
-  const load = React.useCallback(async () => {
-    try {
-      const [me, result] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/tasks/${params.id}`)
-      ]);
-      if (me.ok) setUser((await me.json()).user);
-      if (result.ok) setTask((await result.json()).task);
-    } catch {
-      toast.error("Failed to load task");
-    }
-  }, [params.id]);
-
   React.useEffect(() => {
-    let mounted = true;
-    const doLoad = async () => {
-      const [me, result] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/tasks/${params.id}`)
-      ]);
-      if (mounted) {
-        if (me.ok) setUser((await me.json()).user);
-        if (result.ok) setTask((await result.json()).task);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      try {
+        const [me, result] = await Promise.all([
+          fetch("/api/auth/me", { signal }),
+          fetch(`/api/tasks/${params.id}`, { signal }),
+        ]);
+        if (!me.ok || !result.ok) throw new Error("Failed to load task");
+        const [account, detail] = await Promise.all([me.json(), result.json()]) as [{ user: User }, { task: Task }];
+        if (signal.aborted) return;
+        setUser(account.user);
+        setLoadedTask({ routeId: params.id, task: detail.task });
+        setLoadError(false);
+      } catch {
+        if (!signal.aborted) {
+          setLoadError(true);
+          toast.error("Failed to load task");
+        }
       }
     };
-    doLoad();
-    return () => { mounted = false; };
-  }, [params.id]);
+    void load();
+    return () => controller.abort();
+  }, [params.id, reloadKey]);
 
   const review = async (assignmentId: string, status: "ACCEPTED" | "RETURNED") => {
     const studentRemark = remarks[assignmentId] ?? "";
@@ -106,7 +105,7 @@ export default function AdminTaskDetailPage() {
       });
       if (response.ok) {
         toast.success(`Task ${status.toLowerCase()}`);
-        await load();
+        setReloadKey((key) => key + 1);
       } else {
         const body = await response.json();
         toast.error(body.error || "Failed to review");
@@ -121,7 +120,18 @@ export default function AdminTaskDetailPage() {
     setIsPreviewOpen(true);
   };
 
-  if (!user || !task) return <main className="p-8"><EmptyState kind="loading" title="Loading task review" /></main>;
+  const task = loadedTask?.routeId === params.id ? loadedTask.task : null;
+  if (!user || !task) {
+    return (
+      <main className="p-8">
+        {loadError ? (
+          <EmptyState kind="error" title="Task review unavailable" />
+        ) : (
+          <EmptyState kind="loading" title="Loading task review" />
+        )}
+      </main>
+    );
+  }
 
   return (
     <AppShell user={user} title={task.title} subtitle="Student-visible return remarks and private staff notes">
