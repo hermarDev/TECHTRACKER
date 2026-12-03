@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
-import { isActiveAccountStatus } from "@/lib/ux/workflow";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 const ACTIONABLE_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "RETURNED"];
 
@@ -45,6 +45,7 @@ type TaskPageItem = {
 
 export default function StudentDashboardPage() {
   const router = useRouter();
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
   const [user, setUser] = React.useState<User | null>(null);
   const [unread, setUnread] = React.useState(0);
   const [taskAssignments, setTaskAssignments] = React.useState<TaskAssignment[]>([]);
@@ -52,21 +53,19 @@ export default function StudentDashboardPage() {
   const [reloadKey, setReloadKey] = React.useState(0);
 
   React.useEffect(() => {
+    if (sessionError) {
+      router.replace("/login?session=inactive");
+      return;
+    }
+    if (!sessionUser) return;
+    if (sessionUser.status && sessionUser.status !== "ACTIVE") {
+      router.replace("/login?session=inactive");
+      return;
+    }
     let cancelled = false;
     const load = async () => {
       setLoadError(null);
       try {
-        const meResponse = await fetch("/api/auth/me");
-        if (meResponse.status === 401) {
-          router.replace("/login?session=inactive");
-          return;
-        }
-        if (!meResponse.ok) throw new Error("Authentication failed.");
-        const meData = (await meResponse.json()) as { user: User };
-        if (!isActiveAccountStatus(meData.user.status)) {
-          router.replace("/login?session=inactive");
-          return;
-        }
         const [profileResponse, tasksResponse, notificationsResponse] = await Promise.all([
           fetch("/api/profile"),
           fetch("/api/tasks?activeOnly=true&page=1&pageSize=50"),
@@ -79,7 +78,7 @@ export default function StudentDashboardPage() {
         }
         if (!tasksResponse.ok) throw new Error("Your task assignments could not be loaded. Please retry.");
 
-        let fullUser = meData.user;
+        let fullUser: User = sessionUser;
         if (profileResponse.ok) {
           const profile = (await profileResponse.json()) as { user: Partial<User> };
           fullUser = { ...fullUser, ...profile.user };
@@ -117,7 +116,7 @@ export default function StudentDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey, router]);
+  }, [reloadKey, router, sessionUser, sessionError]);
 
   if (!user) {
     if (loadError) {

@@ -20,6 +20,7 @@ import { EscalationsPanel } from "./_components/EscalationsPanel";
 import { RoomsPanel } from "./_components/RoomsPanel";
 import type { Overview } from "./_components/types";
 import { jsonFetch } from "./_components/api";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { MiniBarChart, OutcomeProgressBar, type DailyActivity } from "@/components/shell/DashboardCharts";
@@ -52,11 +53,12 @@ type RecentAudit = { id: string; action: string; entityType: string; createdAt: 
 function SuperAdminContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const { user, error: sessionError } = useWorkspaceSession();
   const [unread, setUnread] = React.useState(0);
   const [overview, setOverview] = React.useState<DashboardOverview | null>(null);
   const [recentAudit, setRecentAudit] = React.useState<RecentAudit[]>([]);
-  const [error, setError] = React.useState<string | null>(null);
+  const [localError, setError] = React.useState<string | null>(null);
+  const error = localError ?? sessionError;
 
   const qTab = searchParams.get("tab");
   const tab: TabValue = qTab && TAB_META.some((t) => t.value === qTab) ? (qTab as TabValue) : "overview";
@@ -67,16 +69,10 @@ function SuperAdminContent() {
   }, []);
 
   React.useEffect(() => {
+    if (!user) return;
     void (async () => {
       setError(null);
       try {
-        const meRes = await fetch("/api/auth/me");
-        if (!meRes.ok) {
-          setError("Your session expired. Please sign in again.");
-          return;
-        }
-        const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-        setUser(meBody.user);
         try {
           const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
           if (notifRes.ok) {
@@ -86,7 +82,7 @@ function SuperAdminContent() {
         } catch {
           // Notification badge is best-effort in the local prototype.
         }
-        if (meBody.user.role === "SUPERADMIN") {
+        if (user.role === "SUPERADMIN") {
           await Promise.all([
             refreshOverview(),
             fetch("/api/superadmin/audit?page=1&pageSize=5")
@@ -102,7 +98,7 @@ function SuperAdminContent() {
         setError("TechTracker could not reach the server. Check your connection and retry.");
       }
     })();
-  }, [refreshOverview]);
+  }, [user, refreshOverview]);
 
   if (!user) {
     if (error) {

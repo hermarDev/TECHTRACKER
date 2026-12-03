@@ -413,6 +413,8 @@ export default function RoomChecklistPage() {
       clearDraft();
       setUndoStack([]);
       setReviewMode(false);
+      setSelectedUnitId(null);
+      setUnitFilter("ALL");
       setSubmitted(true);
     } catch {
       const message =
@@ -528,7 +530,7 @@ export default function RoomChecklistPage() {
         </div>
       }
     >
-      <div className="grid gap-4 pb-32 lg:pb-6">
+      <div className="grid grid-cols-1 gap-4 pb-32 lg:pb-6">
         {submitted ? (
           <div className="grid gap-4 rounded-xl border border-border bg-card p-6 shadow-xs">
             <Alert className="border-success-surface/40 bg-success-surface/10 text-success">
@@ -649,7 +651,7 @@ export default function RoomChecklistPage() {
             ) : (
               <section
                 aria-label="Workstation inspection workspace"
-                className="grid gap-4 xl:grid-cols-[minmax(17rem,36%)_minmax(0,64%)] xl:items-start"
+                className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(17rem,36%)_minmax(0,64%)] xl:items-start"
               >
                 <WorkstationNav
                   units={room.units}
@@ -799,6 +801,9 @@ export default function RoomChecklistPage() {
           clearDraft();
           setUndoStack([]);
           setReviewMode(false);
+          setSubmitError(null);
+          setSelectedUnitId(null);
+          setUnitFilter("ALL");
           setSubmitted(false);
           setResetConfirmOpen(false);
         }}

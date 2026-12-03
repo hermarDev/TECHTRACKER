@@ -1,7 +1,7 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use crate::storage::{read_field_capped, sniff_mime, MAX_UPLOAD_BYTES};
+use crate::storage::{read_field_capped, AllowedMedia, EvidenceStorage};
 use axum::body::Body;
 use axum::extract::multipart::Field;
 use axum::extract::{Multipart, Path, Query, State};
@@ -66,9 +66,8 @@ async fn live_duty(
     auth: AuthUser,
     Query(query): Query<LiveDutyQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let actor_scope = auth.scope()?;
+    actor_scope.require_staff()?;
 
     let now = Utc::now();
     let now_local = now.with_timezone(&manila_tz());
@@ -86,13 +85,9 @@ async fn live_duty(
         "SELECT a.id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.id=a.\"studentId\" JOIN \"Batch\" b ON b.id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
     );
 
-    if auth.0.role == "ADMIN" {
-        expected_query
-            .push(" AND b.\"coordinatorId\"=")
-            .push_bind(&auth.0.sub);
-        open_query
-            .push(" AND b.\"coordinatorId\"=")
-            .push_bind(&auth.0.sub);
+    if actor_scope.role == crate::scope::Role::Admin {
+        actor_scope.push_batch_scope(&mut expected_query, "b");
+        actor_scope.push_batch_scope(&mut open_query, "b");
     } else {
         expected_query.push(" AND b.\"isActive\"=true");
         open_query.push(" AND b.\"isActive\"=true");
@@ -252,9 +247,7 @@ async fn current_duty(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    if auth.0.role != "STUDENT" {
-        return Err(AppError::Forbidden);
-    }
+    auth.scope()?.require_student()?;
 
     Ok(Json(
         current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?,
@@ -585,9 +578,7 @@ async fn list(
     Query(q): Query<AttendanceQuery>,
 ) -> Result<Json<serde_json::Value>> {
     // role check
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
     let search = q.search.clone().unwrap_or_default().trim().to_string();
     let status = q.status.clone();
@@ -626,20 +617,16 @@ async fn list(
     let mut data_query = QueryBuilder::new(
         "SELECT a.id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedHours\", a.\"creditedHours\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id JOIN \"User\" u ON a.\"studentId\"=u.id WHERE TRUE",
     );
-    if auth.0.role == "STUDENT" {
+    if scope.role == crate::scope::Role::Student {
         count_query
             .push(" AND a.\"studentId\" = ")
             .push_bind(&auth.0.sub);
         data_query
             .push(" AND a.\"studentId\" = ")
             .push_bind(&auth.0.sub);
-    } else if auth.0.role == "ADMIN" {
-        count_query
-            .push(" AND b.\"coordinatorId\" = ")
-            .push_bind(&auth.0.sub);
-        data_query
-            .push(" AND b.\"coordinatorId\" = ")
-            .push_bind(&auth.0.sub);
+    } else {
+        scope.push_batch_scope(&mut count_query, "b");
+        scope.push_batch_scope(&mut data_query, "b");
     }
     if !search.is_empty() {
         let pattern = super::like_pattern(&search);
@@ -822,9 +809,7 @@ async fn create(
     auth: AuthUser,
     mut multipart: Multipart,
 ) -> Result<Response> {
-    if auth.0.role != "STUDENT" {
-        return Err(AppError::Forbidden);
-    }
+    auth.scope()?.require_student()?;
 
     // parse multipart
     let mut action: Option<String> = None;
@@ -860,22 +845,13 @@ async fn create(
                     Some(read_text_field_capped(&mut field, MAX_SHIFT_DATE_FIELD_BYTES).await?)
             }
             "photo" => {
-                let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                    .await
-                    .map_err(|e| AppError::BadRequest(e.into()))?;
-                let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
-                    AppError::BadRequest(
-                        "Time-In and Time-Out photos must be valid images up to 5 MB.".into(),
-                    )
-                })?;
-                if !mime.starts_with("image/") {
-                    return Err(AppError::BadRequest(
-                        "Time-In and Time-Out photos must be valid images up to 5 MB.".into(),
-                    ));
-                }
-                let bytes = crate::storage::strip_image_metadata(&bytes)
-                    .map_err(|message| AppError::BadRequest(message.into()))?;
-                photo = Some((bytes, ext));
+                let prepared = EvidenceStorage::prepare_multipart_upload(
+                    &mut field,
+                    AllowedMedia::ImageOnly,
+                    "Time-In and Time-Out photos must be valid images up to 5 MB.",
+                )
+                .await?;
+                photo = Some((prepared.bytes, prepared.ext));
             }
             _ => discard_field_capped(&mut field, MAX_IGNORED_FIELD_BYTES).await?,
         }
@@ -1003,9 +979,7 @@ async fn handle_time_in(
 
     // save photo
     let key = format!("attendance/{}{}", Uuid::new_v4(), photo_ext);
-    crate::storage::save_bytes(&key, &photo_bytes)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut upload = state.storage.save_one(&key, &photo_bytes).await?;
 
     let record_id = Uuid::new_v4().to_string();
     let insert = sqlx::query("INSERT INTO \"AttendanceLog\" (id,\"studentId\",\"batchId\",\"scheduleId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"photoInHash\",\"isIrregular\",\"irregularReason\",\"status\",\"recordedHours\",\"creditedHours\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PENDING',0,0,NOW(),NOW())")
@@ -1022,7 +996,7 @@ async fn handle_time_in(
         .execute(&mut *tx).await;
     if let Err(e) = insert {
         let _ = tx.rollback().await;
-        let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
+        upload.rollback().await;
         if let sqlx::Error::Database(db) = &e {
             if db.code().as_deref() == Some("23505") {
                 return Err(AppError::Conflict(
@@ -1034,6 +1008,7 @@ async fn handle_time_in(
     }
     // Keep the evidence file if commit reports an error: the database may
     // have committed before the connection failed to confirm it.
+    upload.commit();
     tx.commit().await?;
 
     crate::audit::write_audit_log(
@@ -1088,9 +1063,7 @@ async fn handle_time_out(
     let photo_in_key: String = existing.try_get("photoInKey")?;
     let was_irregular: bool = existing.try_get("isIrregular").unwrap_or(false);
     let key = format!("attendance/{}{}", Uuid::new_v4(), photo_ext);
-    crate::storage::save_bytes(&key, &photo_bytes)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut upload = state.storage.save_one(&key, &photo_bytes).await?;
 
     let now = Utc::now();
     let schedule_id: Option<String> = existing.try_get("scheduleId").unwrap_or(None);
@@ -1123,26 +1096,21 @@ async fn handle_time_out(
     let overlong_reason =
         outside_window.then(|| "Time-Out outside schedule window; hours capped.".to_string());
 
-    let config = sqlx::query(
-        "SELECT \"autoApproveCleanAttendance\",\"creditRoundingRule\" FROM \"SystemConfig\" WHERE id='singleton'",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
+    let policy = crate::policy::SystemPolicy::load_conn(&mut tx).await?;
     let auto_approve = auto_approval_eligible(
-        config
-            .as_ref()
-            .and_then(|row| row.try_get("autoApproveCleanAttendance").ok())
-            .unwrap_or(false),
+        policy.auto_approve_clean_attendance,
         was_irregular || overlong_reason.is_some(),
         &photo_in_key,
         recorded,
     );
     let credited = if auto_approve {
-        let rule = config
-            .as_ref()
-            .and_then(|row| row.try_get::<String, _>("creditRoundingRule").ok())
-            .unwrap_or_else(|| "EXACT_MINUTES".to_string());
-        resolve_credited_hours(&rule, time_in, Some(now), recorded, true)
+        resolve_credited_hours(
+            &policy.credit_rounding_rule,
+            time_in,
+            Some(now),
+            recorded,
+            true,
+        )
     } else {
         0.0
     };
@@ -1155,13 +1123,13 @@ async fn handle_time_out(
         Ok(updated) => updated,
         Err(e) => {
             let _ = tx.rollback().await;
-            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
+            upload.rollback().await;
             return Err(e.into());
         }
     };
     if updated.rows_affected() == 0 {
         let _ = tx.rollback().await;
-        let _ = tokio::fs::remove_file(crate::storage::storage_root().join(&key)).await;
+        upload.rollback().await;
         return Err(AppError::Conflict(
             "This attendance record is no longer pending.".into(),
         ));
@@ -1178,6 +1146,7 @@ async fn handle_time_out(
         .await?;
     }
     tx.commit().await?;
+    upload.commit();
 
     crate::audit::write_audit_log(
         &state,
@@ -1236,13 +1205,10 @@ pub(crate) fn apply_credit_rounding(rule: &str, hours: f64) -> f64 {
 }
 
 pub(crate) async fn credit_rounding_rule(state: &AppState) -> String {
-    let row =
-        sqlx::query("SELECT \"creditRoundingRule\" FROM \"SystemConfig\" WHERE id='singleton'")
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten();
-    row.and_then(|r| r.try_get::<String, _>("creditRoundingRule").ok())
+    crate::policy::SystemPolicy::load(&state.db)
+        .await
+        .ok()
+        .map(|policy| policy.credit_rounding_rule)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "EXACT_MINUTES".to_string())
 }
@@ -1415,20 +1381,15 @@ async fn approve_clean(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
 
     let rule = credit_rounding_rule(&state).await;
     let mut tx = state.db.begin().await?;
     let mut query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT a.id,a.\"timeIn\"::timestamptz,a.\"timeOut\"::timestamptz,a.\"recordedHours\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
     );
-    if auth.0.role == "ADMIN" {
-        query
-            .push(" AND b.\"coordinatorId\"=")
-            .push_bind(&auth.0.sub);
-    }
+    scope.push_batch_scope(&mut query, "b");
     let rows = query
         .push(" ORDER BY a.id FOR UPDATE OF a")
         .build()
@@ -1460,10 +1421,10 @@ async fn approve_clean(
         .push("::double precision[]) AS approved(id, credited_hours) WHERE a.id=ANY(")
         .push_bind(&approved_ids)
         .push(") AND a.id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
-    if auth.0.role == "ADMIN" {
+    if let Some(coordinator_id) = scope.coordinator_id() {
         update_query
             .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=")
-            .push_bind(&auth.0.sub)
+            .push_bind(coordinator_id)
             .push(")");
     }
     let updated_rows = update_query
@@ -1683,9 +1644,7 @@ async fn accreditation_pdf(
     auth: AuthUser,
     Query(q): Query<AccredPdfQuery>,
 ) -> Result<Response> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let _ = auth.scope()?;
     let student_id = q.student_id.unwrap_or_else(|| auth.0.sub.clone());
     // access check
     let student = sqlx::query(

@@ -28,8 +28,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
-type User = { id: string; fullName: string; email: string; role: "ADMIN" | "SUPERADMIN" };
 type Item = { 
   id: string; 
   status: string; 
@@ -45,7 +45,7 @@ type Item = {
 
 function AdminAttendanceContent() {
   const searchParams = useSearchParams();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user } = useWorkspaceSession();
   const [items, setItems] = React.useState<Item[]>([]);
   const [total, setTotal] = React.useState(0);
   const [cleanPendingCount, setCleanPendingCount] = React.useState(0);
@@ -81,14 +81,7 @@ function AdminAttendanceContent() {
   const [escalatePolicy, setEscalatePolicy] = React.useState("");
   const [escalateErrors, setEscalateErrors] = React.useState({ summary: "", policy: "" });
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/auth/me", { signal: controller.signal })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => { if (data) setUser(data.user); })
-      .catch((error) => { if (error.name !== "AbortError") toast.error("Failed to load account"); });
-    return () => controller.abort();
-  }, []);
+  // Session resolved once via WorkspaceSessionProvider
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -383,7 +376,7 @@ function AdminAttendanceContent() {
     <AppShell user={user} title="Attendance Review Queue" subtitle="Review, correct, and escalate duty evidence">
       <SectionCard
         title="Attendance queue"
-        description="Review every pending punch with a required coordinator note. Approved hours are credited to the student's Pre-OJT total"
+        description="Review pending duty shifts and add a reason when rejecting an entry. Approved hours count toward the student's Pre-OJT total."
       >
         <div className="space-y-4">
           <DataTableToolbar

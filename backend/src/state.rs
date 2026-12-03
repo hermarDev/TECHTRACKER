@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::storage::EvidenceStorage;
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -56,14 +57,17 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub rate_limiter: RateLimiter,
+    pub storage: EvidenceStorage,
 }
 
 impl AppState {
     pub fn new(config: Config, db: PgPool) -> Self {
+        let storage = EvidenceStorage::new(config.storage_root.clone());
         Self {
             config: Arc::new(config),
             db,
             rate_limiter: RateLimiter,
+            storage,
         }
     }
 }

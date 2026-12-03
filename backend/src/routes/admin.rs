@@ -51,6 +51,7 @@ struct ReportsQuery {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/admin/audit", get(audit))
+        .route("/api/admin/audit/export", get(audit_export))
         .route("/api/admin/overview", get(overview))
         .route("/api/admin/reports", get(reports))
         .route(
@@ -70,23 +71,31 @@ async fn audit(
     auth: AuthUser,
     Query(q): Query<super::AuditQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
-    let coordinator_scope = (auth.0.role == "ADMIN").then_some(auth.0.sub.as_str());
+    let scope = auth.scope()?;
+    scope.require_staff()?;
+    let coordinator_scope = scope.coordinator_id();
     Ok(Json(
         super::query_audit_logs(&state.db, &q, coordinator_scope).await?,
     ))
+}
+
+async fn audit_export(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<super::AuditQuery>,
+) -> Result<Response> {
+    let scope = auth.scope()?;
+    scope.require_staff()?;
+    super::export_audit_logs_csv(&state.db, &q, scope.coordinator_id()).await
 }
 
 async fn overview(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
-    let coordinator = (auth.0.role == "ADMIN").then_some(auth.0.sub.as_str());
+    let scope = auth.scope()?;
+    scope.require_staff()?;
+    let coordinator = scope.coordinator_id();
     let summary = sqlx::query_scalar(
         r#"WITH batches AS (
             SELECT id FROM "Batch" WHERE $1::text IS NULL OR "coordinatorId"=$1
@@ -235,9 +244,8 @@ async fn reports(
     auth: AuthUser,
     Query(q): Query<ReportsQuery>,
 ) -> Result<Response> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
     let kind = q.report_type.clone();
     let fmt = q
@@ -321,12 +329,8 @@ async fn reports(
                 "SELECT COUNT(*) AS c FROM \"ComputerUnit\" u JOIN \"LabRoom\" r ON r.id=u.\"roomId\" WHERE TRUE",
             );
             if admin_scope {
-                data_query
-                    .push(" AND r.\"assignedAdminId\"=")
-                    .push_bind(&auth.0.sub);
-                count_query
-                    .push(" AND r.\"assignedAdminId\"=")
-                    .push_bind(&auth.0.sub);
+                scope.push_room_scope(&mut data_query, "r");
+                scope.push_room_scope(&mut count_query, "r");
             }
             let total = count_query
                 .build()
@@ -349,12 +353,8 @@ async fn reports(
                 "SELECT COUNT(*) AS c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" JOIN \"User\" u ON u.id=a.\"studentId\" WHERE TRUE",
             );
             if admin_scope {
-                data_query
-                    .push(" AND b.\"coordinatorId\"=")
-                    .push_bind(&auth.0.sub);
-                count_query
-                    .push(" AND b.\"coordinatorId\"=")
-                    .push_bind(&auth.0.sub);
+                scope.push_batch_scope(&mut data_query, "b");
+                scope.push_batch_scope(&mut count_query, "b");
             }
             if let Some(bid) = &q.batch_id {
                 data_query.push(" AND a.\"batchId\"=").push_bind(bid);
@@ -548,9 +548,8 @@ async fn students_list(
     auth: AuthUser,
     Query(q): Query<PageQ>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query = QueryBuilder::new(
         "SELECT COUNT(*) AS c FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT'",
@@ -656,9 +655,8 @@ async fn students_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     if let Some(batch_id) = body.get("batchId") {
         if !batch_id.is_null() && !matches!(batch_id.as_str(), Some(value) if !value.is_empty()) {
             return Err(AppError::BadRequest("Invalid batchId.".into()));
@@ -815,9 +813,8 @@ async fn batches_list(
     auth: AuthUser,
     Query(q): Query<PageQ>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query = QueryBuilder::new("SELECT COUNT(*) AS c FROM \"Batch\" WHERE TRUE");
     let mut data_query = QueryBuilder::new("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE TRUE");
@@ -988,9 +985,8 @@ async fn batches_create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     if body.get("batch").is_some() {
         let students = batch_students(&body)?;
         let batch = body
@@ -1093,12 +1089,9 @@ async fn batches_create(
             let required_hours: f64 = if students.is_empty() {
                 100.0
             } else {
-                sqlx::query_scalar(
-                    "SELECT \"requiredPreOjtHours\" FROM \"SystemConfig\" WHERE id='singleton'",
-                )
-                .fetch_optional(&mut *tx)
-                .await?
-                .unwrap_or(100.0)
+                crate::policy::SystemPolicy::load_conn(&mut tx)
+                    .await?
+                    .required_pre_ojt_hours
             };
             for student in students {
                 let email = student
@@ -1272,9 +1265,8 @@ async fn batches_patch(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let existing = sqlx::query("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
         .bind(&id)
         .fetch_optional(&state.db)

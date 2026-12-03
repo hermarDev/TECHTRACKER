@@ -389,6 +389,8 @@ test("coordinator administrative controls expose pagination, filters and exports
 
   await visit(page, "/admin/tasks");
   await expect(page.locator("main")).not.toContainText("Invalid Date");
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(page.getByRole("button", { name: "All tasks", exact: true })).toHaveAttribute("aria-pressed", "true");
   const adminTaskLink = page.locator('a[href^="/admin/tasks/"]:visible').first();
   await expect(adminTaskLink).toBeVisible();
   await adminTaskLink.click();

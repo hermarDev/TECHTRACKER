@@ -129,19 +129,11 @@ async fn register(
     }
 
     // system config
-    let cfg = sqlx::query(
-        "SELECT \"allowSelfRegistration\", \"requiredPreOjtHours\" FROM \"SystemConfig\" WHERE id='singleton'",
-    )
-    .fetch_optional(&state.db)
-    .await?;
-    let mut required_hours: f64 = 100.0;
-    if let Some(row) = cfg {
-        let a: bool = row.try_get("allowSelfRegistration").unwrap_or(true);
-        if !a {
-            return Err(AppError::Forbidden);
-        }
-        required_hours = row.try_get("requiredPreOjtHours").unwrap_or(100.0);
+    let policy = crate::policy::SystemPolicy::load(&state.db).await?;
+    if !policy.allow_self_registration {
+        return Err(AppError::Forbidden);
     }
+    let required_hours = policy.required_pre_ojt_hours;
 
     let existing = sqlx::query("SELECT id FROM \"User\" WHERE email=$1")
         .bind(&email)
@@ -781,6 +773,7 @@ mod tests {
             app_url: "https://tracker.example.test".into(),
             env: "development".into(),
             mail: None,
+            storage_root: std::path::PathBuf::from(".storage"),
         };
         assert!(secure_cookie(&config));
 

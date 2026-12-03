@@ -41,6 +41,7 @@ type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
 
 const TASK_STATUS_TABS = [
   { value: "SUBMITTED", label: "Needs review" },
+  { value: "", label: "All tasks" },
   { value: "ASSIGNED", label: "Assigned" },
   { value: "IN_PROGRESS", label: "In progress" },
   { value: "OVERDUE", label: "Overdue" },
@@ -84,6 +85,7 @@ function AdminTasksContent() {
     studentIds: [] as string[],
   });
   const formData = taskDraft.values;
+  const selectedCategory = taskCategories.includes(formData.category) ? formData.category : taskCategories[0] ?? "";
   const setFormData = taskDraft.setValues;
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [studentError, setStudentError] = React.useState("");
@@ -118,13 +120,8 @@ function AdminTasksContent() {
       })
       .then((options) => {
         if (controller.signal.aborted) return;
-        const categories = options.taskCategories ?? [];
-        setTaskCategories(categories);
+        setTaskCategories(options.taskCategories ?? []);
         setTaskTemplates(options.taskTemplates ?? []);
-        setFormData((current) => ({
-          ...current,
-          category: categories.includes(current.category) ? current.category : categories[0] ?? "",
-        }));
       })
       .catch((error: unknown) => {
         if (!(error instanceof Error && error.name === "AbortError")) {
@@ -132,7 +129,7 @@ function AdminTasksContent() {
         }
       });
     return () => controller.abort();
-  }, [setFormData]);
+  }, []);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -207,6 +204,7 @@ function AdminTasksContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...formData,
+          category: selectedCategory,
           deadline: formData.deadline ? new Date(formData.deadline).toISOString() : "",
         }),
       });
@@ -331,13 +329,8 @@ function AdminTasksContent() {
         error?: string;
       };
       if (!response.ok) throw new Error(body.error ?? "Task options could not be saved.");
-      const savedCategories = body.taskCategories ?? categories;
-      setTaskCategories(savedCategories);
+      setTaskCategories(body.taskCategories ?? categories);
       setTaskTemplates(body.taskTemplates ?? templatesDraft);
-      setFormData((current) => ({
-        ...current,
-        category: savedCategories.includes(current.category) ? current.category : savedCategories[0] ?? "",
-      }));
       setIsOptionsDialogOpen(false);
       toast.success("Task categories and presets saved.");
     } catch (error) {
@@ -435,7 +428,7 @@ function AdminTasksContent() {
                   <Label htmlFor="category">Category</Label>
                   <Select
                     items={taskCategories.map((category) => ({ value: category, label: category }))}
-                    value={formData.category || null}
+                    value={selectedCategory || null}
                     onValueChange={(value) => setFormData({ ...formData, category: value || "" })}
                     disabled={taskCategories.length === 0}
                   >
@@ -677,7 +670,7 @@ function AdminTasksContent() {
             onClearFilters={() => {
               setPage(1);
               setSearch("");
-              setStatusFilter("SUBMITTED");
+              setStatusFilter("");
               setOriginFilter("ALL");
             }}
             searchLabel="Search tasks by title or category"

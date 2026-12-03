@@ -8,7 +8,7 @@ import {
   Info,
   Laptop,
 } from "lucide-react";
-import type { Role } from "@/lib/types";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
@@ -70,28 +70,21 @@ const INITIAL_METRICS: Metrics = {
 };
 
 export default function AdminDashboardPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const { user, error: sessionError } = useWorkspaceSession();
   const [unread, setUnread] = React.useState(0);
   const [metrics, setMetrics] = React.useState<Metrics>(INITIAL_METRICS);
-  const [error, setError] = React.useState<string | null>(null);
+  const [localError, setError] = React.useState<string | null>(null);
+  const error = localError ?? sessionError;
   const [liveDuty, setLiveDuty] = React.useState<LiveDutyData | null>(null);
   const [liveDutyError, setLiveDutyError] = React.useState(false);
 
   React.useEffect(() => {
+    if (!user || user.role === "STUDENT") return;
     const controller = new AbortController();
     const { signal } = controller;
     const load = async () => {
       setError(null);
       try {
-        const meRes = await fetch("/api/auth/me", { signal });
-        if (!meRes.ok) {
-          if (!signal.aborted) setError("Your session expired. Please sign in again.");
-          return;
-        }
-        const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-        if (signal.aborted) return;
-        setUser(meBody.user);
-        if (meBody.user.role === "STUDENT") return;
 
         const [overview, notifications, duty] = await Promise.allSettled([
           fetch("/api/admin/overview", { signal }).then(
@@ -132,7 +125,7 @@ export default function AdminDashboardPage() {
     };
     void load();
     return () => controller.abort();
-  }, []);
+  }, [user, sessionError]);
 
   if (!user) {
     return (

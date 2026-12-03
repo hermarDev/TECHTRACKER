@@ -1,16 +1,14 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::postgres::PgPoolCopyExt;
 use sqlx::{QueryBuilder, Row};
 use uuid::Uuid;
 
@@ -84,21 +82,6 @@ struct PrefixGroup {
     variants: std::collections::BTreeMap<String, usize>,
 }
 
-#[derive(Deserialize, Default)]
-struct AuditExportQ {
-    search: Option<String>,
-    #[serde(rename = "entityType")]
-    entity_type: Option<String>,
-    action: Option<String>,
-}
-
-fn require_sa(auth: &AuthUser) -> Result<()> {
-    if auth.0.role != "SUPERADMIN" {
-        return Err(AppError::Forbidden);
-    }
-    Ok(())
-}
-
 fn escalation_notification_link(role: &str) -> &'static str {
     match role {
         "SUPERADMIN" => "/superadmin?tab=escalations",
@@ -146,7 +129,7 @@ async fn overview(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let users = sqlx::query("SELECT role::text AS role, COUNT(id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
         .fetch_all(&state.db).await?;
     let users_by_role: Vec<serde_json::Value> = users.into_iter().map(|r| json!({"role": r.try_get::<String,_>("role").unwrap_or_default(), "_count": {"id": r.try_get::<i64,_>("count").unwrap_or(0)}})).collect();
@@ -212,95 +195,17 @@ async fn audit(
     auth: AuthUser,
     Query(q): Query<super::AuditQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     Ok(Json(super::query_audit_logs(&state.db, &q, None).await?))
 }
 
 async fn audit_export(
     State(state): State<AppState>,
     auth: AuthUser,
-    Query(q): Query<AuditExportQ>,
+    Query(q): Query<super::AuditQuery>,
 ) -> Result<Response> {
-    require_sa(&auth)?;
-    let mut query = format!(
-        "COPY (SELECT {} AS id,{} AS \"actorId\",{} AS \"actorName\",{} AS \"actorEmail\",{} AS action,{} AS \"entityType\",{} AS \"entityId\",{} AS details,{} AS \"createdAt\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
-        csv_sql_cell("a.id"),
-        csv_sql_cell("a.\"actorId\""),
-        csv_sql_cell("u.\"fullName\""),
-        csv_sql_cell("u.email"),
-        csv_sql_cell("a.action"),
-        csv_sql_cell("a.\"entityType\""),
-        csv_sql_cell("a.\"entityId\""),
-        csv_sql_cell("a.details"),
-        csv_sql_cell("to_char(a.\"createdAt\"::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"),
-    );
-    if let Some(search) = q
-        .search
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if search.contains('\0') {
-            return Err(AppError::BadRequest("Invalid audit search".into()));
-        }
-        let pattern = pg_text_expr(&super::like_pattern(search));
-        query.push_str(&format!(
-            " AND (a.action ILIKE {pattern} ESCAPE '!' OR a.\"entityType\" ILIKE {pattern} ESCAPE '!' OR a.\"entityId\" ILIKE {pattern} ESCAPE '!' OR u.\"fullName\" ILIKE {pattern} ESCAPE '!' OR u.email ILIKE {pattern} ESCAPE '!' OR u.section ILIKE {pattern} ESCAPE '!')"
-        ));
-    }
-    if let Some(entity_type) = q
-        .entity_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if entity_type.contains('\0') {
-            return Err(AppError::BadRequest("Invalid audit entity type".into()));
-        }
-        query.push_str(&format!(
-            " AND a.\"entityType\"={}",
-            pg_text_expr(entity_type)
-        ));
-    }
-    if let Some(action) = q
-        .action
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if action.contains('\0') {
-            return Err(AppError::BadRequest("Invalid audit action".into()));
-        }
-        query.push_str(&format!(" AND a.action={}", pg_text_expr(action)));
-    }
-    query.push_str(
-        " ORDER BY a.\"createdAt\" DESC,a.id ASC) TO STDOUT WITH (FORMAT CSV, HEADER TRUE)",
-    );
-    let stream = state.db.copy_out_raw(&query).await?;
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-        .header(
-            header::CONTENT_DISPOSITION,
-            "attachment; filename=\"audit.csv\"",
-        )
-        .body(Body::from_stream(stream))
-        .map_err(|error| AppError::Internal(error.to_string()))
-}
-
-fn pg_text_expr(value: &str) -> String {
-    // COPY accepts raw SQL only; hex encoding keeps filter values outside SQL syntax.
-    format!(
-        "convert_from(decode('{}','hex'),'UTF8')",
-        hex::encode(value)
-    )
-}
-
-fn csv_sql_cell(value: &str) -> String {
-    let value = format!("COALESCE(({value})::text, '')");
-    format!(
-        "CASE WHEN LEFT({value},1) IN ('=', '+', '-', '@', CHR(9), CHR(13)) THEN '''' || {value} ELSE {value} END"
-    )
+    auth.scope()?.require_superadmin()?;
+    super::export_audit_logs_csv(&state.db, &q, None).await
 }
 
 async fn rooms_list(
@@ -308,7 +213,7 @@ async fn rooms_list(
     auth: AuthUser,
     Query(q): Query<RoomsQ>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let paginated = q.page.is_some() || q.page_size.is_some();
     let page = q.page.unwrap_or(1);
     let page_size = q.page_size.unwrap_or(15);
@@ -430,7 +335,7 @@ async fn rooms_next_ids(
     Path(room_id): Path<String>,
     Query(q): Query<NextIdsQ>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let quantity = q.quantity.unwrap_or(1);
     if !(1..=500).contains(&quantity) {
         return Err(AppError::BadRequest(
@@ -478,7 +383,7 @@ async fn rooms_bulk_create(
     Path(room_id): Path<String>,
     Json(body): Json<BulkUnitsRequest>,
 ) -> Result<Response> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let units = validate_bulk_units(&body.units)?;
 
     let mut tx = state.db.begin().await?;
@@ -588,7 +493,7 @@ async fn rooms_create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let name = body
         .get("name")
         .and_then(serde_json::Value::as_str)
@@ -665,7 +570,7 @@ async fn rooms_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let room_id = body
         .get("roomId")
         .or_else(|| body.get("id"))
@@ -1154,7 +1059,7 @@ async fn esc_list(
     auth: AuthUser,
     Query(q): Query<PageQ>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"EscalationCase\" WHERE TRUE");
@@ -1204,7 +1109,7 @@ async fn esc_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let escalation_id = body
         .get("escalationId")
         .or_else(|| body.get("id"))
@@ -1362,8 +1267,8 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        capacity_exceeded, csv_sql_cell, duplicate_unit_codes, escalation_notification_link,
-        next_unit_code_plan, pg_text_expr, remaining_capacity, validate_bulk_units, BulkUnitInput,
+        capacity_exceeded, duplicate_unit_codes, escalation_notification_link,
+        next_unit_code_plan, remaining_capacity, validate_bulk_units, BulkUnitInput,
         NormalizedBulkUnit,
     };
 
@@ -1375,26 +1280,6 @@ mod tests {
         );
         assert_eq!(escalation_notification_link("ADMIN"), "/admin/attendance");
         assert_eq!(escalation_notification_link("STUDENT"), "/notifications");
-    }
-
-    #[test]
-    fn audit_export_filter_values_are_hex_encoded() {
-        let value = "x' OR 1=1 --";
-        assert_eq!(
-            pg_text_expr(value),
-            format!(
-                "convert_from(decode('{}','hex'),'UTF8')",
-                hex::encode(value)
-            )
-        );
-    }
-
-    #[test]
-    fn audit_csv_cells_neutralize_spreadsheet_formulas() {
-        let expression = csv_sql_cell("a.action");
-        assert!(expression.contains("LEFT(COALESCE((a.action)::text, ''),1)"));
-        assert!(expression.contains("THEN '''' ||"));
-        assert!(expression.contains("CHR(9), CHR(13)"));
     }
 
     #[test]
@@ -1503,27 +1388,9 @@ async fn config_get(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
-    sqlx::query(
-        "INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING",
-    )
-    .execute(&state.db)
-    .await?;
-    let row = sqlx::query("SELECT id,\"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'").fetch_one(&state.db).await?;
-    Ok(Json(json!({"config": {
-        "requiredPreOjtHours": row.try_get::<f64,_>("requiredPreOjtHours").unwrap_or(100.0),
-        "taskCategories": row.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
-        "taskTemplates": row.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
-        "creditRoundingRule": row.try_get::<String,_>("creditRoundingRule").unwrap_or_default(),
-        "allowSelfRegistration": row.try_get::<bool,_>("allowSelfRegistration").unwrap_or(true),
-        "allowStudentSelfTasks": row.try_get::<bool,_>("allowStudentSelfTasks").unwrap_or(true),
-        "autoAcceptSelfTasks": row.try_get::<bool,_>("autoAcceptSelfTasks").unwrap_or(true),
-        "requireSelfTaskEvidence": row.try_get::<bool,_>("requireSelfTaskEvidence").unwrap_or(false),
-        "requireActiveShiftForUnassigned": row.try_get::<bool,_>("requireActiveShiftForUnassigned").unwrap_or(true),
-        "allowOpenLabInspections": row.try_get::<bool,_>("allowOpenLabInspections").unwrap_or(true),
-        "autoApproveCleanAttendance": row.try_get::<bool,_>("autoApproveCleanAttendance").unwrap_or(false),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    }})))
+    auth.scope()?.require_superadmin()?;
+    let policy = crate::policy::SystemPolicy::load(&state.db).await?;
+    Ok(Json(json!({"config": policy.to_json()})))
 }
 
 async fn config_patch(
@@ -1531,163 +1398,18 @@ async fn config_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
-    let allowed_rules = [
-        "EXACT_MINUTES",
-        "ROUND_DOWN_15",
-        "ROUND_UP_15",
-        "NEAREST_QUARTER",
-    ];
-
-    // validate inputs
-    if let Some(v) = body.get("requiredPreOjtHours") {
-        let n = v
-            .as_f64()
-            .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-        if !(n > 0.0 && n <= 1000.0) {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-    }
-    if let Some(v) = body.get("allowSelfRegistration") {
-        if v.as_bool().is_none() {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-    }
-    for key in [
-        "allowStudentSelfTasks",
-        "autoAcceptSelfTasks",
-        "requireSelfTaskEvidence",
-        "requireActiveShiftForUnassigned",
-        "allowOpenLabInspections",
-        "autoApproveCleanAttendance",
-    ] {
-        if body.get(key).is_some_and(|value| value.as_bool().is_none()) {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-    }
-    if let Some(v) = body.get("creditRoundingRule") {
-        let s = v
-            .as_str()
-            .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-        if !allowed_rules.contains(&s) {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-    }
-    if let Some(v) = body.get("taskCategories") {
-        let arr = v
-            .as_array()
-            .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-        if arr.is_empty() || arr.len() > 20 {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-        for c in arr {
-            let s = c
-                .as_str()
-                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-            if s.trim().is_empty() || s.chars().count() > 80 {
-                return Err(AppError::BadRequest("Invalid config.".into()));
-            }
-        }
-    }
-    if let Some(v) = body.get("taskTemplates") {
-        let templates: Vec<serde_json::Value> = serde_json::from_value(v.clone())
-            .map_err(|_| AppError::BadRequest("Invalid config.".into()))?;
-        if templates.len() > 50 {
-            return Err(AppError::BadRequest("Invalid config.".into()));
-        }
-        for template in templates {
-            let title = template
-                .get("title")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-            let category = template
-                .get("category")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-            let instructions = template
-                .get("instructions")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| AppError::BadRequest("Invalid config.".into()))?;
-            if title.trim().is_empty()
-                || title.chars().count() > 160
-                || category.trim().is_empty()
-                || category.chars().count() > 80
-                || instructions.trim().is_empty()
-                || instructions.chars().count() > 2000
-            {
-                return Err(AppError::BadRequest("Invalid config.".into()));
-            }
-        }
-    }
-
-    let mut tx = state.db.begin().await?;
-    sqlx::query(
-        "INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING",
+    auth.scope()?.require_superadmin()?;
+    let (previous, updated) = crate::policy::SystemPolicy::apply_patch(&state.db, &body).await?;
+    crate::audit::write_audit_log(
+        &state,
+        Some(&auth.0.sub),
+        "SYSTEM_CONFIG_UPDATED",
+        "SystemConfig",
+        "singleton",
+        json!({"changes": body, "previous": previous.audit_snapshot()}),
     )
-    .execute(&mut *tx)
     .await?;
-    let previous = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\" FROM \"SystemConfig\" WHERE id='singleton'")
-        .fetch_one(&mut *tx).await?;
-    let mut any = false;
-    if let Some(v) = body.get("requiredPreOjtHours").and_then(|x| x.as_f64()) {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"requiredPreOjtHours\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'").bind(v).execute(&mut *tx).await?;
-        any = true;
-    }
-    if let Some(v) = body.get("allowSelfRegistration").and_then(|x| x.as_bool()) {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"allowSelfRegistration\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'").bind(v).execute(&mut *tx).await?;
-        any = true;
-    }
-    if let Some(v) = body.get("creditRoundingRule").and_then(|x| x.as_str()) {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"creditRoundingRule\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'").bind(v).execute(&mut *tx).await?;
-        any = true;
-    }
-    if let Some(v) = body.get("taskCategories") {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'").bind(v).execute(&mut *tx).await?;
-        any = true;
-    }
-    for (key, column) in [
-        ("allowStudentSelfTasks", "allowStudentSelfTasks"),
-        ("autoAcceptSelfTasks", "autoAcceptSelfTasks"),
-        ("requireSelfTaskEvidence", "requireSelfTaskEvidence"),
-        (
-            "requireActiveShiftForUnassigned",
-            "requireActiveShiftForUnassigned",
-        ),
-        ("allowOpenLabInspections", "allowOpenLabInspections"),
-        ("autoApproveCleanAttendance", "autoApproveCleanAttendance"),
-    ] {
-        if let Some(value) = body.get(key).and_then(|value| value.as_bool()) {
-            let query = format!("UPDATE \"SystemConfig\" SET \"{column}\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'");
-            sqlx::query(&query).bind(value).execute(&mut *tx).await?;
-            any = true;
-        }
-    }
-    if let Some(value) = body.get("taskTemplates") {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
-            .bind(value).execute(&mut *tx).await?;
-        any = true;
-    }
-    if !any {
-        return Err(AppError::BadRequest("Invalid config.".into()));
-    }
-    tx.commit().await?;
-    let updated = sqlx::query("SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'")
-        .fetch_one(&state.db).await?;
-    crate::audit::write_audit_log(&state, Some(&auth.0.sub), "SYSTEM_CONFIG_UPDATED", "SystemConfig", "singleton", json!({"changes": body, "previous": {"requiredPreOjtHours": previous.try_get::<f64,_>("requiredPreOjtHours")?, "taskCategories": previous.try_get::<serde_json::Value,_>("taskCategories")?, "creditRoundingRule": previous.try_get::<String,_>("creditRoundingRule")?, "allowSelfRegistration": previous.try_get::<bool,_>("allowSelfRegistration")?, "autoApproveCleanAttendance": previous.try_get::<bool,_>("autoApproveCleanAttendance")?}})).await?;
-    Ok(Json(json!({"config": {
-        "requiredPreOjtHours": updated.try_get::<f64,_>("requiredPreOjtHours").unwrap_or(100.0),
-        "taskCategories": updated.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
-        "taskTemplates": updated.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
-        "creditRoundingRule": updated.try_get::<String,_>("creditRoundingRule").unwrap_or_default(),
-        "allowSelfRegistration": updated.try_get::<bool,_>("allowSelfRegistration").unwrap_or(true),
-        "allowStudentSelfTasks": updated.try_get::<bool,_>("allowStudentSelfTasks").unwrap_or(true),
-        "autoAcceptSelfTasks": updated.try_get::<bool,_>("autoAcceptSelfTasks").unwrap_or(true),
-        "requireSelfTaskEvidence": updated.try_get::<bool,_>("requireSelfTaskEvidence").unwrap_or(false),
-        "requireActiveShiftForUnassigned": updated.try_get::<bool,_>("requireActiveShiftForUnassigned").unwrap_or(true),
-        "allowOpenLabInspections": updated.try_get::<bool,_>("allowOpenLabInspections").unwrap_or(true),
-        "autoApproveCleanAttendance": updated.try_get::<bool,_>("autoApproveCleanAttendance").unwrap_or(false),
-        "updatedAt": updated.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    }})))
+    Ok(Json(json!({"config": updated.to_json()})))
 }
 
 async fn admins_list(
@@ -1695,7 +1417,7 @@ async fn admins_list(
     auth: AuthUser,
     Query(q): Query<AdminsQ>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"User\" WHERE role::text='ADMIN'");
@@ -1757,7 +1479,7 @@ async fn admins_create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     #[derive(Deserialize)]
     struct B {
         email: String,
@@ -1842,7 +1564,7 @@ async fn reset_user_password(
     Path(id): Path<String>,
     Json(input): Json<ResetUserPasswordInput>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     validate_temporary_password(&input.temporary_password)?;
 
     let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE id=$1"#)
@@ -1917,7 +1639,7 @@ async fn admins_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    require_sa(&auth)?;
+    auth.scope()?.require_superadmin()?;
     let admin_id = body
         .get("adminId")
         .or_else(|| body.get("id"))

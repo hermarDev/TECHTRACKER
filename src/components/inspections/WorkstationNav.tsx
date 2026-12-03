@@ -84,7 +84,7 @@ function FilterTabs({
             type="button"
             aria-pressed={active}
             onClick={() => onFilterChange(tab.key)}
-            className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8 ${
+            className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-8 lg:min-w-0 ${
               active
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -194,7 +194,7 @@ export function WorkstationNav({
   return (
     <>
       {/* Mobile / narrow tablet compact strip (< xl) */}
-      <div className="grid gap-2 xl:hidden" data-testid="mobile-unit-nav">
+      <div className="grid grid-cols-1 gap-2 xl:hidden" data-testid="mobile-unit-nav">
         <div className="flex items-center gap-2">
           <div
             className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-1"

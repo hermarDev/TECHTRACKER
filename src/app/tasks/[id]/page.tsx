@@ -381,11 +381,11 @@ export default function TaskDetailPage() {
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  className="min-h-11"
+                                  className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
                                   onClick={() => openPreview(att.key)}
                                 >
-                                  {att.isImage ? <ImageIcon className="size-3 mr-1" /> : <File className="size-3 mr-1" />}
-                                  {att.name}
+                                  {att.isImage ? <ImageIcon className="size-3" aria-hidden="true" /> : <File className="size-3" aria-hidden="true" />}
+                                  <span className="min-w-0 wrap-anywhere">{att.name}</span>
                                 </Button>
                               ))}
                             </div>

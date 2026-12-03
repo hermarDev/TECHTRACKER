@@ -12,6 +12,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 import { toast } from "sonner";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type User = {
   id: string;
@@ -38,42 +39,45 @@ type AttendancePageData = { user: User; items: Attendance[]; total: number };
 
 export default function AttendancePage() {
   const router = useRouter();
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
   const [user, setUser] = React.useState<User | null>(null);
   const [items, setItems] = React.useState<Attendance[]>([]);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
-  const [isLoading, setIsLoading] = React.useState(true);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [isLoadingState, setIsLoading] = React.useState(true);
+  const [localLoadError, setLoadError] = React.useState<string | null>(null);
+  const isLoading = isLoadingState && !sessionError;
+  const loadError = localLoadError ?? sessionError;
 
   const requestPage = React.useCallback(async (): Promise<AttendancePageData | null> => {
-      const [meResponse, attendanceResponse, profileResponse] = await Promise.all([
-        fetch("/api/auth/me"),
+      if (!sessionUser) return null;
+      const [attendanceResponse, profileResponse] = await Promise.all([
         fetch("/api/attendance?page=" + page + "&pageSize=" + pageSize),
         fetch("/api/profile"),
       ]);
-      if (meResponse.status === 401) {
+      if (attendanceResponse.status === 401) {
         router.replace("/login");
         return null;
       }
-      if (!meResponse.ok || !attendanceResponse.ok) throw new Error("Attendance could not be loaded.");
+      if (!attendanceResponse.ok) throw new Error("Attendance could not be loaded.");
 
-      const me = (await meResponse.json()) as { user: User };
       const attendance = (await attendanceResponse.json()) as { items?: Attendance[]; total?: number };
       const profile = profileResponse.ok
         ? (await profileResponse.json()) as { user?: { requiredHours?: number } }
         : null;
       return {
         user: {
-        ...me.user,
-        requiredHours: profile?.user?.requiredHours ?? 100,
+          ...(sessionUser as User),
+          requiredHours: profile?.user?.requiredHours ?? sessionUser.requiredHours ?? 100,
         },
         items: attendance.items ?? [],
         total: attendance.total ?? attendance.items?.length ?? 0,
       };
-  }, [page, pageSize, router]);
+  }, [page, pageSize, router, sessionUser]);
 
   React.useEffect(() => {
+    if (!sessionUser) return;
     let current = true;
     void requestPage()
       .then((data) => {
@@ -93,7 +97,7 @@ export default function AttendancePage() {
         if (current) setIsLoading(false);
       });
     return () => { current = false; };
-  }, [requestPage]);
+  }, [requestPage, sessionUser]);
 
   const retry = () => {
     setIsLoading(true);
@@ -161,7 +165,7 @@ export default function AttendancePage() {
           ) : (
             <>
               <ResponsiveTable
-                caption="Attendance history"
+                caption="Attendance records"
                 rows={items}
                 getRowKey={(item) => item.id}
                 columns={[

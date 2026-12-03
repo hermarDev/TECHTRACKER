@@ -13,6 +13,10 @@ impl AuthUser {
     pub fn must_change_password(&self) -> bool {
         self.1
     }
+
+    pub fn scope(&self) -> Result<crate::scope::ActorScope<'_>, AppError> {
+        crate::scope::ActorScope::from_session(&self.0)
+    }
 }
 
 fn can_access_with_password_change_required(method: &axum::http::Method, path: &str) -> bool {

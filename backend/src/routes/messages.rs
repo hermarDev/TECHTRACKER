@@ -35,15 +35,6 @@ fn student_direct_recipient_in_scope(
         }
 }
 
-/// An attachment must be an upload owned by the caller. This stops a user
-/// from referencing someone else's unattached file and then reading it back.
-fn owns_attachment_key(user_id: &str, key: Option<&String>) -> bool {
-    key.map(|key| {
-        crate::storage::is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
-    })
-    .unwrap_or(true)
-}
-
 #[derive(Deserialize, Default)]
 struct MsgSendInput {
     #[serde(rename = "conversationId")]
@@ -421,7 +412,11 @@ async fn create_or_send(
     if message.body.is_empty() {
         return Err(AppError::BadRequest("Message body is required".into()));
     }
-    if !owns_attachment_key(&auth.0.sub, message.attachment_key.as_ref()) {
+    if !message
+        .attachment_key
+        .as_deref()
+        .is_none_or(|key| crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key))
+    {
         return Err(AppError::BadRequest("Attachment key is not yours.".into()));
     }
 
@@ -570,7 +565,11 @@ async fn send_to_conv(
     if b.body.is_empty() {
         return Err(AppError::BadRequest("Message body is required".into()));
     }
-    if !owns_attachment_key(&auth.0.sub, b.attachment_key.as_ref()) {
+    if !b
+        .attachment_key
+        .as_deref()
+        .is_none_or(|key| crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key))
+    {
         return Err(AppError::BadRequest("Attachment key is not yours.".into()));
     }
     let exists = sqlx::query("SELECT id FROM \"Conversation\" WHERE id=$1")
@@ -693,8 +692,8 @@ async fn conversation_with_members(
 #[cfg(test)]
 mod tests {
     use super::{
-        can_access_messages, direct_pair_key, direct_recipient_ids, owns_attachment_key,
-        parse_message_cursor, student_direct_recipient_in_scope,
+        can_access_messages, direct_pair_key, direct_recipient_ids, parse_message_cursor,
+        student_direct_recipient_in_scope,
     };
     use chrono::SecondsFormat;
 
@@ -744,15 +743,6 @@ mod tests {
         assert!(can_access_messages("ADMIN"));
         assert!(can_access_messages("SUPERADMIN"));
         assert!(!can_access_messages("UNKNOWN"));
-    }
-
-    #[test]
-    fn attachment_key_must_be_safe_and_owned_by_the_user() {
-        let traversal = "uploads/user-1/../other/file.jpg".to_string();
-        let owned = "uploads/user-1/ok.jpg".to_string();
-
-        assert!(!owns_attachment_key("user-1", Some(&traversal)));
-        assert!(owns_attachment_key("user-1", Some(&owned)));
     }
 
     #[test]

@@ -50,25 +50,6 @@ struct InspCreateInput {
     items: Vec<ItemInput>,
 }
 
-fn owns_inspection_photo_key(user_id: &str, key: &str) -> bool {
-    crate::storage::is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
-}
-
-fn can_view_inspection(
-    role: &str,
-    user_id: &str,
-    inspector_id: &str,
-    assigned_admin: Option<&str>,
-    assigned_student: Option<&str>,
-) -> bool {
-    match role {
-        "SUPERADMIN" => true,
-        "ADMIN" => assigned_admin == Some(user_id),
-        "STUDENT" => inspector_id == user_id || assigned_student == Some(user_id),
-        _ => false,
-    }
-}
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/inspections", get(list).post(create))
@@ -79,23 +60,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/inspections/:id/review", post(review))
 }
 
-async fn allow_open_lab_inspections(state: &AppState) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT \"allowOpenLabInspections\" FROM \"SystemConfig\" WHERE id='singleton'),TRUE)")
-        .fetch_one(&state.db)
-        .await?)
-}
-
 async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<InspQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
-    let allow_open = if auth.0.role == "STUDENT" {
-        allow_open_lab_inspections(&state).await?
+    let allow_open = if scope.role == crate::scope::Role::Student {
+        crate::policy::SystemPolicy::load(&state.db)
+            .await?
+            .allow_open_lab_inspections
     } else {
         true
     };
@@ -105,8 +80,8 @@ async fn list(
     let mut data_query = QueryBuilder::new(
         "SELECT i.id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
     );
-    match auth.0.role.as_str() {
-        "STUDENT" => {
+    match scope.role {
+        crate::scope::Role::Student => {
             if allow_open {
                 for query in [&mut count_query, &mut data_query] {
                     query
@@ -125,15 +100,11 @@ async fn list(
                     .push_bind(&auth.0.sub);
             }
         }
-        "ADMIN" => {
-            count_query
-                .push(" AND r.\"assignedAdminId\"=")
-                .push_bind(&auth.0.sub);
-            data_query
-                .push(" AND r.\"assignedAdminId\"=")
-                .push_bind(&auth.0.sub);
+        crate::scope::Role::Admin => {
+            scope.push_room_scope(&mut count_query, "r");
+            scope.push_room_scope(&mut data_query, "r");
         }
-        _ => {}
+        crate::scope::Role::SuperAdmin => {}
     }
     if let Some(rid) = &q.room_id {
         count_query.push(" AND i.\"roomId\"=").push_bind(rid);
@@ -156,7 +127,7 @@ async fn list(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let pattern = inspection_search_pattern(search);
+        let pattern = super::like_pattern(search);
         for query in [&mut count_query, &mut data_query] {
             query
                 .push(" AND (r.name ILIKE ")
@@ -272,10 +243,6 @@ async fn list(
     ))
 }
 
-fn inspection_search_pattern(search: &str) -> String {
-    super::like_pattern(search)
-}
-
 async fn create(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -306,7 +273,9 @@ async fn create(
     let assigned_student: Option<String> = room.try_get("assignedStudentId").ok();
     let is_active: bool = room.try_get("isActive").unwrap_or(false);
     let allow_open = if auth.0.role == "STUDENT" {
-        allow_open_lab_inspections(&state).await?
+        crate::policy::SystemPolicy::load(&state.db)
+            .await?
+            .allow_open_lab_inspections
     } else {
         true
     };
@@ -336,7 +305,7 @@ async fn create(
     // A photo key must be an upload owned by the caller, not another user's file.
     for it in &input.items {
         if let Some(key) = &it.photo_key {
-            if !owns_inspection_photo_key(&auth.0.sub, key) {
+            if !crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key) {
                 return Err(AppError::BadRequest("Photo key is not yours.".into()));
             }
         }
@@ -451,7 +420,9 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
     if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
     }
-    let allow_open = allow_open_lab_inspections(&state).await?;
+    let allow_open = crate::policy::SystemPolicy::load(&state.db)
+        .await?
+        .allow_open_lab_inspections;
     let rooms = sqlx::query(
         "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" FROM \"LabRoom\" WHERE \"isActive\"=true ORDER BY name ASC",
     )
@@ -525,7 +496,9 @@ async fn room_detail(
     if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
     }
-    let allow_open = allow_open_lab_inspections(&state).await?;
+    let allow_open = crate::policy::SystemPolicy::load(&state.db)
+        .await?
+        .allow_open_lab_inspections;
     let room = sqlx::query(
         "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" \
          FROM \"LabRoom\" WHERE id=$1 AND \"isActive\"=true",
@@ -599,12 +572,12 @@ async fn export(
     let inspector_id: String = meta.try_get("inspectorId")?;
     let assigned_admin: Option<String> = meta.try_get("assignedAdminId").ok();
     let assigned_student: Option<String> = meta.try_get("assignedStudentId").ok();
-    let allowed = can_view_inspection(
-        &auth.0.role,
-        &auth.0.sub,
+    let scope = auth.scope()?;
+    let allowed = scope.can_view_inspection(
         &inspector_id,
         assigned_admin.as_deref(),
         assigned_student.as_deref(),
+        false,
     );
     if !allowed {
         return Err(AppError::Forbidden);
@@ -747,12 +720,12 @@ async fn detail(
     let assigned_admin: Option<String> = row.try_get("assignedAdminId").ok();
     let assigned_student: Option<String> = row.try_get("assignedStudentId").ok();
 
-    if !can_view_inspection(
-        &auth.0.role,
-        &auth.0.sub,
+    let scope = auth.scope()?;
+    if !scope.can_view_inspection(
         &inspector_id,
         assigned_admin.as_deref(),
         assigned_student.as_deref(),
+        false,
     ) {
         return Err(AppError::Forbidden);
     }
@@ -907,63 +880,4 @@ async fn review(
             "createdAt": room.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339(),
         },
     }})))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{can_view_inspection, inspection_search_pattern, owns_inspection_photo_key};
-
-    #[test]
-    fn inspection_search_escapes_like_wildcards() {
-        assert_eq!(inspection_search_pattern("lab_%!"), "%lab!_!%!!%");
-    }
-
-    #[test]
-    fn inspection_photo_key_must_be_safe_and_owned_by_the_user() {
-        assert!(!owns_inspection_photo_key(
-            "user-1",
-            "uploads/user-1/../other/file.jpg"
-        ));
-        assert!(owns_inspection_photo_key("user-1", "uploads/user-1/ok.jpg"));
-    }
-
-    #[test]
-    fn can_view_inspection_enforces_room_and_role_scope() {
-        assert!(can_view_inspection(
-            "SUPERADMIN",
-            "sa-1",
-            "stu-1",
-            None,
-            None
-        ));
-        assert!(can_view_inspection(
-            "ADMIN",
-            "adm-1",
-            "stu-1",
-            Some("adm-1"),
-            None
-        ));
-        assert!(!can_view_inspection(
-            "ADMIN",
-            "adm-2",
-            "stu-1",
-            Some("adm-1"),
-            None
-        ));
-        assert!(can_view_inspection("STUDENT", "stu-1", "stu-1", None, None));
-        assert!(can_view_inspection(
-            "STUDENT",
-            "stu-2",
-            "stu-1",
-            None,
-            Some("stu-2")
-        ));
-        assert!(!can_view_inspection(
-            "STUDENT",
-            "stu-3",
-            "stu-1",
-            None,
-            Some("stu-2")
-        ));
-    }
 }

@@ -1,11 +1,184 @@
+use crate::error::AppError;
 use axum::extract::multipart::Field;
 use std::path::PathBuf;
 use tokio::fs;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllowedMedia {
+    ImageOnly,
+    ImageOrPdf,
+}
+
+pub struct PreparedUpload {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+    pub ext: &'static str,
+}
+
+pub struct StoredEvidence {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+}
+
+/// Tracks written upload keys and deletes orphan files unless committed.
+pub struct UploadGuard {
+    storage: EvidenceStorage,
+    keys: Vec<String>,
+    committed: bool,
+}
+
+impl UploadGuard {
+    pub fn commit(&mut self) {
+        self.committed = true;
+    }
+
+    pub async fn rollback(mut self) {
+        self.committed = true;
+        for key in &self.keys {
+            if is_safe_key(key) {
+                let _ = fs::remove_file(self.storage.root.join(key)).await;
+            }
+        }
+    }
+}
+
+impl Drop for UploadGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for key in &self.keys {
+            if is_safe_key(key) {
+                let _ = std::fs::remove_file(self.storage.root.join(key));
+            }
+        }
+    }
+}
+
+/// Deep evidence storage module owning validation, EXIF stripping, persistence, and safe reads.
+#[derive(Clone, Debug)]
+pub struct EvidenceStorage {
+    root: PathBuf,
+}
+
+impl EvidenceStorage {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn prepare_bytes(
+        bytes: Vec<u8>,
+        allowed: AllowedMedia,
+        invalid_type_msg: &str,
+    ) -> Result<PreparedUpload, AppError> {
+        if bytes.is_empty() {
+            return Err(AppError::BadRequest("The uploaded file is empty.".into()));
+        }
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(AppError::BadRequest(
+                "File exceeds maximum allowed size of 5 MB.".into(),
+            ));
+        }
+        let (mime, ext) =
+            sniff_mime(&bytes).ok_or_else(|| AppError::BadRequest(invalid_type_msg.into()))?;
+        if allowed == AllowedMedia::ImageOnly && !mime.starts_with("image/") {
+            return Err(AppError::BadRequest(invalid_type_msg.into()));
+        }
+        let bytes = if mime.starts_with("image/") {
+            strip_image_metadata(&bytes).map_err(|e| AppError::BadRequest(e.into()))?
+        } else {
+            bytes
+        };
+        Ok(PreparedUpload { bytes, mime, ext })
+    }
+
+    pub async fn prepare_multipart_upload(
+        field: &mut Field<'_>,
+        allowed: AllowedMedia,
+        invalid_type_msg: &str,
+    ) -> Result<PreparedUpload, AppError> {
+        let bytes = read_field_capped(field, MAX_UPLOAD_BYTES)
+            .await
+            .map_err(|e| AppError::BadRequest(e.into()))?;
+        Self::prepare_bytes(bytes, allowed, invalid_type_msg)
+    }
+
+    pub async fn save_one(&self, key: &str, bytes: &[u8]) -> Result<UploadGuard, AppError> {
+        if !is_safe_key(key) {
+            return Err(AppError::BadRequest("Invalid file key.".into()));
+        }
+        let path = self.root.join(key);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+        }
+        fs::write(&path, bytes)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        Ok(UploadGuard {
+            storage: self.clone(),
+            keys: vec![key.to_string()],
+            committed: false,
+        })
+    }
+
+    pub async fn save_batch(&self, items: &[(String, Vec<u8>)]) -> Result<UploadGuard, AppError> {
+        for (key, _) in items {
+            if !is_safe_key(key) {
+                return Err(AppError::BadRequest("Invalid file key.".into()));
+            }
+        }
+        let mut guard = UploadGuard {
+            storage: self.clone(),
+            keys: Vec::with_capacity(items.len()),
+            committed: false,
+        };
+        for (key, bytes) in items {
+            let path = self.root.join(key);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| AppError::Internal(e.to_string()))?;
+            }
+            fs::write(&path, bytes)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            guard.keys.push(key.clone());
+        }
+        Ok(guard)
+    }
+
+    pub async fn read(&self, key: &str) -> Result<StoredEvidence, AppError> {
+        if !is_safe_key(key) {
+            return Err(AppError::BadRequest("Invalid file key.".into()));
+        }
+        let path = self.root.join(key);
+        let canonical_root = fs::canonicalize(&self.root)
+            .await
+            .map_err(|_| AppError::NotFound)?;
+        let real = fs::canonicalize(&path)
+            .await
+            .map_err(|_| AppError::NotFound)?;
+        if !real.starts_with(&canonical_root) {
+            return Err(AppError::Forbidden);
+        }
+        let bytes = fs::read(&real).await.map_err(|_| AppError::NotFound)?;
+        Ok(StoredEvidence {
+            bytes,
+            mime: mime_from_extension(key),
+        })
+    }
+
+    pub fn owns_user_upload(user_id: &str, key: &str) -> bool {
+        is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
+    }
+}
+
 /// Streams a multipart field and aborts as soon as it exceeds the byte cap.
-pub async fn read_field_capped(
+pub(crate) async fn read_field_capped(
     field: &mut Field<'_>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, &'static str> {
@@ -29,7 +202,7 @@ pub async fn read_field_capped(
 const MALFORMED_IMAGE: &str = "Image metadata could not be removed safely.";
 
 /// Removes EXIF-bearing containers while preserving the remaining image bytes.
-pub fn strip_image_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn strip_image_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         strip_jpeg_app1(bytes)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -209,7 +382,7 @@ fn strip_webp_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
 }
 
 /// Identifies supported uploads by magic bytes instead of trusting the client MIME type.
-pub fn sniff_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+fn sniff_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some(("image/jpeg", ".jpg"));
     }
@@ -225,21 +398,7 @@ pub fn sniff_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     None
 }
 
-pub fn storage_root() -> PathBuf {
-    std::env::var("STORAGE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(".storage"))
-}
-
-pub async fn save_bytes(key: &str, data: &[u8]) -> Result<(), std::io::Error> {
-    let path = storage_root().join(key);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
-    fs::write(path, data).await
-}
-
-pub fn is_safe_key(key: &str) -> bool {
+fn is_safe_key(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with('/')
         && !key.contains('\\')
@@ -249,92 +408,43 @@ pub fn is_safe_key(key: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-pub fn resolve_path(key: &str) -> Option<PathBuf> {
-    if !is_safe_key(key) {
-        return None;
+fn mime_from_extension(key: &str) -> &'static str {
+    let lower = key.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else {
+        "application/octet-stream"
     }
-    Some(storage_root().join(key))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
-    #[test]
-    fn accepts_nested_storage_keys() {
-        assert!(is_safe_key("uploads/abc.png"));
-        assert!(is_safe_key("attendance/2026/abc.jpg"));
-    }
+    struct TestDir(PathBuf);
 
-    #[test]
-    fn rejects_traversal_and_absolute_paths() {
-        assert!(!is_safe_key(""));
-        assert!(!is_safe_key("/etc/passwd"));
-        assert!(!is_safe_key("../secret"));
-        assert!(!is_safe_key("uploads/../../secret"));
-        assert!(!is_safe_key("uploads/./abc.png"));
-        assert!(!is_safe_key("uploads\\abc.png"));
-        assert!(!is_safe_key("uploads/abc\0.png"));
-    }
-
-    #[test]
-    fn resolve_path_rejects_unsafe_keys() {
-        assert!(resolve_path("../secret").is_none());
-        assert!(resolve_path("uploads/abc.png").is_some());
-    }
-
-    #[test]
-    fn sniffs_supported_magic_bytes_and_rejects_text() {
-        assert_eq!(
-            sniff_mime(&[0xFF, 0xD8, 0xFF, 0x00]).unwrap().0,
-            "image/jpeg"
-        );
-        assert_eq!(sniff_mime(b"\x89PNG\r\n\x1a\nrest").unwrap().0, "image/png");
-        assert_eq!(sniff_mime(b"RIFF\0\0\0\0WEBPrest").unwrap().0, "image/webp");
-        assert_eq!(sniff_mime(b"%PDF-1.7\n").unwrap().0, "application/pdf");
-        assert!(sniff_mime(b"<html>not an image</html>").is_none());
-        assert!(sniff_mime(b"").is_none());
-    }
-
-    #[test]
-    fn strips_jpeg_app1_and_preserves_image_segments() {
-        fn app1(payload: &[u8]) -> Vec<u8> {
-            let mut segment = vec![0xFF, 0xE1];
-            segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
-            segment.extend_from_slice(payload);
-            segment
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("techtracker-storage-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
         }
-
-        let exif = b"Exif\0\0GPS coordinates";
-        let app0 = [0xFF, 0xE0, 0, 4, 0x12, 0x34];
-        let scan_header = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
-        let scan_data = [0x11, 0xFF, 0, 0x22];
-        let final_scan = [0x33, 0xFF, 0xD9];
-        let mut jpeg = vec![0xFF, 0xD8];
-        let mut expected = jpeg.clone();
-
-        jpeg.extend_from_slice(&app1(exif));
-        jpeg.extend_from_slice(&app0);
-        expected.extend_from_slice(&app0);
-        jpeg.extend_from_slice(&scan_header);
-        expected.extend_from_slice(&scan_header);
-        jpeg.extend_from_slice(&scan_data);
-        expected.extend_from_slice(&scan_data);
-        jpeg.extend_from_slice(&app1(b"XMP metadata"));
-        jpeg.extend_from_slice(&scan_header);
-        expected.extend_from_slice(&scan_header);
-        jpeg.extend_from_slice(&final_scan);
-        expected.extend_from_slice(&final_scan);
-        jpeg.extend_from_slice(&app1(exif));
-
-        let cleaned = strip_image_metadata(&jpeg).unwrap();
-        assert_eq!(cleaned, expected);
-        assert!(!cleaned.windows(exif.len()).any(|window| window == exif));
-        assert!(!cleaned.windows(12).any(|window| window == b"XMP metadata"));
     }
 
-    #[test]
-    fn strips_png_exif_chunk_and_preserves_other_chunks() {
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn minimal_png_with_exif() -> (Vec<u8>, Vec<u8>) {
         fn crc32(bytes: &[u8]) -> u32 {
             let mut crc = !0_u32;
             for byte in bytes {
@@ -373,13 +483,183 @@ mod tests {
         png.extend_from_slice(&iend_chunk);
         png.extend_from_slice(&exif_chunk);
 
-        let cleaned = strip_image_metadata(&png).unwrap();
         let mut expected = signature.to_vec();
         expected.extend_from_slice(&ihdr_chunk);
         expected.extend_from_slice(&idat_chunk);
         expected.extend_from_slice(&iend_chunk);
+        (png, expected)
+    }
+
+    #[tokio::test]
+    async fn prepare_save_and_read_round_trip_strips_exif_and_infers_mime() {
+        let dir = TestDir::new();
+        let storage = EvidenceStorage::new(dir.0.clone());
+        let (png, expected) = minimal_png_with_exif();
+
+        let prepared = EvidenceStorage::prepare_bytes(
+            png,
+            AllowedMedia::ImageOnly,
+            "Invalid image.",
+        )
+        .unwrap();
+        assert_eq!(prepared.mime, "image/png");
+        assert_eq!(prepared.ext, ".png");
+        assert_eq!(prepared.bytes, expected);
+
+        let mut guard = storage
+            .save_one("attendance/test.png", &prepared.bytes)
+            .await
+            .unwrap();
+        guard.commit();
+
+        let stored = storage.read("attendance/test.png").await.unwrap();
+        assert_eq!(stored.mime, "image/png");
+        assert_eq!(stored.bytes, expected);
+    }
+
+    #[test]
+    fn allowed_media_policy_gates_pdf_and_unknown_types() {
+        let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".to_vec();
+        assert!(matches!(
+            EvidenceStorage::prepare_bytes(pdf.clone(), AllowedMedia::ImageOnly, "Images only"),
+            Err(AppError::BadRequest(msg)) if msg == "Images only"
+        ));
+        let ok = EvidenceStorage::prepare_bytes(pdf.clone(), AllowedMedia::ImageOrPdf, "Invalid")
+            .unwrap();
+        assert_eq!(ok.mime, "application/pdf");
+        assert_eq!(ok.ext, ".pdf");
+        assert_eq!(ok.bytes, pdf);
+
+        assert!(matches!(
+            EvidenceStorage::prepare_bytes(b"<html>nope</html>".to_vec(), AllowedMedia::ImageOrPdf, "Bad"),
+            Err(AppError::BadRequest(msg)) if msg == "Bad"
+        ));
+        assert!(EvidenceStorage::prepare_bytes(Vec::new(), AllowedMedia::ImageOrPdf, "Bad").is_err());
+    }
+
+    #[tokio::test]
+    async fn upload_guard_rolls_back_on_drop_and_explicit_rollback() {
+        let dir = TestDir::new();
+        let storage = EvidenceStorage::new(dir.0.clone());
+
+        {
+            let _guard = storage.save_one("uploads/u1/drop.pdf", b"%PDF-1.7").await.unwrap();
+            assert!(dir.0.join("uploads/u1/drop.pdf").exists());
+        }
+        assert!(!dir.0.join("uploads/u1/drop.pdf").exists());
+
+        let batch = storage
+            .save_batch(&[
+                ("tasks/a.pdf".to_string(), b"%PDF-1.7".to_vec()),
+                ("tasks/b.pdf".to_string(), b"%PDF-1.7".to_vec()),
+            ])
+            .await
+            .unwrap();
+        assert!(dir.0.join("tasks/a.pdf").exists());
+        assert!(dir.0.join("tasks/b.pdf").exists());
+        batch.rollback().await;
+        assert!(!dir.0.join("tasks/a.pdf").exists());
+        assert!(!dir.0.join("tasks/b.pdf").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_batch_removes_previously_written_files() {
+        let dir = TestDir::new();
+        let storage = EvidenceStorage::new(dir.0.clone());
+        fs::create_dir(dir.0.join("directory.pdf")).await.unwrap();
+        fs::write(dir.0.join("file.pdf"), b"existing")
+            .await
+            .unwrap();
+
+        for blocked_key in ["directory.pdf", "file.pdf/blocked.pdf"] {
+            let result = storage
+                .save_batch(&[
+                    ("tasks/first.pdf".into(), b"%PDF-1.7".to_vec()),
+                    (blocked_key.into(), b"%PDF-1.7".to_vec()),
+                ])
+                .await;
+            assert!(matches!(result, Err(AppError::Internal(_))));
+            assert!(!dir.0.join("tasks/first.pdf").exists());
+        }
+        assert!(dir.0.join("directory.pdf").is_dir());
+        assert_eq!(fs::read(dir.0.join("file.pdf")).await.unwrap(), b"existing");
+    }
+
+    #[tokio::test]
+    async fn read_rejects_traversal_missing_and_symlink_escapes() {
+        let dir = TestDir::new();
+        let outside = TestDir::new();
+        std::fs::write(outside.0.join("secret.txt"), b"secret").unwrap();
+        std::fs::create_dir_all(dir.0.join("uploads")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.0.join("secret.txt"), dir.0.join("uploads/link.txt"))
+            .unwrap();
+
+        let storage = EvidenceStorage::new(dir.0.clone());
+        assert!(matches!(
+            storage.read("../secret").await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            storage.read("/etc/passwd").await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            storage.read("uploads/missing.png").await,
+            Err(AppError::NotFound)
+        ));
+        #[cfg(unix)]
+        assert!(matches!(
+            storage.read("uploads/link.txt").await,
+            Err(AppError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn owns_user_upload_enforces_safe_user_prefix() {
+        assert!(EvidenceStorage::owns_user_upload("user-1", "uploads/user-1/ok.jpg"));
+        assert!(!EvidenceStorage::owns_user_upload("user-1", "uploads/user-2/ok.jpg"));
+        assert!(!EvidenceStorage::owns_user_upload("user-1", "uploads/user-1/../user-2/x.jpg"));
+        assert!(!EvidenceStorage::owns_user_upload("user-1", "tasks/user-1/ok.jpg"));
+    }
+
+    #[test]
+    fn strips_jpeg_app1_and_preserves_image_segments() {
+        fn app1(payload: &[u8]) -> Vec<u8> {
+            let mut segment = vec![0xFF, 0xE1];
+            segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            segment.extend_from_slice(payload);
+            segment
+        }
+
+        let exif = b"Exif\0\0GPS coordinates";
+        let app0 = [0xFF, 0xE0, 0, 4, 0x12, 0x34];
+        let scan_header = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
+        let scan_data = [0x11, 0xFF, 0, 0x22];
+        let final_scan = [0x33, 0xFF, 0xD9];
+        let mut jpeg = vec![0xFF, 0xD8];
+        let mut expected = jpeg.clone();
+
+        jpeg.extend_from_slice(&app1(exif));
+        jpeg.extend_from_slice(&app0);
+        expected.extend_from_slice(&app0);
+        jpeg.extend_from_slice(&scan_header);
+        expected.extend_from_slice(&scan_header);
+        jpeg.extend_from_slice(&scan_data);
+        expected.extend_from_slice(&scan_data);
+        jpeg.extend_from_slice(&app1(b"XMP metadata"));
+        jpeg.extend_from_slice(&scan_header);
+        expected.extend_from_slice(&scan_header);
+        jpeg.extend_from_slice(&final_scan);
+        expected.extend_from_slice(&final_scan);
+        jpeg.extend_from_slice(&app1(exif));
+
+        let cleaned = EvidenceStorage::prepare_bytes(jpeg, AllowedMedia::ImageOnly, "bad")
+            .unwrap()
+            .bytes;
         assert_eq!(cleaned, expected);
-        assert!(!cleaned.windows(4).any(|window| window == b"eXIf"));
+        assert!(!cleaned.windows(exif.len()).any(|window| window == exif));
+        assert!(!cleaned.windows(12).any(|window| window == b"XMP metadata"));
     }
 
     #[test]
@@ -400,7 +680,9 @@ mod tests {
         let riff_size = (webp.len() - 8) as u32;
         webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
 
-        let cleaned = strip_image_metadata(&webp).unwrap();
+        let cleaned = EvidenceStorage::prepare_bytes(webp, AllowedMedia::ImageOnly, "bad")
+            .unwrap()
+            .bytes;
         assert_eq!(
             u32::from_le_bytes(cleaned[4..8].try_into().unwrap()) as usize,
             cleaned.len() - 8
@@ -412,6 +694,9 @@ mod tests {
 
     #[test]
     fn rejects_truncated_metadata_containers() {
-        assert!(strip_image_metadata(b"\x89PNG\r\n\x1a\n").is_err());
+        assert!(
+            EvidenceStorage::prepare_bytes(b"\x89PNG\r\n\x1a\n".to_vec(), AllowedMedia::ImageOnly, "bad")
+                .is_err()
+        );
     }
 }

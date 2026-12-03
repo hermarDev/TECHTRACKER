@@ -331,6 +331,18 @@ test("notifications can be marked read individually and in bulk", async ({ page 
   await page.goto("/notifications");
   await expect(page.getByRole("button", { name: "Mark all as read" })).toBeEnabled();
 
+  const escalationFilter = page.getByRole("button", { name: "Escalations", exact: true });
+  await escalationFilter.click();
+  await expect(page).toHaveURL(/\?filter=escalation$/);
+  await expect(page.getByText("Schedule escalated", { exact: true })).toBeVisible();
+  await expect(page.getByText("New task assigned", { exact: true })).toBeHidden();
+  await page.reload();
+  await expect(escalationFilter).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("New task assigned", { exact: true })).toBeHidden();
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("New task assigned", { exact: true })).toBeVisible();
+
   await page.getByRole("button", { name: /^Mark as read/ }).first().click();
   await expect.poll(() => patches.length).toBe(1);
   expect(patches[0].ids).toEqual(["n-1"]);

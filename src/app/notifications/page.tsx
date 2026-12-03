@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowRight, BellRing, CheckCheck, CheckCircle2, CircleAlert } from "lucide-react";
 import type { Role } from "@/lib/types";
@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { formatMandaueDateTime } from "@/lib/time";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type Notification = {
   id: string;
@@ -29,7 +30,20 @@ type NotificationPageResult =
   | { kind: "category"; data: Notification[]; unread: number; allTotal: number }
   | { kind: "page"; data: Notification[]; page: number; pageSize: number; total: number; unread: number };
 
-type NotificationFilter = "ALL" | "UNREAD" | "ATTENDANCE" | "TASKS" | "INSPECTIONS" | "ESCALATION" | "SYSTEM";
+const NOTIFICATION_FILTERS = [
+  ["ALL", "All"],
+  ["UNREAD", "Unread"],
+  ["ATTENDANCE", "Attendance"],
+  ["TASKS", "Tasks"],
+  ["INSPECTIONS", "Inspections"],
+  ["ESCALATION", "Escalations"],
+  ["SYSTEM", "System"],
+] as const;
+type NotificationFilter = (typeof NOTIFICATION_FILTERS)[number][0];
+
+function isCategoryFilter(filter: NotificationFilter) {
+  return filter !== "ALL" && filter !== "UNREAD";
+}
 
 const TYPE_LABELS: Record<string, string> = {
   ASSIGNMENT: "Assignment",
@@ -88,21 +102,47 @@ function useManilaTodayKey(): string {
 }
 
 export default function NotificationsPage() {
+  return (
+    <React.Suspense fallback={<main className="p-6 text-sm text-muted-foreground">Loading notifications…</main>}>
+      <NotificationsContent />
+    </React.Suspense>
+  );
+}
+
+function NotificationsContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const filterParam = searchParams.get("filter");
+  const notificationFilter = NOTIFICATION_FILTERS.find(([filter]) => filter.toLowerCase() === filterParam)?.[0] ?? "ALL";
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [rows, setRows] = React.useState<Notification[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
   const [allTotal, setAllTotal] = React.useState(0);
-  const [notificationFilter, setNotificationFilter] = React.useState<NotificationFilter>("ALL");
+  const [previousFilter, setPreviousFilter] = React.useState(notificationFilter);
   const todayKey = useManilaTodayKey();
-  const [unread, setUnread] = React.useState(0);
+  const { unreadCount: unread, setUnreadCount: setUnread } = useWorkspaceSession();
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
   const [allNotifications, setAllNotifications] = React.useState<Notification[] | null>(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
+
+  if (previousFilter !== notificationFilter) {
+    setPreviousFilter(notificationFilter);
+    setPage(1);
+    setError(null);
+    setIsLoading(!isCategoryFilter(notificationFilter) || allNotifications === null);
+  }
+
+  function changeFilter(filter: NotificationFilter) {
+    if (filter === notificationFilter) return;
+    const url = new URL(window.location.href);
+    if (filter === "ALL") url.searchParams.delete("filter");
+    else url.searchParams.set("filter", filter.toLowerCase());
+    window.history.pushState(null, "", url);
+  }
 
   const load = React.useCallback(async () => {
     setError(null);
@@ -146,7 +186,7 @@ export default function NotificationsPage() {
         };
       };
 
-      if (filter === "ATTENDANCE" || filter === "TASKS" || filter === "INSPECTIONS") {
+      if (isCategoryFilter(filter)) {
         const firstPage = await fetchPage(1, 50);
         let allRows = firstPage.data;
         const pageCount = Math.ceil(firstPage.total / firstPage.pageSize);
@@ -176,8 +216,7 @@ export default function NotificationsPage() {
 
   React.useEffect(() => {
     if (!user) return;
-    const hasCategoryFilter = notificationFilter === "ATTENDANCE" || notificationFilter === "TASKS" || notificationFilter === "INSPECTIONS";
-    if (hasCategoryFilter && allNotifications !== null) return;
+    if (isCategoryFilter(notificationFilter) && allNotifications !== null) return;
     const controller = new AbortController();
     void fetchNotifications(page, pageSize, notificationFilter, controller.signal)
       .then((result) => {
@@ -204,7 +243,7 @@ export default function NotificationsPage() {
         if (!controller.signal.aborted) setIsLoading(false);
       });
     return () => controller.abort();
-  }, [allNotifications, fetchNotifications, page, pageSize, notificationFilter, refreshKey, user]);
+  }, [allNotifications, fetchNotifications, page, pageSize, notificationFilter, refreshKey, setUnread, user]);
 
   const markRead = async (ids: string[], all = false) => {
     if (!all && ids.length === 0) return;
@@ -255,7 +294,7 @@ export default function NotificationsPage() {
     );
   }
 
-  const categoryFiltered = allNotifications && ["ATTENDANCE", "TASKS", "INSPECTIONS", "ESCALATION", "SYSTEM"].includes(notificationFilter)
+  const categoryFiltered = allNotifications && isCategoryFilter(notificationFilter)
     ? filterNotifications(allNotifications, notificationFilter)
     : null;
   const visible = categoryFiltered
@@ -279,7 +318,6 @@ export default function NotificationsPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Notifications"
       subtitle="Assignment, attendance, inspection, and escalation notices"
     >
@@ -319,16 +357,16 @@ export default function NotificationsPage() {
         </section>
 
         <div className="flex min-w-0 flex-wrap gap-1 border-b border-border" role="group" aria-label="Filter notifications">
-          {([
-            ["ALL", "All"],
-            ["UNREAD", "Unread"],
-            ["ATTENDANCE", "Attendance"],
-            ["TASKS", "Tasks"],
-            ["INSPECTIONS", "Inspections"],
-            ["ESCALATION", "Escalations"],
-            ["SYSTEM", "System"],
-          ] as const).map(([filter, label]) => (
-            <button key={filter} type="button" aria-pressed={notificationFilter === filter} className={`min-h-11 border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => { if (notificationFilter === filter) return; setError(null); setPage(1); setNotificationFilter(filter); if (filter === "ALL" || filter === "UNREAD" || allNotifications === null) setIsLoading(true); }}>{label}</button>
+          {NOTIFICATION_FILTERS.map(([filter, label]) => (
+            <button
+              key={filter}
+              type="button"
+              aria-pressed={notificationFilter === filter}
+              className={`min-h-11 min-w-11 border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${notificationFilter === filter ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+              onClick={() => changeFilter(filter)}
+            >
+              {label}
+            </button>
           ))}
         </div>
 

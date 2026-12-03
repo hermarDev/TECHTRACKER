@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { CircleAlert, FileDown, FileText } from "lucide-react";
-import type { Role } from "@/lib/types";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { manilaDateKey } from "@/lib/time";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -68,7 +68,7 @@ function getDatePreset(preset: DatePreset, now = new Date()) {
 }
 
 export default function AdminReportsPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const { user, error: sessionError } = useWorkspaceSession();
   const [unread, setUnread] = React.useState(0);
   const [batches, setBatches] = React.useState<AdminBatch[]>([]);
   const [batchesLoaded, setBatchesLoaded] = React.useState(false);
@@ -76,7 +76,8 @@ export default function AdminReportsPage() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [total, setTotal] = React.useState(0);
-  const [error, setError] = React.useState<string | null>(null);
+  const [localError, setError] = React.useState<string | null>(null);
+  const error = localError ?? sessionError;
 
   const filters = useDraftForm<{ type: string; batchId: string; section: string; dateFrom: string; dateTo: string }>(
     "techtracker-report-filters",
@@ -93,15 +94,9 @@ export default function AdminReportsPage() {
     filters.values.dateTo !== appliedFilters.dateTo;
 
   React.useEffect(() => {
+    if (!user) return;
     void (async () => {
       try {
-        const meRes = await fetch("/api/auth/me");
-        if (!meRes.ok) {
-          setError("Your session expired. Please sign in again.");
-          return;
-        }
-        const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-        setUser(meBody.user);
         try {
           const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
           if (notifRes.ok) {
@@ -122,7 +117,7 @@ export default function AdminReportsPage() {
         setError("TechTracker could not reach the server. Check your connection and retry.");
       }
     })();
-  }, []);
+  }, [user]);
 
   const loadReport = React.useCallback(
     async (
