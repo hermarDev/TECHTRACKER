@@ -1,4 +1,4 @@
-use super::attendance::{
+use crate::duty::{
     apply_credit_rounding, auto_approval_eligible, duplicate_photo_error,
     evaluate_time_in_regularity, photo_sha256, validate_time_in_shift_day,
 };

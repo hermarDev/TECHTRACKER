@@ -10,6 +10,17 @@ pub async fn write_audit_log(
     entity_id: &str,
     details: Value,
 ) -> Result<(), AppError> {
+    write_audit_log_db(&state.db, actor_id, action, entity_type, entity_id, details).await
+}
+
+pub async fn write_audit_log_db(
+    db: &sqlx::PgPool,
+    actor_id: Option<&str>,
+    action: &str,
+    entity_type: &str,
+    entity_id: &str,
+    details: Value,
+) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO \"AuditLog\" (id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
     )
@@ -19,7 +30,7 @@ pub async fn write_audit_log(
     .bind(entity_type)
     .bind(entity_id)
     .bind(details)
-    .execute(&state.db)
+    .execute(db)
     .await?;
     Ok(())
 }
