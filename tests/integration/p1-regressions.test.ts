@@ -86,13 +86,20 @@ async function createVerifiedStudent(label: string) {
   return (await jsonOf(register)).user as { id: string; email: string };
 }
 
+const loginCookieCache = new Map<string, string>();
+
 async function login(email: string, password = PASSWORD) {
+  const key = `${email}:${password}`;
+  const cached = loginCookieCache.get(key);
+  if (cached) return cached;
   const res = await api("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
   expect(res.status).toBe(200);
-  return cookieOf(res);
+  const cookie = cookieOf(res);
+  loginCookieCache.set(key, cookie);
+  return cookie;
 }
 
 async function withConfig(overrides: TestConfigOverrides, run: () => Promise<void>) {

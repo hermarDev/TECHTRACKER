@@ -42,6 +42,14 @@ fn secure_cookie(config: &crate::config::Config) -> bool {
     config.is_prod() || config.app_url.starts_with("https://")
 }
 
+fn auth_source_limit(default: i64) -> i64 {
+    std::env::var("TECHTRACKER_AUTH_SOURCE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
 fn source_ip(
     peer_addr: SocketAddr,
     headers: &HeaderMap,
@@ -100,7 +108,12 @@ async fn register(
     );
     if !state
         .rate_limiter
-        .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
+        .allow(
+            &state.db,
+            &source_bucket,
+            auth_source_limit(60),
+            chrono::Duration::minutes(10),
+        )
         .await
         .unwrap_or(false)
     {
@@ -311,11 +324,12 @@ async fn login(
         source_ip(peer_addr, &headers, is_trusted_proxy)
     );
     let limit_key = format!("login:{email}");
+    let source_limit = auth_source_limit(20);
 
-    for key in [&source_limit_key, &limit_key] {
+    for (key, max_attempts) in [(&source_limit_key, source_limit), (&limit_key, 20)] {
         if !state
             .rate_limiter
-            .allow(&state.db, key, 20, chrono::Duration::seconds(60))
+            .allow(&state.db, key, max_attempts, chrono::Duration::seconds(60))
             .await
             .unwrap_or(false)
         {
@@ -551,7 +565,12 @@ async fn forgot_password(
     let limit_key = format!("forgot:{email}");
     if !state
         .rate_limiter
-        .allow(&state.db, &source_bucket, 60, chrono::Duration::minutes(10))
+        .allow(
+            &state.db,
+            &source_bucket,
+            auth_source_limit(60),
+            chrono::Duration::minutes(10),
+        )
         .await
         .unwrap_or(false)
         || !state

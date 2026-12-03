@@ -78,6 +78,7 @@ jobs:
       DATABASE_URL: postgresql://techtracker:techtracker_ci@127.0.0.1:5432/techtracker?schema=public
       RUST_BACKEND_URL: http://127.0.0.1:8080
       SESSION_SECRET: ci-session-secret-32-chars-minimum-00
+      TECHTRACKER_AUTH_SOURCE_LIMIT: "500"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
