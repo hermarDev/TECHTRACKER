@@ -13,12 +13,30 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Before modifying any frontend route, shared component, or backend contract:
 
 1. Read [DESIGN.md](./DESIGN.md) for Canon tokens, shapes, typography, and no-gradient/no-blur rules.
-2. Read [UX_GUIDELINES.md](./UX_GUIDELINES.md) for mandatory attendance/evidence rules (no GPS, no facial recognition, EXIF stripping, 2–3 interactions), 44×44px mobile touch targets, 320–1920px zero-overflow requirements, and role layouts.
-3. Reuse shared primitives documented in [docs/ux/contracts/SHARED_COMPONENTS.md](./docs/ux/contracts/SHARED_COMPONENTS.md) (`PageHeader`, `SectionCard`, `StatusBadge`, `EmptyState`, `KeyValue`, `ResponsiveTable`, `DataTableToolbar`, `DataTablePagination`, `StickyActionBar`, `ConfirmDialog`, `SmartDutyClock`) instead of hand-rolling headers, tables, or empty states.
-4. Preserve additive API contracts in [docs/ux/contracts/API_CHANGES.md](./docs/ux/contracts/API_CHANGES.md) and RBAC rules (coordinator batch/room isolation; `INTERNAL_STAFF_ONLY` remarks hidden from students).
-5. Run the full verification checklist in `UX_GUIDELINES.md` (`lint`, `typecheck`, `npm test`, `npm run build`, `cargo test`, `cargo clippy`, `npx playwright test --workers=1`) before completing work.
+2. Read [UX_GUIDELINES.md](./UX_GUIDELINES.md) for mandatory attendance/evidence rules (no GPS, no facial recognition, EXIF stripping, 2–3 interactions), 44×44px mobile touch targets, 320–1920px zero-overflow requirements, and role layouts. Use canonical domain terms from [GLOSSARY.md](./GLOSSARY.md) in UI copy and docs.
+3. Reuse shared primitives documented in [docs/ux/contracts/SHARED_COMPONENTS.md](./docs/ux/contracts/SHARED_COMPONENTS.md) (`PageHeader`, `SectionCard`, `StatusBadge`, `EmptyState`, `KeyValue`, `ResponsiveTable`, `DataTableToolbar`, `DataTablePagination`, `StickyActionBar`, `ConfirmDialog`, `SmartDutyClock`, `AuditLogView`) instead of hand-rolling headers, tables, or empty states; document new `src/components/shell/` primitives there.
+4. Preserve additive API contracts in [docs/ux/contracts/API_CHANGES.md](./docs/ux/contracts/API_CHANGES.md) (document new routes there) and RBAC rules (coordinator batch/room isolation; `INTERNAL_STAFF_ONLY` remarks hidden from students).
+5. Run the verification checklist in `UX_GUIDELINES.md` (`lint`, `typecheck`, `npm test` for unit tests, `npm run build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, plus `npm run test:integration` and `npx playwright test --workers=1` when servers are running) before completing work.
 
 ## Second Brain
 
 - Before major work: run `big-brain search techtracker`.
 - After major work: publish a handoff via `big-brain handoff techtracker <file.json>`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues (`hermarDev/TECHTRACKER`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agents/domain.md`.
+
+### Coding standards
+
+Review rules and judgement calls live in `CODING_STANDARDS.md`.

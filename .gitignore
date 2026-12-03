@@ -26,6 +26,9 @@
 # rust backend
 /backend/target/
 
+# temporary agent worktrees
+/.worktrees/
+
 # misc
 .DS_Store
 *.pem
