@@ -1,14 +1,14 @@
-pub mod admin;
-pub mod attendance;
-pub mod auth;
-pub mod files;
-pub mod inspections;
-pub mod messages;
-pub mod notifications;
-pub mod profile;
-pub mod superadmin;
-pub mod tasks;
-pub mod uploads;
+mod admin;
+mod attendance;
+mod auth;
+mod files;
+mod inspections;
+mod messages;
+mod notifications;
+mod profile;
+mod superadmin;
+mod tasks;
+mod uploads;
 
 #[cfg(test)]
 mod attendance_duty_tests;
