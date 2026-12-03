@@ -62,28 +62,6 @@ fn truncate_chars(value: &str, max: usize) -> String {
     }
 }
 
-fn push_accreditation_table_header(ops: &mut Vec<Op>, header_y: f32) {
-    let cols = [14.0f32, 40.0, 66.0, 92.0, 118.0];
-    let headers = ["Date", "Time-In", "Time-Out", "Credited", "Status"];
-    ops.push(Op::SaveGraphicsState);
-    ops.push(Op::StartTextSection);
-    for (i, h) in headers.iter().enumerate() {
-        ops.push(Op::SetTextCursor {
-            pos: Point::new(Mm(cols[i]), Mm(header_y)),
-        });
-        ops.push(Op::SetFont {
-            font: PdfFontHandle::Builtin(BuiltinFont::HelveticaBold),
-            size: Pt(8.0),
-        });
-        ops.push(Op::SetLineHeight { lh: Pt(8.0) });
-        ops.push(Op::ShowText {
-            items: vec![TextItem::Text(h.to_string())],
-        });
-    }
-    ops.push(Op::EndTextSection);
-    ops.push(Op::RestoreGraphicsState);
-}
-
 #[allow(clippy::vec_init_then_push)]
 pub fn generate_accreditation_pdf(
     student: &AccreditationStudent,
@@ -167,8 +145,9 @@ pub fn generate_accreditation_pdf(
     ops.push(Op::RestoreGraphicsState);
 
     // Table header
+    let headers = ["Date", "Time-In", "Time-Out", "Credited", "Status"];
     let cols = [14.0f32, 40.0, 66.0, 92.0, 118.0];
-    push_accreditation_table_header(&mut ops, 242.0);
+    push_table_header(&mut ops, &headers, &cols, 242.0, 8.0);
 
     // Table rows, spilling onto new pages instead of truncating the log.
     let mut pages: Vec<PdfPage> = Vec::new();
@@ -207,7 +186,7 @@ pub fn generate_accreditation_pdf(
         if y < 24.0 {
             pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
             ops = Vec::new();
-            push_accreditation_table_header(&mut ops, 268.0);
+            push_table_header(&mut ops, &headers, &cols, 268.0, 8.0);
             y = 262.0;
         }
     }

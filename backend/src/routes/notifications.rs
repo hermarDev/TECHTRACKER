@@ -35,12 +35,7 @@ async fn list(
     auth: AuthUser,
     Query(q): Query<NotifQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = q.page.unwrap_or(1).max(1);
-    let mut ps = q.page_size.unwrap_or(15);
-    if ![15, 25, 50].contains(&ps) {
-        ps = 15;
-    }
-    let skip = (page - 1) * ps;
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let unread_only = q.unread_only.unwrap_or(false);
     let mut rows_query = QueryBuilder::new(
         "SELECT id,\"userId\",type::text,title,body,link,\"isRead\",\"createdAt\"::timestamptz FROM \"Notification\" WHERE \"userId\"=",

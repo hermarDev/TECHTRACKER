@@ -20,6 +20,8 @@ struct TasksQuery {
     page_size: Option<i64>,
     search: Option<String>,
     status: Option<String>,
+    #[serde(rename = "activeOnly")]
+    active_only: Option<bool>,
     origin: Option<String>,
 }
 
@@ -343,6 +345,7 @@ async fn create_self(
                 let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
                     .await
                     .map_err(|e| AppError::BadRequest(e.into()))?;
+                ensure_task_attachment_capacity(&uploads)?;
                 let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
                     AppError::BadRequest(
                         "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.".into(),
@@ -505,7 +508,7 @@ async fn create_self(
         sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ASSIGNMENT','Student logged an unassigned task',$3,$4,false,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&coordinator_id)
             .bind(format!("{} logged '{}'.", auth.0.full_name, title))
-            .bind(format!("/tasks/{task_id}")).execute(&mut *tx).await?;
+            .bind(format!("/admin/tasks/{task_id}")).execute(&mut *tx).await?;
         crate::audit::write_audit_log_tx(
             &mut tx,
             Some(&auth.0.sub),
@@ -684,6 +687,7 @@ async fn list(
         Some(s) if TASK_STATUSES.contains(&s) => s.to_string(),
         _ => String::new(),
     };
+    let active_only = q.status.is_none() && q.active_only == Some(true);
     let origin = match q.origin.as_deref() {
         Some("ASSIGNED") => Some("ASSIGNED"),
         Some("UNASSIGNED") => Some("UNASSIGNED"),
@@ -695,7 +699,7 @@ async fn list(
     let mut data_query = QueryBuilder::new(
         "SELECT t.id,t.title,t.instructions,t.category,t.origin,t.\"targetLab\",t.\"targetUnits\",t.deadline::timestamptz,t.\"batchId\",t.\"createdById\",t.\"createdAt\"::timestamptz,t.\"updatedAt\"::timestamptz FROM \"Task\" t WHERE TRUE",
     );
-    if auth.0.role == "STUDENT" || !status.is_empty() {
+    if auth.0.role == "STUDENT" || !status.is_empty() || active_only {
         for query in [&mut count_query, &mut data_query] {
             query.push(" AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"=t.id");
             if auth.0.role == "STUDENT" {
@@ -703,6 +707,8 @@ async fn list(
             }
             if !status.is_empty() {
                 query.push(" AND ta.status::text=").push_bind(&status);
+            } else if active_only {
+                query.push(" AND ta.status::text IN ('ASSIGNED', 'IN_PROGRESS', 'RETURNED')");
             }
             query.push(")");
         }
@@ -1227,6 +1233,13 @@ async fn submit(
     }}))).into_response())
 }
 
+fn review_notification_body(remark: Option<&str>) -> &str {
+    remark
+        .map(str::trim)
+        .filter(|remark| !remark.is_empty())
+        .unwrap_or("Your task review was updated.")
+}
+
 async fn review(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1358,10 +1371,7 @@ async fn review(
     )
     .await
     .ok();
-    let student_body = b
-        .student_visible_remark
-        .as_deref()
-        .unwrap_or("Your task review was updated.");
+    let student_body = review_notification_body(b.student_visible_remark.as_deref());
     let notification_title = if new_status == "ACCEPTED" {
         "Task accepted"
     } else {
@@ -1376,11 +1386,11 @@ async fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_task_attachment_capacity, MAX_TASK_ATTACHMENTS};
+    use super::{ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS};
     use crate::error::AppError;
 
     #[test]
-    fn task_submission_allows_five_attachments_and_rejects_the_sixth() {
+    fn task_upload_allows_five_attachments_and_rejects_the_sixth() {
         let mut uploads = Vec::new();
         for _ in 0..MAX_TASK_ATTACHMENTS {
             ensure_task_attachment_capacity(&uploads).unwrap();
@@ -1392,5 +1402,19 @@ mod tests {
             Err(AppError::BadRequest(message))
                 if message == "Maximum of 5 attachments allowed per submission."
         ));
+    }
+
+    #[test]
+    fn review_notification_uses_default_for_missing_or_blank_remarks() {
+        for remark in [None, Some(""), Some(" \t\n")] {
+            assert_eq!(
+                review_notification_body(remark),
+                "Your task review was updated."
+            );
+        }
+        assert_eq!(
+            review_notification_body(Some("  Please clarify.  ")),
+            "Please clarify."
+        );
     }
 }
