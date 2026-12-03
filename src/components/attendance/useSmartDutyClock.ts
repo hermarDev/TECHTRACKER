@@ -1,6 +1,6 @@
 import * as React from "react";
 import { computeHoursProgress } from "@/lib/hours";
-import { formatMandaueTime } from "@/lib/time";
+import { formatMandaueTime, manilaDateKey } from "@/lib/time";
 
 type PunchAction = "TIME_IN" | "TIME_OUT";
 
@@ -145,15 +145,6 @@ function formatDuration(milliseconds: number) {
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainder = seconds % 60;
   return [hours, minutes, remainder].map((value) => String(value).padStart(2, "0")).join(":");
-}
-
-function manilaDateKey(value: string) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(value));
 }
 
 export function useSmartDutyClock({

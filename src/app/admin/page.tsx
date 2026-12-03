@@ -31,10 +31,11 @@ type Metrics = {
   defectRooms: number | null;
   flaggedUnits: number | null;
   dutyHours: number | null;
-  dutyHoursTruncated: boolean;
   dailyActivity: DailyActivity[];
   batchDutyProgress: BatchDutyProgress[];
 };
+
+type OverviewData = Partial<{ [Key in keyof Metrics]: Metrics[Key] | null }>;
 
 type BatchDutyProgress = {
   batchId: string;
@@ -64,58 +65,9 @@ const INITIAL_METRICS: Metrics = {
   defectRooms: null,
   flaggedUnits: null,
   dutyHours: null,
-  dutyHoursTruncated: false,
   dailyActivity: [],
   batchDutyProgress: [],
 };
-
-async function countOf(url: string): Promise<number | null> {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const body = (await res.json()) as { total?: number };
-    return typeof body.total === "number" ? body.total : null;
-  } catch {
-    return null;
-  }
-}
-
-async function sumDutyHours(): Promise<{ sum: number; truncated: boolean; dailyActivity: DailyActivity[]; batchDutyProgress: BatchDutyProgress[] } | null> {
-  try {
-    let sum = 0;
-    let fetched = 0;
-    let page = 1;
-    let truncated = false;
-    let dailyActivity: DailyActivity[] = [];
-    let batchDutyProgress: BatchDutyProgress[] = [];
-    for (let i = 0; i < 5; i++) {
-      const res = await fetch(`/api/admin/reports?type=duty-hours&page=${page}&pageSize=50`);
-      if (!res.ok) return null;
-      const body = (await res.json()) as {
-        data?: { value: string }[];
-        total: number;
-        dailyActivity?: DailyActivity[] | null;
-        batchDutyProgress?: BatchDutyProgress[] | null;
-      };
-      const records = Array.isArray(body.data) ? body.data : [];
-      if (i === 0) {
-        dailyActivity = Array.isArray(body.dailyActivity) ? body.dailyActivity : [];
-        batchDutyProgress = Array.isArray(body.batchDutyProgress) ? body.batchDutyProgress : [];
-      }
-      for (const row of records) {
-        const hours = Number(row.value);
-        if (Number.isFinite(hours)) sum += hours;
-      }
-      fetched += records.length;
-      if (fetched >= body.total || records.length === 0) break;
-      page += 1;
-      if (i === 4) truncated = true;
-    }
-    return { sum, truncated, dailyActivity, batchDutyProgress };
-  } catch {
-    return null;
-  }
-}
 
 export default function AdminDashboardPage() {
   const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
@@ -126,91 +78,60 @@ export default function AdminDashboardPage() {
   const [liveDutyError, setLiveDutyError] = React.useState(false);
 
   React.useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const load = async () => {
       setError(null);
       try {
-        const meRes = await fetch("/api/auth/me");
+        const meRes = await fetch("/api/auth/me", { signal });
         if (!meRes.ok) {
-          setError("Your session expired. Please sign in again.");
+          if (!signal.aborted) setError("Your session expired. Please sign in again.");
           return;
         }
         const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-        if (cancelled) return;
+        if (signal.aborted) return;
         setUser(meBody.user);
         if (meBody.user.role === "STUDENT") return;
-        const [studentsTotal, studentsPending, batchesTotal, attendancePending, attendanceEscalated, tasksTotal, tasksPendingReview, assignmentsTotal, inspectionsTotal, inspectionsPendingReview, roomsRes, hours, notifications, liveDutyRes] =
-          await Promise.all([
-            countOf("/api/admin/students?page=1&pageSize=1"),
-            countOf("/api/admin/students?page=1&pageSize=1&status=PENDING_VERIFICATION"),
-            countOf("/api/admin/batches?page=1&pageSize=1"),
-            countOf("/api/attendance?page=1&pageSize=1&status=PENDING"),
-            countOf("/api/attendance?page=1&pageSize=1&status=ESCALATED"),
-            countOf("/api/tasks?page=1&pageSize=1"),
-            countOf("/api/tasks?page=1&pageSize=1&status=SUBMITTED"),
-            countOf("/api/admin/reports?type=task-progress&page=1&pageSize=1"),
-            countOf("/api/inspections?page=1&pageSize=1"),
-            countOf("/api/inspections?page=1&pageSize=1&status=SUBMITTED"),
-            fetch("/api/inspections/rooms").then(
-              (res) => res.ok ? (res.json() as Promise<{ rooms: { id: string; name: string; building: string; units: { id: string; unitCode: string; condition: string }[] }[] }>) : null,
-              () => null,
-            ),
-            sumDutyHours(),
-            fetch("/api/notifications?page=1&pageSize=50").then(
-              (res) => res.ok ? (res.json() as Promise<{ unread?: number; data: { isRead: boolean }[] }>) : null,
-              () => null,
-            ),
-            fetch("/api/admin/live-duty", { cache: "no-store" }).then(
-              async (res) => res.ok ? await res.json() as LiveDutyData : null,
-              () => null,
-            ),
-          ]);
-        if (!cancelled) {
-          setLiveDuty(liveDutyRes);
-          setLiveDutyError(!liveDutyRes);
-        }
-        if (!cancelled && notifications) setUnread(notifications.unread ?? notifications.data.filter((n) => !n.isRead).length);
 
-        if (cancelled) return;
-        let defectRooms: number | null = null;
-        let flaggedUnits: number | null = null;
-        if (roomsRes) {
-          const roomsWithDefects = roomsRes.rooms.filter((room) =>
-            room.units.some((unit) => unit.condition === "NEEDS_MAINTENANCE" || unit.condition === "NEEDS_REPAIR"),
-          );
-          defectRooms = roomsWithDefects.length;
-          flaggedUnits = roomsRes.rooms.reduce(
-            (acc, room) =>
-              acc + room.units.filter((unit) => unit.condition !== "FUNCTIONING").length,
-            0,
-          );
+        const [overview, notifications, duty] = await Promise.allSettled([
+          fetch("/api/admin/overview", { signal }).then(
+            (res) => res.ok ? res.json() as Promise<OverviewData | null> : null,
+          ),
+          fetch("/api/notifications?page=1&pageSize=50", { signal }).then(
+            (res) => res.ok ? res.json() as Promise<{ unread?: number; data?: { isRead: boolean }[] }> : null,
+          ),
+          fetch("/api/admin/live-duty", { cache: "no-store", signal }).then(
+            (res) => res.ok ? res.json() as Promise<LiveDutyData | null> : null,
+          ),
+        ]);
+        if (signal.aborted) return;
+
+        const liveDutyData = duty.status === "fulfilled" ? duty.value : null;
+        setLiveDuty(liveDutyData);
+        setLiveDutyError(!liveDutyData);
+
+        if (notifications.status === "fulfilled" && notifications.value) {
+          const { unread, data } = notifications.value;
+          setUnread(unread ?? data?.filter((notification) => !notification.isRead).length ?? 0);
         }
-        setMetrics({
-          studentsTotal,
-          studentsPending,
-          batchesTotal,
-          attendancePending,
-          attendanceEscalated,
-          tasksTotal,
-          tasksPendingReview,
-          assignmentsTotal,
-          inspectionsTotal,
-          inspectionsPendingReview,
-          defectRooms,
-          flaggedUnits,
-          dutyHours: hours?.sum ?? null,
-          dutyHoursTruncated: hours?.truncated ?? false,
-          dailyActivity: hours?.dailyActivity ?? [],
-          batchDutyProgress: hours?.batchDutyProgress ?? [],
-        });
+
+        if (overview.status === "fulfilled" && overview.value) {
+          const data = overview.value;
+          setMetrics({
+            ...INITIAL_METRICS,
+            ...data,
+            dailyActivity: data.dailyActivity ?? [],
+            batchDutyProgress: data.batchDutyProgress ?? [],
+          });
+        } else {
+          setError("Dashboard metrics could not be loaded. Refresh the page to try again.");
+        }
       } catch {
-        if (!cancelled) setError("TechTracker could not reach the server. Check your connection and retry.");
+        if (!signal.aborted) setError("TechTracker could not reach the server. Check your connection and retry.");
       }
     };
     void load();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, []);
 
   if (!user) {
@@ -369,7 +290,7 @@ export default function AdminDashboardPage() {
 
         <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
-            <KeyValue label="Duty hours recorded" value={metrics.dutyHours === null ? "—" : `${metrics.dutyHoursTruncated ? "≥ " : ""}${metrics.dutyHours.toFixed(2)} h`} valueClassName="font-mono tabular-ledger" />
+            <KeyValue label="Duty hours recorded" value={metrics.dutyHours === null ? "—" : `${metrics.dutyHours.toFixed(2)} h`} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Lab inspections" value={metricValue(metrics.inspectionsTotal)} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Students" value={metricValue(metrics.studentsTotal)} valueClassName="font-mono tabular-ledger" />
@@ -389,8 +310,7 @@ export default function AdminDashboardPage() {
           <Info aria-hidden="true" />
           <AlertTitle>Metrics scope</AlertTitle>
           <AlertDescription>
-            Figures cover the batches you coordinate. Duty hours aggregate logged attendance on this device
-            session; the exact total is available in Operational Reports with CSV/PDF export.
+            Figures cover the batches you coordinate. Operational Reports includes CSV and PDF exports.
           </AlertDescription>
         </Alert>
       </div>

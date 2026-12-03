@@ -206,7 +206,7 @@ export default function AdminBatchesPage() {
   React.useEffect(() => {
     if (!wizardOpen || wizardStep !== 2) return;
     void (async () => {
-      const res = await fetch("/api/admin/students?page=1&pageSize=50&status=ACTIVE");
+      const res = await fetch("/api/admin/students?page=1&pageSize=50&status=ACTIVE&unassigned=true");
       if (!res.ok) {
         toast.error("Verified students could not be loaded.");
         return;

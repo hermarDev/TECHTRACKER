@@ -59,6 +59,7 @@ function AdminAttendanceContent() {
     return ["PENDING", "APPROVED", "REJECTED", "ESCALATED"].includes(status) ? status : "PENDING";
   });
   const [isLoading, setIsLoading] = React.useState(true);
+  const [reloadKey, setReloadKey] = React.useState(0);
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
   const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
   const [approveTargetNext, setApproveTargetNext] = React.useState(false);
@@ -80,35 +81,6 @@ function AdminAttendanceContent() {
   const [escalatePolicy, setEscalatePolicy] = React.useState("");
   const [escalateErrors, setEscalateErrors] = React.useState({ summary: "", policy: "" });
 
-  const load = React.useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: page.toString(),
-        pageSize: pageSize.toString(),
-        ...(search && { search }),
-        ...(statusFilter && { status: statusFilter }),
-      });
-      const [me, records] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/attendance?${params.toString()}`)
-      ]);
-      if (me.ok) setUser((await me.json()).user);
-      if (records.ok) {
-        const data = await records.json();
-        setItems(data.items);
-        setTotal(data.total ?? data.items.length);
-        setCleanPendingCount(typeof data.cleanPendingCount === "number"
-          ? data.cleanPendingCount
-          : data.items.filter((item: Item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
-      }
-    } catch {
-      toast.error("Failed to load attendance queue");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [page, pageSize, search, statusFilter]);
-
   React.useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/me", { signal: controller.signal })
@@ -120,28 +92,39 @@ function AdminAttendanceContent() {
 
   React.useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const { signal } = controller;
+    const load = async () => {
       setIsLoading(true);
       try {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), ...(search && { search }), ...(statusFilter && { status: statusFilter }) });
-        const response = await fetch(`/api/attendance?${params}`, { signal: controller.signal });
+        const params = new URLSearchParams({
+          page: String(page),
+          pageSize: String(pageSize),
+          ...(search && { search }),
+          ...(statusFilter && { status: statusFilter }),
+        });
+        const response = await fetch(`/api/attendance?${params}`, { signal });
         if (!response.ok) throw new Error("Request failed");
-        const data = await response.json();
-        if (!controller.signal.aborted) {
-          setItems(data.items);
-          setTotal(data.total ?? data.items.length);
-          setCleanPendingCount(typeof data.cleanPendingCount === "number"
-            ? data.cleanPendingCount
-            : data.items.filter((item: Item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
-        }
+        const data = (await response.json()) as { items: Item[]; total?: number; cleanPendingCount?: number };
+        if (signal.aborted) return;
+        setItems(data.items);
+        setTotal(data.total ?? data.items.length);
+        setCleanPendingCount(typeof data.cleanPendingCount === "number"
+          ? data.cleanPendingCount
+          : data.items.filter((item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
       } catch {
-        if (!controller.signal.aborted) toast.error("Failed to load attendance");
+        if (!signal.aborted) toast.error("Failed to load attendance");
       } finally {
-        if (!controller.signal.aborted) setIsLoading(false);
+        if (!signal.aborted) setIsLoading(false);
       }
-    }, 250);
+    };
+    const timer = window.setTimeout(() => { void load(); }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [page, pageSize, search, statusFilter]);
+  }, [page, pageSize, search, statusFilter, reloadKey]);
+
+  const reload = () => {
+    setIsLoading(true);
+    setReloadKey((key) => key + 1);
+  };
 
   const review = async (id: string, status: "APPROVED" | "REJECTED", advanceToNext = false) => {
     const remark = (remarks[id] ?? "").trim();
@@ -165,7 +148,7 @@ function AdminAttendanceContent() {
               .find((item) => item.id !== id && item.status === "PENDING")
           : undefined;
         setReviewItemId(nextPending?.id ?? null);
-        await load();
+        reload();
       } else {
         const body = await response.json();
         toast.error(body.error || "Failed to review");
@@ -216,7 +199,7 @@ function AdminAttendanceContent() {
     if (approved > 0) {
       toast.success(`${approved} attendance record${approved === 1 ? "" : "s"} approved.`);
       setSelectedIds((current) => current.filter((id) => !bulkApproveIds.includes(id)));
-      await load();
+      reload();
     }
     if (failure) toast.error(failure);
     setBulkApproveBusy(false);
@@ -238,7 +221,7 @@ function AdminAttendanceContent() {
       setCleanApprovalStatus(`${approvedCount} clean attendance record${approvedCount === 1 ? "" : "s"} approved.`);
       setCleanPendingCount(0);
       setCleanApprovalConfirmOpen(false);
-      await load();
+      reload();
     } catch {
       setCleanApprovalError("Network error while approving clean attendance records.");
     } finally {
@@ -349,7 +332,7 @@ function AdminAttendanceContent() {
         setCorrectTimeIn("");
         setCorrectTimeOut("");
         setCorrectReason("");
-        await load();
+        reload();
       } else {
         const body = await response.json();
         toast.error(body.error || "Failed to correct");
@@ -375,7 +358,7 @@ function AdminAttendanceContent() {
         setEscalateDialogOpen(null);
         setEscalateSummary("");
         setEscalatePolicy("");
-        await load();
+        reload();
       } else {
         const body = await response.json();
         toast.error(body.error || "Failed to escalate");
