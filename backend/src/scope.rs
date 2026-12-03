@@ -1,7 +1,7 @@
 use crate::auth::SessionPayload;
 use crate::error::AppError;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -76,6 +76,28 @@ impl<'a> ActorScope<'a> {
         if let Some(coordinator_id) = self.coordinator_id() {
             qb.push(format!(" AND {room_alias}.\"assignedAdminId\" = "));
             qb.push_bind(coordinator_id.to_string());
+        }
+    }
+
+    pub fn push_task_scope(&self, qb: &mut QueryBuilder<'_, Postgres>, task_alias: &str) {
+        match self.role {
+            Role::Student => {
+                qb.push(format!(
+                    " AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"={task_alias}.id AND ta.\"studentId\"="
+                ));
+                qb.push_bind(self.user_id.to_string());
+                qb.push(")");
+            }
+            Role::Admin => {
+                qb.push(format!(" AND ({task_alias}.\"createdById\"="));
+                qb.push_bind(self.user_id.to_string());
+                qb.push(format!(
+                    " OR ({task_alias}.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id={task_alias}.\"batchId\" AND b.\"coordinatorId\"="
+                ));
+                qb.push_bind(self.user_id.to_string());
+                qb.push(")))");
+            }
+            Role::SuperAdmin => {}
         }
     }
 
@@ -164,6 +186,116 @@ impl<'a> ActorScope<'a> {
             Role::SuperAdmin => Ok(()),
             Role::Admin if coordinator_id == self.user_id => Ok(()),
             Role::Admin | Role::Student => Err(AppError::Forbidden),
+        }
+    }
+
+    pub fn can_access_attendance_record(
+        &self,
+        student_id: &str,
+        coordinator_id: Option<&str>,
+    ) -> bool {
+        match self.role {
+            Role::SuperAdmin => true,
+            Role::Admin => coordinator_id == Some(self.user_id),
+            Role::Student => student_id == self.user_id,
+        }
+    }
+
+    pub async fn can_access_attendance(
+        &self,
+        db: &PgPool,
+        attendance_id: &str,
+    ) -> Result<(String, String), AppError> {
+        let mut conn = db.acquire().await?;
+        self.can_access_attendance_conn(&mut conn, attendance_id).await
+    }
+
+    pub async fn can_access_attendance_conn(
+        &self,
+        conn: &mut PgConnection,
+        attendance_id: &str,
+    ) -> Result<(String, String), AppError> {
+        let row = sqlx::query(
+            "SELECT a.\"studentId\", b.\"coordinatorId\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id WHERE a.id=$1",
+        )
+        .bind(attendance_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(AppError::NotFound)?;
+        let student_id: String = row.try_get("studentId")?;
+        let coordinator_id: String = row.try_get("coordinatorId")?;
+        if !self.can_access_attendance_record(&student_id, Some(&coordinator_id)) {
+            return Err(AppError::NotFound);
+        }
+        Ok((student_id, coordinator_id))
+    }
+
+    /// Ensure every assignee is an active Student within the actor's Coordinator Scope (and unique).
+    pub async fn ensure_task_assignees_in_scope(
+        &self,
+        conn: &mut PgConnection,
+        student_ids: &[String],
+    ) -> Result<(), AppError> {
+        self.require_staff()?;
+        let mut seen = HashSet::with_capacity(student_ids.len());
+        for sid in student_ids {
+            if !seen.insert(sid) {
+                return Err(AppError::Forbidden);
+            }
+        }
+        let valid_count: i64 = match self.role {
+            Role::SuperAdmin => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM \"User\" WHERE id = ANY($1) AND role::text='STUDENT' AND status::text='ACTIVE'",
+                )
+                .bind(student_ids)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Role::Admin => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM \"User\" u JOIN \"Batch\" b ON u.\"batchId\"=b.id WHERE u.id = ANY($1) AND u.role::text='STUDENT' AND u.status::text='ACTIVE' AND b.\"coordinatorId\"=$2",
+                )
+                .bind(student_ids)
+                .bind(self.user_id)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Role::Student => return Err(AppError::Forbidden),
+        };
+        if valid_count != student_ids.len() as i64 {
+            return Err(AppError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Staff can manage/review a Task if System Owner, creator, or Coordinator of an unassigned task's batch.
+    pub async fn can_manage_task_conn(
+        &self,
+        conn: &mut PgConnection,
+        created_by_id: &str,
+        origin: &str,
+        batch_id: Option<&str>,
+    ) -> Result<bool, AppError> {
+        match self.role {
+            Role::SuperAdmin => Ok(true),
+            Role::Admin => {
+                if created_by_id == self.user_id {
+                    return Ok(true);
+                }
+                if origin != "UNASSIGNED" {
+                    return Ok(false);
+                }
+                let ok: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM \"Batch\" WHERE id=$1 AND \"coordinatorId\"=$2)",
+                )
+                .bind(batch_id)
+                .bind(self.user_id)
+                .fetch_one(&mut *conn)
+                .await?;
+                Ok(ok)
+            }
+            Role::Student => Ok(false),
         }
     }
 
@@ -751,5 +883,163 @@ mod tests {
         assert_eq!(s1_closed_count, 0);
         assert_eq!(s1_open_count, 1);
         assert_eq!(sa_count, 2);
+
+        // Task list query scoping: creator, unassigned batch-coordinated, assigned student, superadmin
+        let task_assigned_c2 = format!("scope-task-c2-{tag}");
+        let task_unassigned_b2 = format!("scope-task-b2-{tag}");
+        sqlx::query(
+            "INSERT INTO \"Task\" (id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'C2','I','ASSIGNED',NOW(),$2,$3,NOW())",
+        )
+        .bind(&task_assigned_c2)
+        .bind(&batch2)
+        .bind(&coord2)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO \"Task\" (id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'B2','I','UNASSIGNED',NOW(),$2,$3,NOW())",
+        )
+        .bind(&task_unassigned_b2)
+        .bind(&batch2)
+        .bind(&stu3)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let task_count_for = |actor: &ActorScope<'_>| {
+            let mut qb = QueryBuilder::new("SELECT COUNT(*) FROM \"Task\" t WHERE t.id IN (");
+            qb.push_bind(task1.clone())
+                .push(", ")
+                .push_bind(task_assigned_c2.clone())
+                .push(", ")
+                .push_bind(task_unassigned_b2.clone())
+                .push(")");
+            actor.push_task_scope(&mut qb, "t");
+            qb
+        };
+        assert_eq!(
+            task_count_for(&a_c1)
+                .build_query_scalar::<i64>()
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            task_count_for(&a_c2)
+                .build_query_scalar::<i64>()
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            task_count_for(&a_s1)
+                .build_query_scalar::<i64>()
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            task_count_for(&a_s2)
+                .build_query_scalar::<i64>()
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            task_count_for(&a_sa)
+                .build_query_scalar::<i64>()
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            3
+        );
+
+        // Task assignee scope validation (create)
+        assert!(a_c1
+            .ensure_task_assignees_in_scope(&mut tx, &[stu1.clone(), stu4.clone()])
+            .await
+            .is_ok());
+        assert!(matches!(
+            a_c1.ensure_task_assignees_in_scope(&mut tx, &[stu1.clone(), stu1.clone()])
+                .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            a_c1.ensure_task_assignees_in_scope(&mut tx, std::slice::from_ref(&stu3))
+                .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            a_c1.ensure_task_assignees_in_scope(&mut tx, std::slice::from_ref(&stu2))
+                .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(a_sa
+            .ensure_task_assignees_in_scope(&mut tx, &[stu1.clone(), stu2.clone(), stu3.clone()])
+            .await
+            .is_ok());
+        assert!(matches!(
+            a_s1.ensure_task_assignees_in_scope(&mut tx, std::slice::from_ref(&stu1))
+                .await,
+            Err(AppError::Forbidden)
+        ));
+
+        // Task record management access (get_one / review)
+        assert!(a_c1
+            .can_manage_task_conn(&mut tx, &stu1, "UNASSIGNED", Some(&batch1))
+            .await
+            .unwrap());
+        assert!(!a_c1
+            .can_manage_task_conn(&mut tx, &stu3, "UNASSIGNED", Some(&batch2))
+            .await
+            .unwrap());
+        assert!(!a_c1
+            .can_manage_task_conn(&mut tx, &coord2, "ASSIGNED", Some(&batch1))
+            .await
+            .unwrap());
+        assert!(a_c2
+            .can_manage_task_conn(&mut tx, &coord2, "ASSIGNED", Some(&batch2))
+            .await
+            .unwrap());
+        assert!(a_sa
+            .can_manage_task_conn(&mut tx, &coord2, "ASSIGNED", Some(&batch2))
+            .await
+            .unwrap());
+        assert!(!a_s1
+            .can_manage_task_conn(&mut tx, &stu1, "UNASSIGNED", Some(&batch1))
+            .await
+            .unwrap());
+
+        // Duty Shift record access checks (attendance::correct / escalate / accreditation_pdf)
+        assert!(a_c1.can_access_attendance_record(&stu1, Some(&coord1)));
+        assert!(!a_c2.can_access_attendance_record(&stu1, Some(&coord1)));
+        assert!(a_s1.can_access_attendance_record(&stu1, Some(&coord1)));
+        assert!(!a_s2.can_access_attendance_record(&stu1, Some(&coord1)));
+        assert!(a_sa.can_access_attendance_record(&stu1, Some(&coord1)));
+
+        assert_eq!(
+            a_c1.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
+            (stu1.clone(), coord1.clone())
+        );
+        assert_eq!(
+            a_s1.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
+            (stu1.clone(), coord1.clone())
+        );
+        assert_eq!(
+            a_sa.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
+            (stu1.clone(), coord1.clone())
+        );
+        assert!(matches!(
+            a_c2.can_access_attendance_conn(&mut tx, &att1).await,
+            Err(AppError::NotFound)
+        ));
+        assert!(matches!(
+            a_s2.can_access_attendance_conn(&mut tx, &att1).await,
+            Err(AppError::NotFound)
+        ));
     }
 }
