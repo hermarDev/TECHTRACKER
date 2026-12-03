@@ -4,7 +4,7 @@ import { ArrowRight, ClipboardCheck, Clock, GraduationCap, Laptop, UserPlus } fr
 import { PublicHeader } from "@/components/shell/PublicHeader";
 import { buttonVariants } from "@/components/ui/button";
 import { getBackendSession } from "@/lib/backend-session";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 import { cn } from "cn";
 
 export default async function Home() {

@@ -1,32 +1,33 @@
 import * as React from "react";
 import { toast } from "sonner";
 import type { Room } from "./types";
+import {
+  EMPTY_HARDWARE,
+  HARDWARE_FIELDS,
+  MAX_SPEC_LENGTH,
+  MAX_WORKSTATIONS_PER_ADD,
+  PROGRAMMING_HARDWARE,
+  STANDARD_HARDWARE,
+  duplicateLabels,
+  getInitialDraft,
+  localNaming,
+  makeCodes,
+  nextAfterDraft,
+  parseHardwareSpec,
+  sanitizeHardware,
+  serializeHardware,
+  validateNamingSequence,
+  validateWorkstationSubmission,
+  isRecord,
+  type HardwareFields,
+  type PlannedWorkstation,
+  type SubmissionError,
+  type WorkstationProfile,
+} from "./workstation-planner";
 
-export const MAX_WORKSTATIONS_PER_ADD = 500;
-
-export const MAX_SPEC_LENGTH = 200;
+export { MAX_WORKSTATIONS_PER_ADD, MAX_SPEC_LENGTH, HARDWARE_FIELDS };
 
 const PROFILE_STORAGE_KEY = "techtracker:superadmin-workstation-profiles:v1";
-
-type HardwareFields = {
-  cpu: string;
-  ram: string;
-  storage: string;
-  monitor: string;
-  keyboard: string;
-  mouse: string;
-};
-
-type WorkstationProfile = {
-  id: string;
-  name: string;
-  hardware: HardwareFields;
-};
-
-type PlannedWorkstation = {
-  unitCode: string;
-  specs: string;
-};
 
 type NextIdsResponse = {
   roomId: string;
@@ -51,11 +52,6 @@ type BulkResponse = {
   requested?: number;
 };
 
-type SubmissionError =
-  | { kind: "duplicate"; message: string; duplicates: string[] }
-  | { kind: "capacity"; message: string; remainingCapacity: number }
-  | { kind: "failure"; message: string };
-
 export type Props = {
   open: boolean;
   room: Room;
@@ -63,56 +59,6 @@ export type Props = {
   onOpenChange: (open: boolean) => void;
   onCreated: () => void;
 };
-
-const EMPTY_HARDWARE: HardwareFields = {
-  cpu: "",
-  ram: "",
-  storage: "",
-  monitor: "",
-  keyboard: "",
-  mouse: "",
-};
-
-const STANDARD_HARDWARE: HardwareFields = {
-  cpu: "Core i5",
-  ram: "16 GB",
-  storage: "512 GB SSD",
-  monitor: "",
-  keyboard: "",
-  mouse: "",
-};
-
-const PROGRAMMING_HARDWARE: HardwareFields = {
-  cpu: "Core i7",
-  ram: "32 GB",
-  storage: "1 TB SSD",
-  monitor: "",
-  keyboard: "",
-  mouse: "",
-};
-
-export const HARDWARE_FIELDS: { key: keyof HardwareFields; label: string }[] = [
-  { key: "cpu", label: "CPU" },
-  { key: "ram", label: "RAM" },
-  { key: "storage", label: "Storage" },
-  { key: "monitor", label: "Monitor" },
-  { key: "keyboard", label: "Keyboard" },
-  { key: "mouse", label: "Mouse" },
-];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function sanitizeHardware(value: unknown): HardwareFields | null {
-  if (!isRecord(value)) return null;
-  const hardware = { ...EMPTY_HARDWARE };
-  for (const field of HARDWARE_FIELDS) {
-    const rawValue = value[field.key];
-    if (typeof rawValue === "string") hardware[field.key] = rawValue.slice(0, MAX_SPEC_LENGTH);
-  }
-  return hardware;
-}
 
 export function loadProfiles(): WorkstationProfile[] {
   try {
@@ -143,121 +89,6 @@ function saveProfiles(profiles: WorkstationProfile[]): boolean {
   } catch {
     return false;
   }
-}
-
-function serializeHardware(hardware: HardwareFields): string {
-  return HARDWARE_FIELDS.flatMap(({ key, label }) => {
-    const value = hardware[key].trim();
-    return value ? [label + ": " + value] : [];
-  }).join(" · ");
-}
-
-function parseHardwareSpec(specs: string): HardwareFields {
-  const fields = { ...EMPTY_HARDWARE };
-  const parts = specs.split(/\s*[·,]\s*/).map((part) => part.trim()).filter(Boolean);
-  const labels = new Map<string, keyof HardwareFields>([
-    ["cpu", "cpu"],
-    ["ram", "ram"],
-    ["storage", "storage"],
-    ["monitor", "monitor"],
-    ["keyboard", "keyboard"],
-    ["mouse", "mouse"],
-  ]);
-  const unlabelled: string[] = [];
-
-  for (const part of parts) {
-    const separator = part.indexOf(":");
-    if (separator > 0) {
-      const field = labels.get(part.slice(0, separator).trim().toLocaleLowerCase());
-      if (field) {
-        fields[field] = part.slice(separator + 1).trim().slice(0, MAX_SPEC_LENGTH);
-        continue;
-      }
-    }
-    unlabelled.push(part);
-  }
-
-  if (unlabelled.length > 0) {
-    for (const [index, field] of HARDWARE_FIELDS.entries()) {
-      if (!fields[field.key] && unlabelled[index]) fields[field.key] = unlabelled[index].slice(0, MAX_SPEC_LENGTH);
-    }
-  }
-  if (!serializeHardware(fields) && specs.trim()) fields.cpu = specs.trim().slice(0, MAX_SPEC_LENGTH);
-  return fields;
-}
-
-function localNaming(room: Room, prefix: string): { startNumber: number; padWidth: number } {
-  const normalizedPrefix = prefix.trim().toLocaleLowerCase();
-  let largestNumber = 0;
-  let padWidth = 2;
-
-  for (const unit of room.units) {
-    const code = unit.unitCode.trim();
-    if (!code.toLocaleLowerCase().startsWith(normalizedPrefix)) continue;
-    const suffix = code.slice(prefix.trim().length);
-    if (!/^\d+$/.test(suffix)) continue;
-    const number = Number(suffix);
-    if (Number.isSafeInteger(number) && number > largestNumber) largestNumber = number;
-    padWidth = Math.max(padWidth, suffix.length);
-  }
-
-  return { startNumber: largestNumber + 1, padWidth };
-}
-
-function makeCodes(prefix: string, startNumber: number, padWidth: number, quantity: number): string[] {
-  const cleanedPrefix = prefix.trim();
-  if (!cleanedPrefix || !Number.isSafeInteger(startNumber) || startNumber < 0 || !Number.isInteger(padWidth) || padWidth < 1) {
-    return [];
-  }
-  return Array.from({ length: quantity }, (_, index) => cleanedPrefix + String(startNumber + index).padStart(padWidth, "0"));
-}
-
-function nextAfterDraft(
-  units: PlannedWorkstation[],
-  prefix: string,
-  room: Room,
-): { startNumber: number; padWidth: number } {
-  const lastCode = units.at(-1)?.unitCode.trim() ?? "";
-  const cleanedPrefix = prefix.trim();
-  const suffix = lastCode.toLocaleLowerCase().startsWith(cleanedPrefix.toLocaleLowerCase())
-    ? lastCode.slice(cleanedPrefix.length)
-    : "";
-  if (/^\d+$/.test(suffix)) {
-    return { startNumber: Number(suffix) + 1, padWidth: Math.max(2, suffix.length) };
-  }
-  return localNaming(room, cleanedPrefix);
-}
-
-function duplicateCodes(units: PlannedWorkstation[], room: Room): string[] {
-  const existing = new Set(room.units.map((unit) => unit.unitCode.trim().toLocaleLowerCase()));
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const unit of units) {
-    const code = unit.unitCode.trim();
-    const normalized = code.toLocaleLowerCase();
-    if (!code) continue;
-    if (existing.has(normalized) || seen.has(normalized)) duplicates.add(code);
-    seen.add(normalized);
-  }
-  return [...duplicates];
-}
-
-function duplicateLabels(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (typeof item === "string") return [item];
-    if (isRecord(item) && typeof item.unitCode === "string") return [item.unitCode];
-    return [];
-  });
-}
-
-function getInitialDraft(room: Room): PlannedWorkstation[] {
-  const remaining = Math.max(0, room.capacity - room.units.length);
-  const quantity = Math.min(30, remaining, MAX_WORKSTATIONS_PER_ADD);
-  const naming = localNaming(room, "PC-");
-  const codes = makeCodes("PC-", naming.startNumber, naming.padWidth, quantity);
-  const standardSpecs = "Core i5 · 16 GB · 512 GB SSD";
-  return codes.map((unitCode) => ({ unitCode, specs: standardSpecs }));
 }
 
 export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated }: Props) {
@@ -292,32 +123,44 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
   const maxQuantity = Math.min(remainingCapacity, MAX_WORKSTATIONS_PER_ADD);
   const projectedCount = registeredCount + quantity;
   const projectedRemaining = Math.max(0, remainingCapacity - quantity);
-  const profileSpecs = React.useMemo(() => {
-    if (selectedProfileId === "none") return "";
-    if (selectedProfileId === "standard") return "Core i5 · 16 GB · 512 GB SSD";
-    if (selectedProfileId === "programming") return "Core i7 · 32 GB · 1 TB SSD";
-    if (selectedProfileId === "copy-room") return copyPattern[0] ?? "";
+
+  const { specs: profileSpecs, description: activeProfileDescription } = React.useMemo(() => {
+    if (selectedProfileId === "none") {
+      return { specs: "", description: "No specifications will be attached." };
+    }
+    if (selectedProfileId === "standard") {
+      const specs = "Core i5 · 16 GB · 512 GB SSD";
+      return { specs, description: specs };
+    }
+    if (selectedProfileId === "programming") {
+      const specs = "Core i7 · 32 GB · 1 TB SSD";
+      return { specs, description: specs };
+    }
+    if (selectedProfileId === "copy-room") {
+      const copiedRoom = rooms.find((item) => item.id === copyRoomId);
+      return {
+        specs: copyPattern[0] ?? "",
+        description: copiedRoom
+          ? "Hardware pattern copied from " + copiedRoom.name + "."
+          : "Choose a room with registered workstations.",
+      };
+    }
     if (selectedProfileId.startsWith("saved:")) {
       const profileId = selectedProfileId.slice("saved:".length);
       const profile = localProfiles.find((item) => item.id === profileId);
-      return profile ? serializeHardware(profile.hardware) : "";
+      const specs = profile ? serializeHardware(profile.hardware) : "";
+      return {
+        specs,
+        description: profile ? specs || "No specifications saved." : "Saved hardware profile.",
+      };
     }
-    return serializeHardware(hardwareFields);
-  }, [copyPattern, hardwareFields, localProfiles, selectedProfileId]);
-  const activeProfileDescription = React.useMemo(() => {
-    if (selectedProfileId === "standard") return "Core i5 · 16 GB · 512 GB SSD";
-    if (selectedProfileId === "programming") return "Core i7 · 32 GB · 1 TB SSD";
-    if (selectedProfileId === "none") return "No specifications will be attached.";
-    if (selectedProfileId === "copy-room") {
-      const copiedRoom = rooms.find((item) => item.id === copyRoomId);
-      return copiedRoom ? "Hardware pattern copied from " + copiedRoom.name + "." : "Choose a room with registered workstations.";
-    }
-    if (selectedProfileId.startsWith("saved:")) {
-      const profile = localProfiles.find((item) => item.id === selectedProfileId.slice("saved:".length));
-      return profile ? serializeHardware(profile.hardware) || "No specifications saved." : "Saved hardware profile.";
-    }
-    return serializeHardware(hardwareFields) || "Add details in Customize hardware.";
-  }, [copyRoomId, hardwareFields, localProfiles, rooms, selectedProfileId]);
+    const specs = serializeHardware(hardwareFields);
+    return {
+      specs,
+      description: specs || "Add details in Customize hardware.",
+    };
+  }, [copyPattern, copyRoomId, hardwareFields, localProfiles, rooms, selectedProfileId]);
+
   const specsLength = profileSpecs.length;
   const tooLongCodes = plannedUnits.some((unit) => unit.unitCode.length > 40);
   const missingCopySource = selectedProfileId === "copy-room" && copyPattern.length === 0;
@@ -330,9 +173,7 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
   const progressValue = capacity > 0 ? Math.min(100, (projectedCount / capacity) * 100) : 0;
 
   React.useEffect(() => {
-    if (!open || quantity < 1 || !prefix.trim()) {
-      return;
-    }
+    if (!open || quantity < 1 || !prefix.trim()) return;
     const controller = new AbortController();
     const requestedPrefix = prefix.trim();
     const requestedQuantity = quantity;
@@ -367,15 +208,18 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
           }
           if (Array.isArray(body.unitCodes) && body.unitCodes.length === requestedQuantity) {
             if (!showAdvancedNaming) {
-              setPlannedUnits((current) => {
-                if (current.length !== requestedQuantity) return current;
-                return current.map((unit, index) => ({ ...unit, unitCode: body.unitCodes[index] }));
-              });
+              setPlannedUnits((current) => (
+                current.length === requestedQuantity
+                  ? current.map((unit, index) => ({ ...unit, unitCode: body.unitCodes[index] }))
+                  : current
+              ));
             } else if (!namingTouchedRef.current) {
               const codes = makeCodes(requestedPrefix, body.startNumber, body.padWidth, requestedQuantity);
-              setPlannedUnits((current) => current.length === requestedQuantity
-                ? current.map((unit, index) => ({ ...unit, unitCode: codes[index] ?? unit.unitCode }))
-                : current);
+              setPlannedUnits((current) => (
+                current.length === requestedQuantity
+                  ? current.map((unit, index) => ({ ...unit, unitCode: codes[index] ?? unit.unitCode }))
+                  : current
+              ));
             }
           }
           if (body.capacityExceeded) {
@@ -399,6 +243,13 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
     };
   }, [open, prefix, quantity, room.id, showAdvancedNaming]);
 
+  const applyCodes = (codes: string[]) => {
+    setPlannedUnits((current) => current.map((unit, index) => ({
+      ...unit,
+      unitCode: codes[index] ?? unit.unitCode,
+    })));
+  };
+
   const setQuantity = (requested: number) => {
     const nextQuantity = Math.max(0, Math.min(maxQuantity, Math.floor(requested)));
     if (submissionError?.kind === "capacity" && nextQuantity <= submissionError.remainingCapacity) {
@@ -411,85 +262,50 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
         ? { startNumber: Number(startNumber), padWidth: Number(padWidth) }
         : nextAfterDraft(current, prefix, room);
       const codes = makeCodes(prefix, naming.startNumber, naming.padWidth, nextQuantity - current.length);
-      const additions = codes.map((unitCode) => ({ unitCode, specs: profileSpecs }));
-      return [...current, ...additions];
+      return [...current, ...codes.map((unitCode) => ({ unitCode, specs: profileSpecs }))];
     });
   };
 
-  const applyCodes = (codes: string[]) => {
-    setPlannedUnits((current) => {
-      const updated = current.map((unit, index) => ({
-        ...unit,
-        unitCode: codes[index] ?? unit.unitCode,
-      }));
-      return updated;
+  const applyNamingUpdate = (nextPrefix: string, nextStart: string, nextPad: string) => {
+    const result = validateNamingSequence({
+      prefix: nextPrefix,
+      startNumber: nextStart,
+      padWidth: nextPad,
+      quantity,
     });
+    if (!result.ok) {
+      setNamingError(result.error);
+      return;
+    }
+    setNamingError("");
+    applyCodes(result.codes);
   };
 
   const handlePrefixChange = (value: string) => {
     prefixTouchedRef.current = true;
     setPrefix(value);
+    if (showAdvancedNaming) {
+      applyNamingUpdate(value, startNumber, padWidth);
+      return;
+    }
     if (!value.trim()) {
       setNamingError("Enter a prefix for workstation IDs.");
       return;
     }
-    setNamingError("");
-    const naming = showAdvancedNaming
-      ? { startNumber: Number(startNumber), padWidth: Number(padWidth) }
-      : localNaming(room, value);
-    const codes = makeCodes(value, naming.startNumber, naming.padWidth, quantity);
-    if (codes.some((code) => code.length > 40)) {
-      setNamingError("Generated workstation IDs must be 40 characters or fewer.");
-      return;
-    }
-    if (codes.length === quantity) {
-      setNamingError("");
-      applyCodes(codes);
-    }
+    const naming = localNaming(room, value);
+    applyNamingUpdate(value, String(naming.startNumber), String(naming.padWidth));
   };
 
   const handleStartNumberChange = (value: string) => {
     setStartNumber(value);
     namingTouchedRef.current = true;
-    if (!prefix.trim()) {
-      setNamingError("Enter a prefix for workstation IDs.");
-      return;
-    }
-    const start = Number(value);
-    const padding = Number(padWidth);
-    if (!/^\d+$/.test(value) || !Number.isSafeInteger(start) || !Number.isInteger(padding) || padding < 1) {
-      setNamingError("Enter a whole-number start and a padding width of at least 1.");
-      return;
-    }
-    const codes = makeCodes(prefix, start, padding, quantity);
-    if (codes.some((code) => code.length > 40)) {
-      setNamingError("Generated workstation IDs must be 40 characters or fewer.");
-      return;
-    }
-    setNamingError("");
-    applyCodes(codes);
+    applyNamingUpdate(prefix, value, padWidth);
   };
 
   const handlePaddingChange = (value: string) => {
     setPadWidth(value);
     namingTouchedRef.current = true;
-    if (!prefix.trim()) {
-      setNamingError("Enter a prefix for workstation IDs.");
-      return;
-    }
-    const padding = Number(value);
-    const start = Number(startNumber);
-    if (!/^\d+$/.test(value) || !Number.isInteger(padding) || padding < 1 || padding > 12 || !Number.isSafeInteger(start)) {
-      setNamingError("Padding must be a whole number from 1 to 12.");
-      return;
-    }
-    const codes = makeCodes(prefix, start, padding, quantity);
-    if (codes.some((code) => code.length > 40)) {
-      setNamingError("Generated workstation IDs must be 40 characters or fewer.");
-      return;
-    }
-    setNamingError("");
-    applyCodes(codes);
+    applyNamingUpdate(prefix, startNumber, value);
   };
 
   const selectProfile = (value: string) => {
@@ -501,25 +317,16 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
 
     if (value === "standard") {
       setHardwareFields({ ...STANDARD_HARDWARE });
-      setCopyRoomId("");
-      setCopyPattern([]);
     } else if (value === "programming") {
       setHardwareFields({ ...PROGRAMMING_HARDWARE });
-      setCopyRoomId("");
-      setCopyPattern([]);
     } else if (value === "none") {
       setHardwareFields({ ...EMPTY_HARDWARE });
-      setCopyRoomId("");
-      setCopyPattern([]);
     } else if (value.startsWith("saved:")) {
       const profile = refreshedProfiles.find((item) => item.id === value.slice("saved:".length));
       if (profile) setHardwareFields({ ...profile.hardware });
-      setCopyRoomId("");
-      setCopyPattern([]);
-    } else if (value === "copy-room") {
-      setCopyRoomId("");
-      setCopyPattern([]);
     }
+    setCopyRoomId("");
+    setCopyPattern([]);
   };
 
   const copyFromRoom = (roomId: string) => {
@@ -656,35 +463,22 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || quantity < 1) return;
-    const cleanedPrefix = prefix.trim();
-    if (!cleanedPrefix) {
-      setNamingError("Enter a prefix for workstation IDs.");
-      return;
-    }
-    if (namingError) return;
-    if (tooLongCodes) {
-      setNamingError("Generated workstation IDs must be 40 characters or fewer.");
-      return;
-    }
-    if (specsLength > MAX_SPEC_LENGTH) {
-      setProfileSaveError("Keep the combined hardware specifications within 200 characters.");
-      return;
-    }
-    const localDuplicates = duplicateCodes(plannedUnits, room);
-    if (localDuplicates.length > 0) {
-      setSubmissionError({
-        kind: "duplicate",
-        message: "These workstation IDs are already in use: " + localDuplicates.join(", ") + ".",
-        duplicates: localDuplicates,
-      });
-      return;
-    }
-    if (quantity > remainingCapacity) {
-      setSubmissionError({
-        kind: "capacity",
-        message: "Only " + remainingCapacity + " spaces remain in this room.",
-        remainingCapacity,
-      });
+    const validation = validateWorkstationSubmission({
+      prefix,
+      namingError,
+      plannedUnits,
+      room,
+      remainingCapacity,
+      specsLength,
+    });
+    if (!validation.ok) {
+      if (validation.kind === "naming") setNamingError(validation.message);
+      else if (validation.kind === "specs") setProfileSaveError(validation.message);
+      else if (validation.kind === "duplicate") {
+        setSubmissionError({ kind: "duplicate", message: validation.message, duplicates: validation.duplicates });
+      } else if (validation.kind === "capacity") {
+        setSubmissionError({ kind: "capacity", message: validation.message, remainingCapacity: validation.remainingCapacity });
+      }
       return;
     }
 

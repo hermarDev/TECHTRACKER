@@ -14,12 +14,12 @@ import type { Role } from "@/lib/types";
 import { AppShell } from "@/components/shell/AppShell";
 import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { AdminsPanel } from "./_components/AdminsPanel";
-import { AuditPanel } from "./_components/AuditPanel";
+import { AuditLogView } from "@/components/shell/AuditLogView";
 import { ConfigPanel } from "./_components/ConfigPanel";
 import { EscalationsPanel } from "./_components/EscalationsPanel";
 import { RoomsPanel } from "./_components/RoomsPanel";
 import type { Overview } from "./_components/types";
-import { jsonFetch } from "./_components/api";
+import { jsonFetch } from "@/lib/paginated-resource";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { EmptyState } from "@/components/shell/EmptyState";
@@ -305,7 +305,16 @@ function SuperAdminContent() {
             {tab === "admins" && <AdminsPanel onMutate={refreshOverview} />}
             {tab === "config" && <ConfigPanel />}
             {tab === "escalations" && <EscalationsPanel onMutate={refreshOverview} />}
-            {tab === "audit" && <AuditPanel />}
+            {tab === "audit" && (
+              <AuditLogView
+                endpoint="/api/superadmin/audit"
+                exportEndpoint="/api/superadmin/audit/export"
+                heading="Full system audit trail"
+                caption="Full system audit entries"
+                exportFilename="techtracker-audit-log.csv"
+                exportLabel="Export CSV"
+              />
+            )}
             {tab === "rooms" && <RoomsPanel />}
             {tab === "live-duty" && <LiveDutyPanel role="SUPERADMIN" />}
           </section>

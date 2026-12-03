@@ -1,4 +1,4 @@
-use super::attendance::schedule_window_contains;
+use crate::duty::schedule_window_contains;
 
 #[test]
 fn schedule_window_includes_grace_boundaries() {

@@ -1,5 +1,5 @@
 import { getBackendSession } from "@/lib/backend-session";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 import { redirect } from "next/navigation";
 
 /**

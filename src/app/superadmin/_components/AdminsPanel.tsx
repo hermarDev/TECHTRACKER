@@ -17,7 +17,8 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AdminRow } from "./types";
-import { jsonFetch, formatDateTime } from "./api";
+import { jsonFetch } from "@/lib/paginated-resource";
+import { formatMandaueDateTime } from "@/lib/time";
 
 // Subsystem 1 — Admin CRUD / Toggle
 // ============================================================================
@@ -182,7 +183,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
     { key: "batches", header: "Batches", render: (admin) => <span className="tabular-ledger">{admin.coordinatedBatches}</span> },
     { key: "rooms", header: "Rooms", render: (admin) => <span className="tabular-ledger">{admin.assignedRooms}</span> },
     { key: "status", header: "Status", render: (admin) => <StatusBadge status={admin.status} /> },
-    { key: "since", header: "Since", render: (admin) => <span className="tabular-ledger">{formatDateTime(admin.createdAt)}</span> },
+    { key: "since", header: "Since", render: (admin) => <span className="tabular-ledger">{formatMandaueDateTime(admin.createdAt)}</span> },
     {
       key: "actions",
       header: "Actions",
@@ -458,7 +459,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               </div>
               <div className="min-w-0 sm:col-span-2">
                 <dt className="text-xs font-medium text-muted-foreground">Account created</dt>
-                <dd className="tabular-ledger">{formatDateTime(detail.createdAt)}</dd>
+                <dd className="tabular-ledger">{formatMandaueDateTime(detail.createdAt)}</dd>
               </div>
             </dl>
           )}
