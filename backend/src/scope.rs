@@ -10,6 +10,17 @@ pub enum Role {
     SuperAdmin,
 }
 
+impl Role {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "STUDENT" => Some(Self::Student),
+            "ADMIN" => Some(Self::Admin),
+            "SUPERADMIN" => Some(Self::SuperAdmin),
+            _ => None,
+        }
+    }
+}
+
 /// Deep authorization and coordinator-scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.
 #[derive(Clone, Debug)]
@@ -20,12 +31,7 @@ pub struct ActorScope<'a> {
 
 impl<'a> ActorScope<'a> {
     pub fn from_session(user: &'a SessionPayload) -> Result<Self, AppError> {
-        let role = match user.role.as_str() {
-            "STUDENT" => Role::Student,
-            "ADMIN" => Role::Admin,
-            "SUPERADMIN" => Role::SuperAdmin,
-            _ => return Err(AppError::Forbidden),
-        };
+        let role = Role::parse(user.role.as_str()).ok_or(AppError::Forbidden)?;
         Ok(Self {
             user_id: user.sub.as_str(),
             role,
@@ -328,13 +334,18 @@ impl<'a> ActorScope<'a> {
 
         for rid in recipient_ids {
             let recipient = recipients.get(rid).ok_or(AppError::NotFound)?;
-            let recipient_role: String = recipient.try_get("role")?;
+            let recipient_role_str: String = recipient.try_get("role")?;
             let recipient_status: String = recipient.try_get("status")?;
             let recipient_batch_id: Option<String> = recipient.try_get("batchId")?;
 
-            if recipient_status != "ACTIVE"
-                || !matches!(recipient_role.as_str(), "SUPERADMIN" | "ADMIN" | "STUDENT")
-            {
+            let Some(recipient_role) = Role::parse(&recipient_role_str) else {
+                return Err(if self.role == Role::Student {
+                    AppError::Forbidden
+                } else {
+                    AppError::NotFound
+                });
+            };
+            if recipient_status != "ACTIVE" {
                 return Err(if self.role == Role::Student {
                     AppError::Forbidden
                 } else {
@@ -344,23 +355,21 @@ impl<'a> ActorScope<'a> {
 
             let allowed = match self.role {
                 Role::SuperAdmin => true,
-                Role::Admin => match recipient_role.as_str() {
-                    "SUPERADMIN" | "ADMIN" => true,
-                    "STUDENT" => recipient.try_get("actorCoordinatesRecipientBatch")?,
-                    _ => false,
+                Role::Admin => match recipient_role {
+                    Role::SuperAdmin | Role::Admin => true,
+                    Role::Student => recipient.try_get("actorCoordinatesRecipientBatch")?,
                 },
-                Role::Student => match recipient_role.as_str() {
-                    "SUPERADMIN" => true,
-                    "ADMIN" => {
+                Role::Student => match recipient_role {
+                    Role::SuperAdmin => true,
+                    Role::Admin => {
                         let coordinates_sender_batch: bool =
                             recipient.try_get("coordinatesSenderBatch")?;
                         sender_batch_id.is_none() || coordinates_sender_batch
                     }
-                    "STUDENT" => {
+                    Role::Student => {
                         sender_batch_id.is_some()
                             && recipient_batch_id.as_deref() == sender_batch_id
                     }
-                    _ => false,
                 },
             };
 

@@ -403,10 +403,11 @@ async fn reports(
         }
         _ => {
             let mut data_query = QueryBuilder::new(
-                "SELECT '' AS batch, '' AS section, 'Attendance' AS metric, a.\"recordedHours\"::text AS value, a.status::text AS label FROM \"AttendanceLog\" a WHERE TRUE",
+                "SELECT '' AS batch, '' AS section, 'Attendance' AS metric, a.\"recordedHours\"::text AS value, a.status::text AS label FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE TRUE",
             );
-            let mut count_query =
-                QueryBuilder::new("SELECT COUNT(*) AS c FROM \"AttendanceLog\" a WHERE TRUE");
+            let mut count_query = QueryBuilder::new(
+                "SELECT COUNT(*) AS c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE TRUE",
+            );
             if let Some(bid) = &q.batch_id {
                 data_query.push(" AND a.\"batchId\"=").push_bind(bid);
                 count_query.push(" AND a.\"batchId\"=").push_bind(bid);
@@ -418,8 +419,8 @@ async fn reports(
                 }
             }
             if admin_scope {
-                data_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
-                count_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
+                scope.push_batch_scope(&mut data_query, "b");
+                scope.push_batch_scope(&mut count_query, "b");
             }
             for query in [&mut data_query, &mut count_query] {
                 if let Some(date) = date_from {
@@ -590,12 +591,9 @@ async fn students_list(
         for query in [&mut count_query, &mut data_query] {
             query.push(" AND u.\"batchId\" IS NULL");
         }
-    } else if auth.0.role == "ADMIN" {
-        for query in [&mut count_query, &mut data_query] {
-            query
-                .push(" AND b.\"coordinatorId\"=")
-                .push_bind(&auth.0.sub);
-        }
+    } else {
+        scope.push_batch_scope(&mut count_query, "b");
+        scope.push_batch_scope(&mut data_query, "b");
     }
     let total: i64 = count_query
         .build()

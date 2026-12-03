@@ -511,19 +511,17 @@ async fn list(
         .await?
         .try_get("c")
         .unwrap_or(0);
-    let clean_pending_count: i64 = match auth.0.role.as_str() {
-        "ADMIN" => sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE b.\"coordinatorId\"=$1 AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
-        )
-        .bind(&auth.0.sub)
-        .fetch_one(&state.db)
-        .await?,
-        "SUPERADMIN" => sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE status='PENDING' AND \"timeOut\" IS NOT NULL AND \"isIrregular\"=false",
-        )
-        .fetch_one(&state.db)
-        .await?,
-        _ => 0,
+    let clean_pending_count: i64 = if scope.role == crate::scope::Role::Student {
+        0
+    } else {
+        let mut clean_query = QueryBuilder::new(
+            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
+        );
+        scope.push_batch_scope(&mut clean_query, "b");
+        clean_query
+            .build_query_scalar()
+            .fetch_one(&state.db)
+            .await?
     };
     let rows = data_query
         .push(" ORDER BY a.\"shiftDate\" DESC, a.\"createdAt\" DESC LIMIT ")

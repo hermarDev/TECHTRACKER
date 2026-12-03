@@ -124,33 +124,42 @@ export function useAddWorkstations({ open, room, rooms, onOpenChange, onCreated 
   const projectedCount = registeredCount + quantity;
   const projectedRemaining = Math.max(0, remainingCapacity - quantity);
 
-  const profileSpecs = React.useMemo(() => {
-    if (selectedProfileId === "none") return "";
-    if (selectedProfileId === "standard") return "Core i5 · 16 GB · 512 GB SSD";
-    if (selectedProfileId === "programming") return "Core i7 · 32 GB · 1 TB SSD";
-    if (selectedProfileId === "copy-room") return copyPattern[0] ?? "";
+  const { specs: profileSpecs, description: activeProfileDescription } = React.useMemo(() => {
+    if (selectedProfileId === "none") {
+      return { specs: "", description: "No specifications will be attached." };
+    }
+    if (selectedProfileId === "standard") {
+      const specs = "Core i5 · 16 GB · 512 GB SSD";
+      return { specs, description: specs };
+    }
+    if (selectedProfileId === "programming") {
+      const specs = "Core i7 · 32 GB · 1 TB SSD";
+      return { specs, description: specs };
+    }
+    if (selectedProfileId === "copy-room") {
+      const copiedRoom = rooms.find((item) => item.id === copyRoomId);
+      return {
+        specs: copyPattern[0] ?? "",
+        description: copiedRoom
+          ? "Hardware pattern copied from " + copiedRoom.name + "."
+          : "Choose a room with registered workstations.",
+      };
+    }
     if (selectedProfileId.startsWith("saved:")) {
       const profileId = selectedProfileId.slice("saved:".length);
       const profile = localProfiles.find((item) => item.id === profileId);
-      return profile ? serializeHardware(profile.hardware) : "";
+      const specs = profile ? serializeHardware(profile.hardware) : "";
+      return {
+        specs,
+        description: profile ? specs || "No specifications saved." : "Saved hardware profile.",
+      };
     }
-    return serializeHardware(hardwareFields);
-  }, [copyPattern, hardwareFields, localProfiles, selectedProfileId]);
-
-  const activeProfileDescription = React.useMemo(() => {
-    if (selectedProfileId === "standard") return "Core i5 · 16 GB · 512 GB SSD";
-    if (selectedProfileId === "programming") return "Core i7 · 32 GB · 1 TB SSD";
-    if (selectedProfileId === "none") return "No specifications will be attached.";
-    if (selectedProfileId === "copy-room") {
-      const copiedRoom = rooms.find((item) => item.id === copyRoomId);
-      return copiedRoom ? "Hardware pattern copied from " + copiedRoom.name + "." : "Choose a room with registered workstations.";
-    }
-    if (selectedProfileId.startsWith("saved:")) {
-      const profile = localProfiles.find((item) => item.id === selectedProfileId.slice("saved:".length));
-      return profile ? serializeHardware(profile.hardware) || "No specifications saved." : "Saved hardware profile.";
-    }
-    return serializeHardware(hardwareFields) || "Add details in Customize hardware.";
-  }, [copyRoomId, hardwareFields, localProfiles, rooms, selectedProfileId]);
+    const specs = serializeHardware(hardwareFields);
+    return {
+      specs,
+      description: specs || "Add details in Customize hardware.",
+    };
+  }, [copyPattern, copyRoomId, hardwareFields, localProfiles, rooms, selectedProfileId]);
 
   const specsLength = profileSpecs.length;
   const tooLongCodes = plannedUnits.some((unit) => unit.unitCode.length > 40);

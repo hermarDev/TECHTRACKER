@@ -453,7 +453,7 @@ export function AddWorkstationsDialog(props: Props) {
                         onClick={() => toggleWorkstation(index)}
                         className={
                           "flex min-h-11 min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left font-mono text-xs tabular-ledger outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 " +
-                          (selected ? "border-primary bg-primary/10 text-foreground" : "border-border bg-card hover:bg-muted")
+                          (selected ? "border-primary bg-selected text-selected-foreground" : "border-border bg-card hover:bg-muted")
                         }
                       >
                         <span className="min-w-0 break-all">{unit.unitCode}</span>
@@ -470,7 +470,7 @@ export function AddWorkstationsDialog(props: Props) {
             </section>
 
             {submissionError && (
-              <Alert variant="destructive" role="alert" className="mt-5 min-w-0 border-destructive/40 bg-destructive/10">
+              <Alert variant="destructive" role="alert" className="mt-5 min-w-0 border-destructive/40 bg-destructive-fill">
                 <CircleAlert aria-hidden="true" />
                 <AlertTitle>
                   {submissionError.kind === "duplicate"

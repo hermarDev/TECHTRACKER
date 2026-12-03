@@ -339,7 +339,6 @@ async fn finish_evidence_tx(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     upload: UploadGuard,
     result: Result<()>,
-    commit_before_db: bool,
 ) -> Result<()> {
     if let Err(err) = result {
         let _ = tx.rollback().await;
@@ -347,18 +346,11 @@ async fn finish_evidence_tx(
         return Err(err);
     }
     let mut upload = upload;
-    if commit_before_db {
-        // Keep the evidence file if commit reports an error: the database may
-        // have committed before the connection failed to confirm it.
-        upload.commit();
-        tx.commit().await?;
-    } else {
-        if let Err(err) = tx.commit().await {
-            upload.rollback().await;
-            return Err(err.into());
-        }
-        upload.commit();
+    if let Err(err) = tx.commit().await {
+        upload.rollback().await;
+        return Err(err.into());
     }
+    upload.commit();
     Ok(())
 }
 
@@ -457,7 +449,7 @@ pub async fn time_in(
         }
         e.into()
     });
-    finish_evidence_tx(tx, upload, insert, true).await?;
+    finish_evidence_tx(tx, upload, insert).await?;
 
     crate::audit::write_audit_log_db(
         db,
@@ -595,7 +587,7 @@ pub async fn time_out(
         Ok(())
     }
     .await;
-    finish_evidence_tx(tx, upload, op_res, false).await?;
+    finish_evidence_tx(tx, upload, op_res).await?;
 
     crate::audit::write_audit_log_db(
         db,
@@ -1167,10 +1159,29 @@ mod tests {
             tx,
             upload,
             Err(AppError::Internal("simulated tx failure".into())),
-            false,
         )
         .await;
         assert!(res.is_err());
         assert!(!dir.0.join(&key).exists());
+
+        // Verify upload is also rolled back if result is Ok(()) but tx.commit() fails.
+        let key2 = format!("attendance/{}.png", Uuid::new_v4());
+        let mut tx2 = pool.begin().await.unwrap();
+        sqlx::query(
+            "CREATE TEMP TABLE _tt_defer_check (id int PRIMARY KEY, parent_id int REFERENCES _tt_defer_check(id) DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP",
+        )
+        .execute(&mut *tx2)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO _tt_defer_check VALUES (1, 999)")
+            .execute(&mut *tx2)
+            .await
+            .unwrap();
+        let upload2 = storage.save_one(&key2, b"orphan-commit-fail").await.unwrap();
+        assert!(dir.0.join(&key2).exists());
+
+        let res2 = finish_evidence_tx(tx2, upload2, Ok(())).await;
+        assert!(res2.is_err());
+        assert!(!dir.0.join(&key2).exists());
     }
 }
