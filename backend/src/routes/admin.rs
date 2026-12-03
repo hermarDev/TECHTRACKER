@@ -616,7 +616,7 @@ async fn students_list(
         .map(|r| r.try_get::<String, _>("id").unwrap_or_default())
         .collect();
     let completed_map =
-        crate::routes::attendance::pre_ojt_completed_map(&state.db, &student_ids).await?;
+        crate::duty::pre_ojt_completed_map(&state.db, &student_ids).await?;
     let mut items: Vec<serde_json::Value> = Vec::new();
     for r in rows {
         let batch_id: Option<String> = r.try_get("batchId").unwrap_or(None);
@@ -798,7 +798,7 @@ async fn student_json(db: &sqlx::PgPool, row: &sqlx::postgres::PgRow) -> Result<
         "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     });
     value["preOjtCompleted"] =
-        json!(crate::routes::attendance::is_pre_ojt_completed(db, &id, required_hours).await?);
+        json!(crate::duty::is_pre_ojt_completed(db, &id, required_hours).await?);
     Ok(value)
 }
 

@@ -2,6 +2,7 @@ mod audit;
 mod auth;
 mod config;
 mod db;
+pub mod duty;
 mod error;
 mod import;
 mod mail;

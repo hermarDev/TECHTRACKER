@@ -1129,7 +1129,7 @@ async fn esc_patch(
     if !["APPROVED", "UPHELD", "DISMISSED"].contains(&status) {
         return Err(AppError::BadRequest("Invalid escalation status".into()));
     }
-    let rule = crate::routes::attendance::credit_rounding_rule(&state).await;
+    let rule = crate::duty::credit_rounding_rule(&state.db).await;
     let mut tx = state.db.begin().await?;
     let escalation = sqlx::query("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.id=e.\"raisedById\" WHERE e.id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let previous_status: String = escalation.try_get("status")?;
@@ -1163,7 +1163,7 @@ async fn esc_patch(
                     ));
                 }
                 let recorded_hours: f64 = attendance.try_get("recordedHours").unwrap_or(0.0);
-                crate::routes::attendance::apply_credit_rounding(&rule, recorded_hours)
+                crate::duty::apply_credit_rounding(&rule, recorded_hours)
             } else {
                 0.0
             };

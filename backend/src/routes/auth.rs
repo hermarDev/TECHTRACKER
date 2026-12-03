@@ -696,7 +696,7 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
         let required_hours: f64 = row
             .and_then(|r| r.try_get::<f64, _>("requiredHours").ok())
             .unwrap_or(100.0);
-        crate::routes::attendance::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
+        crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
             .await?
     } else {
         false
