@@ -18,7 +18,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Config, TaskTemplate } from "./types";
-import { jsonFetch, formatDateTime } from "./api";
+import { jsonFetch } from "@/lib/paginated-resource";
+import { formatMandaueDateTime } from "@/lib/time";
 
 const ROUNDING_RULES = [
   { value: "EXACT_MINUTES", label: "Exact minutes" },
@@ -341,7 +342,7 @@ export function ConfigPanel() {
       )}
       {config && (
         <p className="text-xs text-muted-foreground">
-          Last updated <span className="tabular-ledger">{formatDateTime(config.updatedAt)}</span>
+          Last updated <span className="tabular-ledger">{formatMandaueDateTime(config.updatedAt)}</span>
         </p>
       )}
 

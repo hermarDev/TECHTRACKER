@@ -4,7 +4,7 @@ import { BrandLogo } from "./BrandLogo";
 import { ThemeToggle } from "./ThemeToggle";
 import { buttonVariants } from "@/components/ui/button";
 import type { Role } from "@/lib/types";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 import { cn } from "cn";
 
 const ROLE_LABEL: Record<string, string> = {

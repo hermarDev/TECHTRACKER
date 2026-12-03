@@ -1,5 +1,17 @@
 export type Role = "SUPERADMIN" | "ADMIN" | "STUDENT";
 
+export function roleDashboardPath(role: Role): string {
+  switch (role) {
+    case "SUPERADMIN":
+      return "/superadmin";
+    case "ADMIN":
+      return "/admin";
+    case "STUDENT":
+    default:
+      return "/student";
+  }
+}
+
 export type UserStatus =
   | "PENDING_VERIFICATION"
   | "ACTIVE"

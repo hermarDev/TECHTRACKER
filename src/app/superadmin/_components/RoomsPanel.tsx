@@ -18,7 +18,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { Room, RoomUnit } from "./types";
-import { jsonFetch, formatDateTime } from "./api";
+import { jsonFetch } from "@/lib/paginated-resource";
+import { formatMandaueDateTime } from "@/lib/time";
 import { AddWorkstationsDialog } from "./AddWorkstationsDialog";
 
 function conditionCounts(room: Room) {
@@ -303,7 +304,7 @@ export function RoomsPanel() {
     { key: "code", header: "Workstation", rowHeader: true, render: (unit) => <span className="break-all font-mono text-xs tabular-ledger">{unit.unitCode}</span> },
     { key: "specs", header: "Specifications", render: (unit) => <span className="break-words">{unit.specs || "—"}</span> },
     { key: "condition", header: "Condition", render: (unit) => <StatusBadge status={unit.condition} /> },
-    { key: "inspection", header: "Last inspected", render: (unit) => <span className="tabular-ledger">{formatDateTime(unit.lastInspectedAt)}</span> },
+    { key: "inspection", header: "Last inspected", render: (unit) => <span className="tabular-ledger">{formatMandaueDateTime(unit.lastInspectedAt)}</span> },
     {
       key: "actions",
       header: "Actions",

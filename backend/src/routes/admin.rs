@@ -277,14 +277,8 @@ async fn reports(
                 "SELECT COUNT(*) AS c FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.id=a.\"taskId\" JOIN \"User\" u ON u.id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
             );
             if admin_scope {
-                for query in [&mut data_query, &mut count_query] {
-                    query
-                        .push(" AND (t.\"createdById\"=")
-                        .push_bind(&auth.0.sub)
-                        .push(" OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=t.\"batchId\" AND b.\"coordinatorId\"=")
-                        .push_bind(&auth.0.sub)
-                        .push(")))");
-                }
+                scope.push_task_scope(&mut data_query, "t");
+                scope.push_task_scope(&mut count_query, "t");
             }
             if let Some(s) = &q.status {
                 if [
