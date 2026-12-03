@@ -1169,27 +1169,6 @@ async fn handle_time_out(
     }))
     .into_response())
 }
-async fn can_access(
-    state: &AppState,
-    user_id: &str,
-    role: &str,
-    att_id: &str,
-) -> Result<(String, String)> {
-    let row = sqlx::query("SELECT a.\"studentId\", b.\"coordinatorId\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id WHERE a.id=$1")
-        .bind(att_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let student_id: String = row.try_get("studentId")?;
-    let coord: String = row.try_get("coordinatorId")?;
-    let ok = match role {
-        "SUPERADMIN" => true,
-        "ADMIN" => coord == user_id,
-        "STUDENT" => student_id == user_id,
-        _ => false,
-    };
-    if !ok {
-        return Err(AppError::NotFound);
-    }
-    Ok((student_id, coord))
-}
 
 pub(crate) fn apply_credit_rounding(rule: &str, hours: f64) -> f64 {
     if hours <= 0.0 || !hours.is_finite() {
@@ -1299,9 +1278,8 @@ async fn review(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     #[derive(Deserialize)]
     struct B {
         status: String,
@@ -1336,12 +1314,7 @@ async fn review(
             "This attendance record has already been reviewed.".into(),
         ));
     }
-    let ok = match auth.0.role.as_str() {
-        "SUPERADMIN" => true,
-        "ADMIN" => coord == auth.0.sub,
-        _ => false,
-    };
-    if !ok {
+    if scope.can_coordinate_batch(&coord).is_err() {
         return Err(AppError::NotFound);
     }
     let time_in: chrono::DateTime<Utc> = att.try_get("timeIn")?;
@@ -1454,9 +1427,8 @@ async fn correct(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     #[derive(Deserialize)]
     struct B {
         #[serde(rename = "timeIn")]
@@ -1499,7 +1471,7 @@ async fn correct(
             ));
         }
     }
-    let (_student_id, _) = can_access(&state, &auth.0.sub, &auth.0.role, &id).await?;
+    let (_student_id, _) = scope.can_access_attendance(&state.db, &id).await?;
     let rule = credit_rounding_rule(&state).await;
     let mut tx = state.db.begin().await?;
     let existing = sqlx::query("SELECT \"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",status::text FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE")
@@ -1560,9 +1532,8 @@ async fn escalate(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     #[derive(Deserialize)]
     struct B {
         summary: String,
@@ -1576,7 +1547,7 @@ async fn escalate(
             "Summary and policy details are required.".into(),
         ));
     }
-    let (student_id, _) = can_access(&state, &auth.0.sub, &auth.0.role, &id).await?;
+    let (student_id, _) = scope.can_access_attendance(&state.db, &id).await?;
     let eid = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     let attendance =
@@ -1644,7 +1615,7 @@ async fn accreditation_pdf(
     auth: AuthUser,
     Query(q): Query<AccredPdfQuery>,
 ) -> Result<Response> {
-    let _ = auth.scope()?;
+    let scope = auth.scope()?;
     let student_id = q.student_id.unwrap_or_else(|| auth.0.sub.clone());
     // access check
     let student = sqlx::query(
@@ -1661,10 +1632,7 @@ async fn accreditation_pdf(
         return Err(AppError::NotFound);
     }
     let coord: Option<String> = student.try_get("coord").ok().flatten();
-    if auth.0.role == "ADMIN" && coord.as_deref() != Some(auth.0.sub.as_str()) {
-        return Err(AppError::NotFound);
-    }
-    if auth.0.role == "STUDENT" && student_id != auth.0.sub {
+    if !scope.can_access_attendance_record(&student_id, coord.as_deref()) {
         return Err(AppError::NotFound);
     }
     let full_name: String = student.try_get("fullName")?;

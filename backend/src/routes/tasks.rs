@@ -615,9 +615,7 @@ async fn list(
     auth: AuthUser,
     Query(q): Query<TasksQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
     let search = q.search.as_deref().unwrap_or_default().trim().to_string();
     // Status lives on the assignment, not the task; ignore unknown values instead of failing the query.
@@ -637,10 +635,10 @@ async fn list(
     let mut data_query = QueryBuilder::new(
         "SELECT t.id,t.title,t.instructions,t.category,t.origin,t.\"targetLab\",t.\"targetUnits\",t.deadline::timestamptz,t.\"batchId\",t.\"createdById\",t.\"createdAt\"::timestamptz,t.\"updatedAt\"::timestamptz FROM \"Task\" t WHERE TRUE",
     );
-    if auth.0.role == "STUDENT" || !status.is_empty() || active_only {
+    if !status.is_empty() || active_only {
         for query in [&mut count_query, &mut data_query] {
             query.push(" AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"=t.id");
-            if auth.0.role == "STUDENT" {
+            if scope.role == crate::scope::Role::Student {
                 query.push(" AND ta.\"studentId\"=").push_bind(&auth.0.sub);
             }
             if !status.is_empty() {
@@ -651,13 +649,8 @@ async fn list(
             query.push(")");
         }
     }
-    if auth.0.role == "ADMIN" {
-        for query in [&mut count_query, &mut data_query] {
-            query.push(" AND (t.\"createdById\"=").push_bind(&auth.0.sub)
-                .push(" OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=t.\"batchId\" AND b.\"coordinatorId\"=")
-                .push_bind(&auth.0.sub).push(")))");
-        }
-    }
+    scope.push_task_scope(&mut count_query, "t");
+    scope.push_task_scope(&mut data_query, "t");
     if let Some(origin) = origin {
         count_query.push(" AND t.origin=").push_bind(origin);
         data_query.push(" AND t.origin=").push_bind(origin);
@@ -756,9 +749,8 @@ async fn create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     let input: TaskCreateInput = serde_json::from_value(body)
         .map_err(|_| AppError::BadRequest("Invalid task assignment.".into()))?;
     if input.title.trim().is_empty() || input.title.len() > 160 {
@@ -789,24 +781,12 @@ async fn create(
         .map_err(|_| AppError::BadRequest("Invalid task assignment.".into()))?;
 
     // validate students in scope with one query, not one per student
-    let mut seen_ids = std::collections::HashSet::new();
-    let mut valid_ids: Vec<String> = Vec::new();
-    for sid in &input.student_ids {
-        if !seen_ids.insert(sid) {
-            return Err(AppError::Forbidden);
-        }
-        valid_ids.push(sid.clone());
-    }
-    let valid_count: i64 = if auth.0.role == "ADMIN" {
-        sqlx::query_scalar("SELECT COUNT(*) FROM \"User\" u JOIN \"Batch\" b ON u.\"batchId\"=b.id WHERE u.id = ANY($1) AND u.role::text='STUDENT' AND u.status::text='ACTIVE' AND b.\"coordinatorId\"=$2")
-            .bind(&valid_ids).bind(&auth.0.sub).fetch_one(&state.db).await?
-    } else {
-        sqlx::query_scalar("SELECT COUNT(*) FROM \"User\" WHERE id = ANY($1) AND role::text='STUDENT' AND status::text='ACTIVE'")
-            .bind(&valid_ids).fetch_one(&state.db).await?
-    };
-    if valid_count != valid_ids.len() as i64 {
-        return Err(AppError::Forbidden);
-    }
+    let mut conn = state.db.acquire().await?;
+    scope
+        .ensure_task_assignees_in_scope(&mut conn, &input.student_ids)
+        .await?;
+    drop(conn);
+    let valid_ids = &input.student_ids;
 
     let task_id = Uuid::new_v4().to_string();
     let category = input
@@ -821,7 +801,7 @@ async fn create(
         .bind(&task_id).bind(input.title.trim()).bind(input.instructions.trim()).bind(&category)
         .bind(target_lab).bind(target_units).bind(deadline.with_timezone(&Utc))
         .bind(&auth.0.sub).execute(&mut *tx).await?;
-    for sid in &valid_ids {
+    for sid in valid_ids {
         sqlx::query("INSERT INTO \"TaskAssignment\" (id,\"taskId\",\"studentId\",status,\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,'ASSIGNED',NOW(),NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&task_id).bind(sid).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ASSIGNMENT','New task assigned',$3,$4,false,NOW())")
@@ -862,23 +842,18 @@ async fn get_one(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
     let task = sqlx::query("SELECT id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE id=$1")
         .bind(&id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
     let created_by: String = task.try_get("createdById")?;
-    // Admins can also access unassigned tasks in batches they coordinate.
-    if auth.0.role == "ADMIN" && created_by != auth.0.sub {
-        let can_access: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$1 AND b.\"coordinatorId\"=$2)",
-        )
-        .bind(task.try_get::<Option<String>, _>("batchId").unwrap_or(None))
-        .bind(&auth.0.sub)
-        .fetch_one(&state.db)
-        .await?;
+    if scope.role == crate::scope::Role::Admin {
         let origin: String = task.try_get("origin").unwrap_or_default();
-        if origin != "UNASSIGNED" || !can_access {
+        let batch_id: Option<String> = task.try_get("batchId").unwrap_or(None);
+        let mut conn = state.db.acquire().await?;
+        if !scope
+            .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
+            .await?
+        {
             return Err(AppError::NotFound);
         }
     }
@@ -1164,9 +1139,8 @@ async fn review(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
     #[derive(Deserialize)]
     struct B {
         #[serde(rename = "assignmentId")]
@@ -1206,24 +1180,16 @@ async fn review(
         .await?
         .ok_or(AppError::NotFound)?;
     let created_by: String = task.try_get("createdById")?;
-    if auth.0.role == "ADMIN" && created_by != auth.0.sub {
-        let batch_id: Option<String> = task.try_get("batchId").unwrap_or(None);
-        let origin: String = task.try_get("origin").unwrap_or_default();
-        let can_access = if origin == "UNASSIGNED" {
-            sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM \"Batch\" WHERE id=$1 AND \"coordinatorId\"=$2)",
-            )
-            .bind(batch_id)
-            .bind(&auth.0.sub)
-            .fetch_one(&state.db)
-            .await?
-        } else {
-            false
-        };
-        if !can_access {
-            return Err(AppError::Forbidden);
-        }
+    let batch_id: Option<String> = task.try_get("batchId").unwrap_or(None);
+    let origin: String = task.try_get("origin").unwrap_or_default();
+    let mut conn = state.db.acquire().await?;
+    if !scope
+        .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
+        .await?
+    {
+        return Err(AppError::Forbidden);
     }
+    drop(conn);
     let assignment_id = b
         .assignment_id
         .ok_or_else(|| AppError::BadRequest("Assignment ID is required.".into()))?;
