@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AppShell } from "@/components/shell/AppShell";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 import type { Role } from "@/lib/types";
 import { PasswordInput } from "@/components/shell/PasswordInput";
 

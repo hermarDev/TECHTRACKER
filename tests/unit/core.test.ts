@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 import { computeHoursProgress } from "@/lib/hours";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments } from "@/lib/task-format";
-import { formatShiftRange, formatTime24To12, stripShiftTimeFromLabel } from "@/lib/time";
+import { formatMandaueDateTime, formatShiftRange, formatTime24To12, stripShiftTimeFromLabel } from "@/lib/time";
 import { generateCsv } from "@/lib/reports-export";
 
 describe("RBAC & Charter Delimitations (04S, 09S, 11W)", () => {
@@ -81,6 +81,14 @@ describe("12-hour schedule formatting", () => {
     expect(stripShiftTimeFromLabel("Afternoon Lab Shift (13:00-17:00)")).toBe("Afternoon Lab Shift");
     expect(stripShiftTimeFromLabel("Morning Technical Duty")).toBe("Morning Technical Duty");
     expect(stripShiftTimeFromLabel("(08:00–12:00)")).toBe("(08:00–12:00)");
+  });
+
+  it("formats Mandaue date-time and falls back cleanly on null or invalid values", () => {
+    expect(formatMandaueDateTime(null)).toBe("—");
+    expect(formatMandaueDateTime(undefined)).toBe("—");
+    expect(formatMandaueDateTime("")).toBe("—");
+    expect(formatMandaueDateTime("bad-date")).toBe("—");
+    expect(formatMandaueDateTime("2026-11-22T17:00:00.000Z")).not.toBe("—");
   });
 });
 

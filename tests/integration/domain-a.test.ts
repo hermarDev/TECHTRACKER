@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { roleDashboardPath } from "@/lib/rbac-policies";
+import { roleDashboardPath } from "@/lib/types";
 
 /**
  * Domain A integration tests (Flows 01W-04W, 12W, 02S-04S).

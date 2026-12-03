@@ -43,7 +43,8 @@ export function formatMandaueTime(iso: string): string {
   return date ? MANDAUE_TIME_FORMATTER.format(date) : "—";
 }
 
-export function formatMandaueDateTime(iso: string): string {
+export function formatMandaueDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
   const date = parseDate(iso);
   return date ? MANDAUE_DATE_TIME_FORMATTER.format(date) : "—";
 }

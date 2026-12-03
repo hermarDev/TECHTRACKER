@@ -16,7 +16,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet } from "@/components/ui/sheet";
 import type { EscalationRow } from "./types";
-import { jsonFetch, formatDateTime } from "./api";
+import { jsonFetch } from "@/lib/paginated-resource";
+import { formatMandaueDateTime } from "@/lib/time";
 import { normalizeTaskAttachments } from "@/lib/task-format";
 
 type QueueTab = "OPEN" | "RESOLVED";
@@ -333,7 +334,7 @@ export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
                     </span>
                     <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
                       <span className="min-w-0 break-words">{row.student.fullName} · {row.sourceType === "ATTENDANCE" ? "Attendance" : "Task review"}</span>
-                      <span className="tabular-ledger">{formatDateTime(row.createdAt)}</span>
+                      <span className="tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span>
                     </span>
                   </button>
                 </li>
@@ -417,7 +418,7 @@ function CaseDetail({
           <StatusBadge status={row.status} />
         </div>
         <p className="break-words text-sm text-muted-foreground">{row.student.fullName} · {row.student.studentIdNo ?? "No student ID"}</p>
-        <p className="text-xs text-muted-foreground">Raised by {row.raisedBy?.fullName ?? "Unknown"}{row.raisedBy?.role ? ` · ${row.raisedBy.role}` : ""} · {formatDateTime(row.createdAt)}</p>
+        <p className="text-xs text-muted-foreground">Raised by {row.raisedBy?.fullName ?? "Unknown"}{row.raisedBy?.role ? ` · ${row.raisedBy.role}` : ""} · {formatMandaueDateTime(row.createdAt)}</p>
       </header>
 
       <section className="grid min-w-0 gap-2" aria-labelledby="escalation-policy-heading">
@@ -428,7 +429,7 @@ function CaseDetail({
             {coordinatorNotes.map((note, index) => (
               <li key={`${note.createdAt}-${index}`} className="min-w-0 rounded-lg border border-border p-3">
                 <p className="whitespace-pre-wrap break-words text-sm">{note.body}</p>
-                <p className="mt-2 text-xs text-muted-foreground">{note.author?.fullName ?? "Staff"} · {formatDateTime(note.createdAt)}</p>
+                <p className="mt-2 text-xs text-muted-foreground">{note.author?.fullName ?? "Staff"} · {formatMandaueDateTime(note.createdAt)}</p>
               </li>
             ))}
           </ul>
@@ -453,7 +454,7 @@ function CaseDetail({
         ) : attendanceRecord ? (
           <div className="grid min-w-0 gap-3 rounded-xl border border-border p-3">
             <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2">
-              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Shift date</dt><dd className="break-words">{formatDateTime(attendanceRecord.shiftDate)}</dd></div>
+              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Shift date</dt><dd className="break-words">{formatMandaueDateTime(attendanceRecord.shiftDate)}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Status</dt><dd><StatusBadge status={attendanceRecord.status} /></dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Recorded hours</dt><dd className="tabular-nums">{attendanceRecord.recordedHours.toFixed(2)}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Credited hours</dt><dd className="tabular-nums">{attendanceRecord.creditedHours.toFixed(2)}</dd></div>
@@ -471,7 +472,7 @@ function CaseDetail({
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Task</dt><dd className="break-words font-medium">{taskRecord.task.title}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Category</dt><dd className="break-words">{taskRecord.task.category}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Assignment status</dt><dd><StatusBadge status={taskRecord.assignment.status} /></dd></div>
-              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Deadline</dt><dd className="break-words">{formatDateTime(taskRecord.task.deadline)}</dd></div>
+              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Deadline</dt><dd className="break-words">{formatMandaueDateTime(taskRecord.task.deadline)}</dd></div>
             </dl>
             <p className="whitespace-pre-wrap break-words text-sm">{taskRecord.assignment.submissions[0]?.summary ?? "No submission summary recorded."}</p>
             {attachments.length > 0 ? (
@@ -514,7 +515,7 @@ function CaseDetail({
           <h5 className="text-sm font-semibold">Recorded ruling</h5>
           <StatusBadge status={row.status} />
           <p className="whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/30 p-3 text-sm">{row.rulingNote || "No ruling note recorded."}</p>
-          {row.ruledAt && <p className="text-xs text-muted-foreground">Recorded {formatDateTime(row.ruledAt)}{row.ruledBy?.fullName ? ` by ${row.ruledBy.fullName}` : ""}</p>}
+          {row.ruledAt && <p className="text-xs text-muted-foreground">Recorded {formatMandaueDateTime(row.ruledAt)}{row.ruledBy?.fullName ? ` by ${row.ruledBy.fullName}` : ""}</p>}
         </section>
       )}
     </div>
