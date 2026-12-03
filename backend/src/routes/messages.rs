@@ -11,7 +11,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -54,6 +54,19 @@ struct MsgSendInput {
     recipient_ids: Option<Vec<String>>,
     #[serde(rename = "batchId")]
     batch_id: Option<String>,
+    body: String,
+    #[serde(rename = "attachmentKey")]
+    attachment_key: Option<String>,
+    #[serde(rename = "attachmentName")]
+    attachment_name: Option<String>,
+    #[serde(rename = "attachmentMime")]
+    attachment_mime: Option<String>,
+    #[serde(rename = "attachmentSize")]
+    attachment_size: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct MessageInput {
     body: String,
     #[serde(rename = "attachmentKey")]
     attachment_key: Option<String>,
@@ -398,10 +411,17 @@ async fn create_or_send(
     }
     let input: MsgSendInput =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
-    if input.body.is_empty() {
+    let message = MessageInput {
+        body: input.body,
+        attachment_key: input.attachment_key,
+        attachment_name: input.attachment_name,
+        attachment_mime: input.attachment_mime,
+        attachment_size: input.attachment_size,
+    };
+    if message.body.is_empty() {
         return Err(AppError::BadRequest("Message body is required".into()));
     }
-    if !owns_attachment_key(&auth.0.sub, input.attachment_key.as_ref()) {
+    if !owns_attachment_key(&auth.0.sub, message.attachment_key.as_ref()) {
         return Err(AppError::BadRequest("Attachment key is not yours.".into()));
     }
 
@@ -420,40 +440,7 @@ async fn create_or_send(
             return Err(AppError::Forbidden);
         }
         // create message
-        let mid = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
-            .bind(&mid).bind(cid).bind(&auth.0.sub).bind(&input.body)
-            .bind(input.attachment_key.as_deref()).bind(input.attachment_name.as_deref())
-            .bind(input.attachment_mime.as_deref()).bind(input.attachment_size.map(|x| x as i32))
-            .execute(&state.db).await?;
-        sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE id=$1")
-            .bind(cid)
-            .execute(&state.db)
-            .await?;
-        write_audit_log(
-            &state,
-            Some(&auth.0.sub),
-            "MESSAGE_SENT",
-            "Message",
-            &mid,
-            json!({"conversationId": cid}),
-        )
-        .await
-        .ok();
-        let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1")
-            .bind(&mid).fetch_one(&state.db).await?;
-        let msg_json = json!({
-            "id": msg.try_get::<String,_>("id").unwrap_or_default(),
-            "conversationId": msg.try_get::<String,_>("conversationId").unwrap_or_default(),
-            "senderId": msg.try_get::<String,_>("senderId").unwrap_or_default(),
-            "body": msg.try_get::<String,_>("body").unwrap_or_default(),
-            "attachmentKey": msg.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
-            "attachmentName": msg.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
-            "attachmentMime": msg.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
-            "attachmentSize": msg.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
-            "createdAt": msg.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "sender": {"id": msg.try_get::<String,_>("senderId").unwrap_or_default(), "fullName": msg.try_get::<String,_>("senderFullName").unwrap_or_default(), "email": msg.try_get::<String,_>("senderEmail").unwrap_or_default()},
-        });
+        let msg_json = insert_and_load_message(&state, cid, &auth.0.sub, &message, None).await?;
         let conversation = conversation_with_members(&state, cid, false, false).await?;
         return Ok((
             StatusCode::CREATED,
@@ -558,43 +545,10 @@ async fn create_or_send(
     }
 
     // create message
-    let mid = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
-        .bind(&mid).bind(&conv_id).bind(&auth.0.sub).bind(&input.body)
-        .bind(input.attachment_key.as_deref()).bind(input.attachment_name.as_deref())
-        .bind(input.attachment_mime.as_deref()).bind(input.attachment_size.map(|x| x as i32))
-        .execute(&mut *tx).await?;
-    sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE id=$1")
-        .bind(&conv_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        "MESSAGE_SENT",
-        "Message",
-        &mid,
-        json!({"conversationId": conv_id}),
-    )
-    .await
-    .ok();
-
+    let msg_json =
+        insert_and_load_message(&state, &conv_id, &auth.0.sub, &message, Some(tx)).await?;
     // fetch conversation
     let conv_json = conversation_with_members(&state, &conv_id, true, true).await?;
-    let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1").bind(&mid).fetch_one(&state.db).await?;
-    let msg_json = json!({
-        "id": msg.try_get::<String,_>("id").unwrap_or_default(),
-        "conversationId": msg.try_get::<String,_>("conversationId").unwrap_or_default(),
-        "senderId": msg.try_get::<String,_>("senderId").unwrap_or_default(),
-        "body": msg.try_get::<String,_>("body").unwrap_or_default(),
-        "attachmentKey": msg.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
-        "attachmentName": msg.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
-        "attachmentMime": msg.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
-        "attachmentSize": msg.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
-        "createdAt": msg.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "sender": {"id": msg.try_get::<String,_>("senderId").unwrap_or_default(), "fullName": msg.try_get::<String,_>("senderFullName").unwrap_or_default(), "email": msg.try_get::<String,_>("senderEmail").unwrap_or_default()},
-    });
     Ok((
         StatusCode::CREATED,
         Json(json!({"message": msg_json, "conversation": conv_json})),
@@ -611,19 +565,7 @@ async fn send_to_conv(
     if !can_access_messages(&auth.0.role) {
         return Err(AppError::Forbidden);
     }
-    #[derive(Deserialize)]
-    struct B {
-        body: String,
-        #[serde(rename = "attachmentKey")]
-        attachment_key: Option<String>,
-        #[serde(rename = "attachmentName")]
-        attachment_name: Option<String>,
-        #[serde(rename = "attachmentMime")]
-        attachment_mime: Option<String>,
-        #[serde(rename = "attachmentSize")]
-        attachment_size: Option<i64>,
-    }
-    let b: B =
+    let b: MessageInput =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
     if b.body.is_empty() {
         return Err(AppError::BadRequest("Message body is required".into()));
@@ -643,19 +585,44 @@ async fn send_to_conv(
     if is_member == 0 {
         return Err(AppError::Forbidden);
     }
+    let msg_json = insert_and_load_message(&state, &conv_id, &auth.0.sub, &b, None).await?;
+    Ok((StatusCode::CREATED, Json(json!({"message": msg_json}))).into_response())
+}
+
+async fn insert_and_load_message(
+    state: &AppState,
+    conv_id: &str,
+    sender_id: &str,
+    input: &MessageInput,
+    mut tx: Option<Transaction<'_, Postgres>>,
+) -> Result<serde_json::Value> {
     let mid = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
-        .bind(&mid).bind(&conv_id).bind(&auth.0.sub).bind(&b.body)
-        .bind(b.attachment_key.as_deref()).bind(b.attachment_name.as_deref())
-        .bind(b.attachment_mime.as_deref()).bind(b.attachment_size.map(|x| x as i32))
-        .execute(&state.db).await?;
-    sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE id=$1")
-        .bind(&conv_id)
-        .execute(&state.db)
-        .await?;
+    // Only conversation creation and direct-pair reuse already have a transaction.
+    {
+        let mut connection;
+        let db = match tx.as_mut() {
+            Some(tx) => &mut **tx,
+            None => {
+                connection = state.db.acquire().await?;
+                &mut *connection
+            }
+        };
+        sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
+            .bind(&mid).bind(conv_id).bind(sender_id).bind(&input.body)
+            .bind(input.attachment_key.as_deref()).bind(input.attachment_name.as_deref())
+            .bind(input.attachment_mime.as_deref()).bind(input.attachment_size.map(|x| x as i32))
+            .execute(&mut *db).await?;
+        sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE id=$1")
+            .bind(conv_id)
+            .execute(&mut *db)
+            .await?;
+    }
+    if let Some(tx) = tx {
+        tx.commit().await?;
+    }
     write_audit_log(
-        &state,
-        Some(&auth.0.sub),
+        state,
+        Some(sender_id),
         "MESSAGE_SENT",
         "Message",
         &mid,
@@ -663,9 +630,9 @@ async fn send_to_conv(
     )
     .await
     .ok();
-    let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1")
-        .bind(&mid).fetch_one(&state.db).await?;
-    Ok((StatusCode::CREATED, Json(json!({"message": {
+
+    let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1").bind(&mid).fetch_one(&state.db).await?;
+    Ok(json!({
         "id": msg.try_get::<String,_>("id").unwrap_or_default(),
         "conversationId": msg.try_get::<String,_>("conversationId").unwrap_or_default(),
         "senderId": msg.try_get::<String,_>("senderId").unwrap_or_default(),
@@ -676,7 +643,7 @@ async fn send_to_conv(
         "attachmentSize": msg.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
         "createdAt": msg.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
         "sender": {"id": msg.try_get::<String,_>("senderId").unwrap_or_default(), "fullName": msg.try_get::<String,_>("senderFullName").unwrap_or_default(), "email": msg.try_get::<String,_>("senderEmail").unwrap_or_default()},
-    }}))).into_response())
+    }))
 }
 
 async fn conversation_with_members(
