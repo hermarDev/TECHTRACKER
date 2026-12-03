@@ -1,4 +1,8 @@
 use crate::error::{AppError, Result};
+use crate::lab_inventory::{
+    bulk_create_units, create_room, patch_room_or_unit, plan_next_unit_ids, room_json, unit_json,
+    BulkCreateOutcome, BulkUnitInput,
+};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -51,35 +55,6 @@ struct NextIdsQ {
 #[serde(rename_all = "camelCase")]
 struct BulkUnitsRequest {
     units: Vec<BulkUnitInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BulkUnitInput {
-    unit_code: String,
-    specs: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct NormalizedBulkUnit {
-    unit_code: String,
-    specs: String,
-}
-
-struct NumberingPlan {
-    suggested_prefix: String,
-    start_number: u64,
-    pad_width: usize,
-    unit_codes: Vec<String>,
-    conflicts: Vec<String>,
-}
-
-#[derive(Default)]
-struct PrefixGroup {
-    count: usize,
-    highest_number: u64,
-    pad_width: usize,
-    variants: std::collections::BTreeMap<String, usize>,
 }
 
 fn escalation_notification_link(role: &str) -> &'static str {
@@ -335,45 +310,27 @@ async fn rooms_next_ids(
     Path(room_id): Path<String>,
     Query(q): Query<NextIdsQ>,
 ) -> Result<Json<serde_json::Value>> {
-    auth.scope()?.require_superadmin()?;
-    let quantity = q.quantity.unwrap_or(1);
-    if !(1..=500).contains(&quantity) {
-        return Err(AppError::BadRequest(
-            "Quantity must be between 1 and 500".into(),
-        ));
-    }
-
-    let room = sqlx::query("SELECT capacity FROM \"LabRoom\" WHERE id=$1")
-        .bind(&room_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let capacity = i64::from(room.try_get::<i32, _>("capacity")?);
-    let rows = sqlx::query(
-        "SELECT \"unitCode\" FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\"",
+    let scope = auth.scope()?;
+    let plan = plan_next_unit_ids(
+        &state.db,
+        &scope,
+        &room_id,
+        q.prefix.as_deref(),
+        q.quantity.unwrap_or(1),
     )
-    .bind(&room_id)
-    .fetch_all(&state.db)
     .await?;
-    let existing_codes: Vec<String> = rows
-        .iter()
-        .map(|row| row.try_get("unitCode"))
-        .collect::<std::result::Result<_, _>>()?;
-    let registered_count = existing_codes.len() as i64;
-    let plan = next_unit_code_plan(&existing_codes, q.prefix.as_deref(), quantity)?;
-    let remaining_capacity = remaining_capacity(capacity, registered_count);
 
     Ok(Json(json!({
-        "roomId": room_id,
-        "capacity": capacity,
-        "registeredCount": registered_count,
-        "remainingCapacity": remaining_capacity,
+        "roomId": plan.room_id,
+        "capacity": plan.capacity,
+        "registeredCount": plan.registered_count,
+        "remainingCapacity": plan.remaining_capacity,
         "suggestedPrefix": plan.suggested_prefix,
         "startNumber": plan.start_number,
         "padWidth": plan.pad_width,
         "unitCodes": plan.unit_codes,
         "conflicts": plan.conflicts,
-        "capacityExceeded": capacity_exceeded(capacity, registered_count, quantity),
+        "capacityExceeded": plan.capacity_exceeded,
     })))
 }
 
@@ -383,31 +340,9 @@ async fn rooms_bulk_create(
     Path(room_id): Path<String>,
     Json(body): Json<BulkUnitsRequest>,
 ) -> Result<Response> {
-    auth.scope()?.require_superadmin()?;
-    let units = validate_bulk_units(&body.units)?;
-
-    let mut tx = state.db.begin().await?;
-    let room = sqlx::query("SELECT id, capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
-        .bind(&room_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let locked_room_id: String = room.try_get("id")?;
-    let capacity = i64::from(room.try_get::<i32, _>("capacity")?);
-
-    let existing_rows = sqlx::query(
-        "SELECT \"unitCode\" FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\"",
-    )
-    .bind(&locked_room_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let existing_codes: Vec<String> = existing_rows
-        .iter()
-        .map(|row| row.try_get("unitCode"))
-        .collect::<std::result::Result<_, _>>()?;
-    let duplicates = duplicate_unit_codes(&units, &existing_codes);
-    if !duplicates.is_empty() {
-        return Ok((
+    let scope = auth.scope()?;
+    match bulk_create_units(&state.db, &scope, &room_id, &body.units).await? {
+        BulkCreateOutcome::DuplicateUnitCodes { duplicates } => Ok((
             StatusCode::CONFLICT,
             Json(json!({
                 "error": "Unit codes already exist in this room",
@@ -415,77 +350,36 @@ async fn rooms_bulk_create(
                 "duplicates": duplicates,
             })),
         )
-            .into_response());
-    }
-
-    let registered_count = existing_codes.len() as i64;
-    let remaining = remaining_capacity(capacity, registered_count);
-    if capacity_exceeded(capacity, registered_count, units.len()) {
-        return Ok((
+            .into_response()),
+        BulkCreateOutcome::CapacityExceeded {
+            remaining_capacity,
+            requested,
+        } => Ok((
             StatusCode::CONFLICT,
             Json(json!({
                 "error": "Room capacity exceeded",
                 "code": "CAPACITY_EXCEEDED",
-                "remainingCapacity": remaining,
-                "requested": units.len(),
+                "remainingCapacity": remaining_capacity,
+                "requested": requested,
             })),
         )
-            .into_response());
+            .into_response()),
+        BulkCreateOutcome::Created {
+            created_count,
+            units,
+            capacity,
+            registered_count,
+        } => Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "createdCount": created_count,
+                "units": units,
+                "capacity": capacity,
+                "registeredCount": registered_count,
+            })),
+        )
+            .into_response()),
     }
-
-    let unit_ids: Vec<String> = (0..units.len())
-        .map(|_| Uuid::new_v4().to_string())
-        .collect();
-    let unit_codes: Vec<String> = units.iter().map(|unit| unit.unit_code.clone()).collect();
-    let specs: Vec<String> = units.iter().map(|unit| unit.specs.clone()).collect();
-    let inserted = sqlx::query(
-        "INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\",specs,condition) \
-         SELECT unit_id,$1,unit_code,unit_specs,'FUNCTIONING'::\"UnitCondition\" \
-         FROM UNNEST($2::text[],$3::text[],$4::text[]) \
-         AS unit_values(unit_id,unit_code,unit_specs)",
-    )
-    .bind(&locked_room_id)
-    .bind(&unit_ids)
-    .bind(&unit_codes)
-    .bind(&specs)
-    .execute(&mut *tx)
-    .await?;
-    let created_count = inserted.rows_affected() as usize;
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "UNITS_BULK_CREATED",
-        "LabRoom",
-        &locked_room_id,
-        json!({"createdCount": created_count, "unitCodes": unit_codes}),
-    )
-    .await?;
-    tx.commit().await?;
-
-    let created_units: Vec<serde_json::Value> = units
-        .iter()
-        .zip(unit_ids.iter())
-        .map(|(unit, id)| {
-            json!({
-                "id": id,
-                "roomId": locked_room_id,
-                "unitCode": unit.unit_code,
-                "specs": unit.specs,
-                "condition": "FUNCTIONING",
-                "lastInspectedAt": null,
-            })
-        })
-        .collect();
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "createdCount": created_count,
-            "units": created_units,
-            "capacity": capacity,
-            "registeredCount": registered_count.saturating_add(created_count as i64),
-        })),
-    )
-        .into_response())
 }
 
 async fn rooms_create(
@@ -493,75 +387,8 @@ async fn rooms_create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
-    auth.scope()?.require_superadmin()?;
-    let name = body
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let building = body
-        .get("building")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let capacity = body
-        .get("capacity")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(40);
-    if name.chars().count() < 2
-        || name.chars().count() > 120
-        || building.is_empty()
-        || building.chars().count() > 120
-        || !(1..=500).contains(&capacity)
-    {
-        return Err(AppError::BadRequest("Invalid room.".into()));
-    }
-    let admin_id = body
-        .get("assignedAdminId")
-        .and_then(serde_json::Value::as_str);
-    let student_id = body
-        .get("assignedStudentId")
-        .and_then(serde_json::Value::as_str);
-    let units = body
-        .get("units")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if body.get("units").is_some_and(|value| !value.is_array()) {
-        return Err(AppError::BadRequest("Invalid units".into()));
-    }
-    if capacity_exceeded(capacity, 0, units.len()) {
-        return Err(AppError::Conflict("Room capacity exceeded".into()));
-    }
-    validate_units(&units)?;
-    let existing = sqlx::query("SELECT id FROM \"LabRoom\" WHERE name=$1")
-        .bind(name)
-        .fetch_optional(&state.db)
-        .await?;
-    if existing.is_some() {
-        return Err(AppError::Conflict(
-            "A lab room with this name already exists".into(),
-        ));
-    }
-    let id = Uuid::new_v4().to_string();
-    let mut tx = state.db.begin().await?;
-    validate_room_assignees(&mut tx, admin_id, student_id).await?;
-    sqlx::query("INSERT INTO \"LabRoom\" (id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\") VALUES ($1,$2,$3,$4,true,$5,$6,NOW())")
-        .bind(&id).bind(name).bind(building).bind(capacity as i32).bind(admin_id).bind(student_id).execute(&mut *tx).await?;
-    for unit in &units {
-        insert_unit(&mut tx, &id, unit).await?;
-    }
-    tx.commit().await?;
-    crate::audit::write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        "LABROOM_CREATED",
-        "LabRoom",
-        &id,
-        json!({"name": name, "building": building, "unitCount": units.len()}),
-    )
-    .await?;
-    let room = load_room(&state, &id).await?;
+    let scope = auth.scope()?;
+    let room = create_room(&state.db, &scope, &body).await?;
     Ok((StatusCode::CREATED, Json(json!({"room": room}))).into_response())
 }
 
@@ -570,488 +397,8 @@ async fn rooms_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    auth.scope()?.require_superadmin()?;
-    let room_id = body
-        .get("roomId")
-        .or_else(|| body.get("id"))
-        .and_then(serde_json::Value::as_str);
-    let unit_id = body.get("unitId").and_then(serde_json::Value::as_str);
-    let new_units = body.get("newUnits").and_then(serde_json::Value::as_array);
-    if body.get("newUnits").is_some_and(|value| !value.is_array()) {
-        return Err(AppError::BadRequest("Invalid units".into()));
-    }
-    if room_id.is_none() && unit_id.is_none() && new_units.is_none() {
-        return Err(AppError::BadRequest(
-            "Provide roomId, unitId, or newUnits to add units".into(),
-        ));
-    }
-    if let Some(unit_id) = unit_id {
-        if room_id.is_some() || new_units.is_some() {
-            return Err(AppError::BadRequest(
-                "Provide either unitId or roomId, not both".into(),
-            ));
-        }
-        let unit =
-            sqlx::query("SELECT id,\"roomId\",\"unitCode\" FROM \"ComputerUnit\" WHERE id=$1")
-                .bind(unit_id)
-                .fetch_optional(&state.db)
-                .await?
-                .ok_or(AppError::NotFound)?;
-        let room_ref: String = unit.try_get("roomId")?;
-        let mut tx = state.db.begin().await?;
-        if let Some(code) = body.get("unitCode").and_then(serde_json::Value::as_str) {
-            let code = code.trim();
-            if code.is_empty() || code.chars().count() > 40 {
-                return Err(AppError::BadRequest("Invalid unit code".into()));
-            }
-            let taken = sqlx::query("SELECT id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND \"unitCode\"=$2 AND id<>$3").bind(&room_ref).bind(code).bind(unit_id).fetch_optional(&mut *tx).await?;
-            if taken.is_some() {
-                return Err(AppError::Conflict(
-                    "Another unit in this room already uses that unit code".into(),
-                ));
-            }
-            sqlx::query("UPDATE \"ComputerUnit\" SET \"unitCode\"=$1 WHERE id=$2")
-                .bind(code)
-                .bind(unit_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(specs) = body.get("specs").and_then(serde_json::Value::as_str) {
-            if specs.chars().count() > 200 {
-                return Err(AppError::BadRequest("Invalid specs".into()));
-            }
-            sqlx::query("UPDATE \"ComputerUnit\" SET specs=$1 WHERE id=$2")
-                .bind(specs.trim())
-                .bind(unit_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(condition) = body.get("condition").and_then(serde_json::Value::as_str) {
-            if !["FUNCTIONING", "NEEDS_MAINTENANCE", "NEEDS_REPAIR"].contains(&condition) {
-                return Err(AppError::BadRequest("Invalid condition".into()));
-            }
-            sqlx::query("UPDATE \"ComputerUnit\" SET condition=$1::\"UnitCondition\" WHERE id=$2")
-                .bind(condition)
-                .bind(unit_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        crate::audit::write_audit_log(
-            &state,
-            Some(&auth.0.sub),
-            "UNIT_UPDATED",
-            "ComputerUnit",
-            unit_id,
-            json!({"roomId": room_ref, "changes": body}),
-        )
-        .await?;
-        let updated = sqlx::query("SELECT id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE id=$1").bind(unit_id).fetch_one(&state.db).await?;
-        return Ok(Json(json!({"unit": unit_json(&updated)})));
-    }
-    let room_id = room_id
-        .ok_or_else(|| AppError::BadRequest("roomId is required for room-level changes".into()))?;
-    let admin_id = body.get("assignedAdminId");
-    let student_id = body.get("assignedStudentId");
-    for (field, value) in [
-        ("assignedAdminId", admin_id),
-        ("assignedStudentId", student_id),
-    ] {
-        if value.is_some_and(|value| !value.is_null() && !value.is_string()) {
-            return Err(AppError::BadRequest(format!("Invalid {field}")));
-        }
-    }
-    if let Some(units) = new_units {
-        validate_units(units)?;
-    }
-    let capacity = body.get("capacity").and_then(serde_json::Value::as_i64);
-    if capacity.is_some_and(|capacity| !(1..=500).contains(&capacity)) {
-        return Err(AppError::BadRequest("Invalid capacity".into()));
-    }
-    let mut tx = state.db.begin().await?;
-    let current = sqlx::query("SELECT name,capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
-        .bind(room_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    validate_room_assignees(
-        &mut tx,
-        admin_id.and_then(serde_json::Value::as_str),
-        student_id.and_then(serde_json::Value::as_str),
-    )
-    .await?;
-    let requested = new_units.map_or(0, Vec::len);
-    if requested > 0 || capacity.is_some() {
-        let current_capacity = i64::from(current.try_get::<i32, _>("capacity")?);
-        let effective_capacity = capacity.unwrap_or(current_capacity);
-        let registered_count =
-            sqlx::query_scalar("SELECT COUNT(*) FROM \"ComputerUnit\" WHERE \"roomId\"=$1")
-                .bind(room_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if capacity_exceeded(effective_capacity, registered_count, requested)
-            || (effective_capacity < current_capacity && registered_count > effective_capacity)
-        {
-            return Err(AppError::Conflict("Room capacity exceeded".into()));
-        }
-    }
-    if let Some(name) = body.get("name").and_then(serde_json::Value::as_str) {
-        let name = name.trim();
-        if name.chars().count() < 2 || name.chars().count() > 120 {
-            return Err(AppError::BadRequest("Invalid room name".into()));
-        }
-        let taken = sqlx::query("SELECT id FROM \"LabRoom\" WHERE name=$1 AND id<>$2")
-            .bind(name)
-            .bind(room_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if taken.is_some() {
-            return Err(AppError::Conflict(
-                "A lab room with this name already exists".into(),
-            ));
-        }
-        sqlx::query("UPDATE \"LabRoom\" SET name=$1 WHERE id=$2")
-            .bind(name)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(building) = body.get("building").and_then(serde_json::Value::as_str) {
-        let building = building.trim();
-        if building.is_empty() || building.chars().count() > 120 {
-            return Err(AppError::BadRequest("Invalid building".into()));
-        }
-        sqlx::query("UPDATE \"LabRoom\" SET building=$1 WHERE id=$2")
-            .bind(building)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(capacity) = capacity {
-        sqlx::query("UPDATE \"LabRoom\" SET capacity=$1 WHERE id=$2")
-            .bind(capacity as i32)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(active) = body.get("isActive").and_then(serde_json::Value::as_bool) {
-        sqlx::query("UPDATE \"LabRoom\" SET \"isActive\"=$1 WHERE id=$2")
-            .bind(active)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(value) = admin_id {
-        let id = value.as_str();
-        sqlx::query("UPDATE \"LabRoom\" SET \"assignedAdminId\"=$1 WHERE id=$2")
-            .bind(id)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(value) = student_id {
-        let id = value.as_str();
-        sqlx::query("UPDATE \"LabRoom\" SET \"assignedStudentId\"=$1 WHERE id=$2")
-            .bind(id)
-            .bind(room_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(units) = new_units {
-        for unit in units {
-            let code = unit
-                .get("unitCode")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            let taken = sqlx::query(
-                "SELECT id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND \"unitCode\"=$2",
-            )
-            .bind(room_id)
-            .bind(code)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if taken.is_some() {
-                return Err(AppError::Conflict(format!(
-                    "Unit code {code} already exists in this room"
-                )));
-            }
-            insert_unit(&mut tx, room_id, unit).await?;
-        }
-    }
-    tx.commit().await?;
-    let action = if new_units.is_some_and(|units| !units.is_empty()) {
-        "UNITS_ADDED"
-    } else {
-        "LABROOM_UPDATED"
-    };
-    crate::audit::write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        action,
-        "LabRoom",
-        room_id,
-        json!({"room": current.try_get::<String,_>("name").unwrap_or_default(), "changes": body}),
-    )
-    .await?;
-    Ok(Json(json!({"room": load_room(&state, room_id).await?})))
-}
-
-fn unit_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({"id": row.try_get::<String,_>("id").unwrap_or_default(), "roomId": row.try_get::<String,_>("roomId").unwrap_or_default(), "unitCode": row.try_get::<String,_>("unitCode").unwrap_or_default(), "specs": row.try_get::<String,_>("specs").unwrap_or_default(), "condition": row.try_get::<String,_>("condition").unwrap_or_default(), "lastInspectedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("lastInspectedAt").ok().flatten().map(|d| d.to_rfc3339())})
-}
-
-fn room_json(row: &sqlx::postgres::PgRow, units: Vec<serde_json::Value>) -> serde_json::Value {
-    json!({"id": row.try_get::<String,_>("id").unwrap_or_default(), "name": row.try_get::<String,_>("name").unwrap_or_default(), "building": row.try_get::<String,_>("building").unwrap_or_default(), "capacity": row.try_get::<i32,_>("capacity").unwrap_or(40), "isActive": row.try_get::<bool,_>("isActive").unwrap_or(true), "assignedAdminId": row.try_get::<Option<String>,_>("assignedAdminId").unwrap_or(None), "assignedStudentId": row.try_get::<Option<String>,_>("assignedStudentId").unwrap_or(None), "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(), "units": units})
-}
-
-async fn load_room(state: &AppState, room_id: &str) -> Result<serde_json::Value> {
-    let row = sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id=$1").bind(room_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let units = sqlx::query("SELECT id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC").bind(room_id).fetch_all(&state.db).await?;
-    Ok(room_json(&row, units.iter().map(unit_json).collect()))
-}
-
-async fn validate_room_assignees(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    admin_id: Option<&str>,
-    student_id: Option<&str>,
-) -> Result<()> {
-    if let Some(id) = admin_id {
-        let role: Option<String> = sqlx::query_scalar(
-            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
-        )
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if !matches!(role.as_deref(), Some("ADMIN" | "SUPERADMIN")) {
-            return Err(AppError::NotFound);
-        }
-    }
-    if let Some(id) = student_id {
-        let role: Option<String> = sqlx::query_scalar(
-            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
-        )
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if role.as_deref() != Some("STUDENT") {
-            return Err(AppError::NotFound);
-        }
-    }
-    Ok(())
-}
-
-fn validate_units(units: &[serde_json::Value]) -> Result<()> {
-    let mut codes = std::collections::HashSet::new();
-    for unit in units {
-        let code = unit
-            .get("unitCode")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if code.is_empty() || code.chars().count() > 40 || !codes.insert(code.to_string()) {
-            return Err(AppError::BadRequest(
-                "Invalid or duplicate unit code".into(),
-            ));
-        }
-        if unit
-            .get("specs")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|specs| specs.chars().count() > 200)
-        {
-            return Err(AppError::BadRequest("Invalid unit specs".into()));
-        }
-    }
-    Ok(())
-}
-
-fn validate_bulk_units(units: &[BulkUnitInput]) -> Result<Vec<NormalizedBulkUnit>> {
-    if !(1..=500).contains(&units.len()) {
-        return Err(AppError::BadRequest(
-            "Units must contain between 1 and 500 items".into(),
-        ));
-    }
-
-    units
-        .iter()
-        .map(|unit| {
-            let unit_code = unit.unit_code.trim();
-            if unit_code.is_empty() || unit_code.chars().count() > 40 {
-                return Err(AppError::BadRequest("Invalid unit code".into()));
-            }
-
-            let specs = unit.specs.as_deref().unwrap_or_default().trim();
-            if specs.chars().count() > 200 {
-                return Err(AppError::BadRequest("Invalid unit specs".into()));
-            }
-
-            Ok(NormalizedBulkUnit {
-                unit_code: unit_code.to_owned(),
-                specs: if specs.is_empty() {
-                    "Desktop Workstation".into()
-                } else {
-                    specs.to_owned()
-                },
-            })
-        })
-        .collect()
-}
-
-fn duplicate_unit_codes(units: &[NormalizedBulkUnit], existing_codes: &[String]) -> Vec<String> {
-    let existing: std::collections::HashSet<String> = existing_codes
-        .iter()
-        .map(|code| code.to_lowercase())
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    let mut reported = std::collections::HashSet::new();
-    let mut duplicates = Vec::new();
-
-    for unit in units {
-        let key = unit.unit_code.to_lowercase();
-        if (existing.contains(&key) || !seen.insert(key.clone())) && reported.insert(key) {
-            duplicates.push(unit.unit_code.clone());
-        }
-    }
-    duplicates
-}
-
-fn remaining_capacity(capacity: i64, registered_count: i64) -> i64 {
-    capacity.saturating_sub(registered_count).max(0)
-}
-
-fn capacity_exceeded(capacity: i64, registered_count: i64, requested: usize) -> bool {
-    usize::try_from(remaining_capacity(capacity, registered_count))
-        .map_or(true, |remaining| requested > remaining)
-}
-
-fn next_unit_code_plan(
-    existing_codes: &[String],
-    requested_prefix: Option<&str>,
-    quantity: usize,
-) -> Result<NumberingPlan> {
-    let (suggested_prefix, pad_width, highest_number) =
-        if let Some(requested_prefix) = requested_prefix {
-            let prefix = requested_prefix.trim().to_owned();
-            let matching: Vec<(u64, usize)> = existing_codes
-                .iter()
-                .filter_map(|code| parse_allocated_unit_code(code))
-                .filter(|(existing_prefix, _, _)| existing_prefix.eq_ignore_ascii_case(&prefix))
-                .map(|(_, number, width)| (number, width))
-                .collect();
-            let highest_number = matching
-                .iter()
-                .map(|(number, _)| *number)
-                .max()
-                .unwrap_or(0);
-            let pad_width = matching.iter().map(|(_, width)| *width).max().unwrap_or(2);
-            (prefix, pad_width, highest_number)
-        } else {
-            let mut groups: std::collections::BTreeMap<String, PrefixGroup> =
-                std::collections::BTreeMap::new();
-            for code in existing_codes {
-                let Some((prefix, number, width)) = parse_allocated_unit_code(code) else {
-                    continue;
-                };
-                let key = prefix.to_lowercase();
-                let group = groups.entry(key).or_default();
-                group.count += 1;
-                group.highest_number = group.highest_number.max(number);
-                group.pad_width = group.pad_width.max(width);
-                *group.variants.entry(prefix.to_owned()).or_default() += 1;
-            }
-
-            let selected = groups
-                .iter()
-                .max_by(|(left_key, left), (right_key, right)| {
-                    left.count
-                        .cmp(&right.count)
-                        .then_with(|| left.highest_number.cmp(&right.highest_number))
-                        .then_with(|| right_key.cmp(left_key))
-                });
-            if let Some((_, group)) = selected {
-                let prefix = group
-                    .variants
-                    .iter()
-                    .max_by(|(left, left_count), (right, right_count)| {
-                        left_count.cmp(right_count).then_with(|| right.cmp(left))
-                    })
-                    .map(|(prefix, _)| prefix.clone())
-                    .unwrap_or_else(|| "PC-".into());
-                (prefix, group.pad_width, group.highest_number)
-            } else {
-                ("PC-".into(), 2, 0)
-            }
-        };
-
-    let start_number = highest_number
-        .checked_add(1)
-        .ok_or_else(|| AppError::BadRequest("Unit code number is out of range".into()))?;
-    let existing: std::collections::HashSet<String> = existing_codes
-        .iter()
-        .map(|code| code.to_lowercase())
-        .collect();
-    let mut unit_codes = Vec::with_capacity(quantity);
-    let mut conflicts = Vec::new();
-    for offset in 0..quantity {
-        let offset = u64::try_from(offset)
-            .map_err(|_| AppError::BadRequest("Quantity is out of range".into()))?;
-        let number = start_number
-            .checked_add(offset)
-            .ok_or_else(|| AppError::BadRequest("Unit code number is out of range".into()))?;
-        let padded_number = format!("{number:0width$}", width = pad_width);
-        let unit_code = format!("{suggested_prefix}{padded_number}");
-        if unit_code.chars().count() > 40 {
-            return Err(AppError::BadRequest(
-                "Generated unit code exceeds 40 characters".into(),
-            ));
-        }
-        if existing.contains(&unit_code.to_lowercase()) {
-            conflicts.push(unit_code.clone());
-        }
-        unit_codes.push(unit_code);
-    }
-
-    Ok(NumberingPlan {
-        suggested_prefix,
-        start_number,
-        pad_width,
-        unit_codes,
-        conflicts,
-    })
-}
-
-fn parse_allocated_unit_code(code: &str) -> Option<(&str, u64, usize)> {
-    let suffix_start = code
-        .char_indices()
-        .rev()
-        .find(|(_, character)| !character.is_ascii_digit())
-        .map_or(0, |(index, character)| index + character.len_utf8());
-    if suffix_start == code.len() {
-        return None;
-    }
-
-    let suffix = &code[suffix_start..];
-    let number = suffix.parse().unwrap_or(u64::MAX);
-    Some((&code[..suffix_start], number, suffix.chars().count()))
-}
-
-async fn insert_unit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    room_id: &str,
-    unit: &serde_json::Value,
-) -> Result<()> {
-    let code = unit
-        .get("unitCode")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let specs = unit
-        .get("specs")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("Desktop Workstation");
-    sqlx::query("INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\",specs,condition) VALUES ($1,$2,$3,$4,'FUNCTIONING')")
-        .bind(Uuid::new_v4().to_string()).bind(room_id).bind(code).bind(specs).execute(&mut **tx).await?;
-    Ok(())
+    let scope = auth.scope()?;
+    Ok(Json(patch_room_or_unit(&state.db, &scope, &body).await?))
 }
 
 async fn esc_list(
@@ -1266,11 +613,7 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        capacity_exceeded, duplicate_unit_codes, escalation_notification_link,
-        next_unit_code_plan, remaining_capacity, validate_bulk_units, BulkUnitInput,
-        NormalizedBulkUnit,
-    };
+    use super::escalation_notification_link;
 
     #[test]
     fn escalation_notification_links_respect_recipient_roles() {
@@ -1280,107 +623,6 @@ mod tests {
         );
         assert_eq!(escalation_notification_link("ADMIN"), "/admin/attendance");
         assert_eq!(escalation_notification_link("STUDENT"), "/notifications");
-    }
-
-    #[test]
-    fn next_unit_ids_continue_after_highest_number_and_keep_padding() {
-        let existing = vec![
-            "PC-01".to_owned(),
-            "PC-03".to_owned(),
-            "PC-09".to_owned(),
-            "MON-04".to_owned(),
-        ];
-        let plan = next_unit_code_plan(&existing, None, 3).unwrap();
-
-        assert_eq!(plan.suggested_prefix, "PC-");
-        assert_eq!(plan.start_number, 10);
-        assert_eq!(plan.pad_width, 2);
-        assert_eq!(plan.unit_codes, ["PC-10", "PC-11", "PC-12"]);
-        assert!(plan.conflicts.is_empty());
-
-        let oversized = vec!["PC-18446744073709551616".to_owned()];
-        assert!(next_unit_code_plan(&oversized, None, 1).is_err());
-    }
-
-    #[test]
-    fn next_unit_ids_use_default_prefix_and_explicit_prefix_continuation() {
-        let empty_plan = next_unit_code_plan(&[], None, 2).unwrap();
-        assert_eq!(empty_plan.suggested_prefix, "PC-");
-        assert_eq!(empty_plan.pad_width, 2);
-        assert_eq!(empty_plan.unit_codes, ["PC-01", "PC-02"]);
-
-        let existing = vec!["MON-01".to_owned(), "MON-04".to_owned()];
-        let explicit_plan = next_unit_code_plan(&existing, Some("mon-"), 1).unwrap();
-        assert_eq!(explicit_plan.suggested_prefix, "mon-");
-        assert_eq!(explicit_plan.start_number, 5);
-        assert_eq!(explicit_plan.pad_width, 2);
-        assert_eq!(explicit_plan.unit_codes, ["mon-05"]);
-    }
-
-    #[test]
-    fn bulk_duplicate_detection_is_case_insensitive_for_payload_and_room() {
-        let units = validate_bulk_units(&[
-            BulkUnitInput {
-                unit_code: "PC-01".into(),
-                specs: None,
-            },
-            BulkUnitInput {
-                unit_code: "pc-01".into(),
-                specs: None,
-            },
-            BulkUnitInput {
-                unit_code: "PC-02".into(),
-                specs: None,
-            },
-        ])
-        .unwrap();
-        let duplicates = duplicate_unit_codes(&units, &["pc-02".into()]);
-
-        assert_eq!(duplicates, ["pc-01", "PC-02"]);
-    }
-
-    #[test]
-    fn room_capacity_enforcement_uses_nonnegative_remaining_capacity() {
-        assert_eq!(remaining_capacity(10, 7), 3);
-        assert!(!capacity_exceeded(10, 7, 3));
-        assert!(capacity_exceeded(10, 7, 4));
-        assert_eq!(remaining_capacity(10, 12), 0);
-        assert!(capacity_exceeded(10, 12, 1));
-    }
-
-    #[test]
-    fn bulk_unit_validation_trims_codes_and_defaults_blank_specs() {
-        let units = validate_bulk_units(&[BulkUnitInput {
-            unit_code: "  PC-01  ".into(),
-            specs: Some("   ".into()),
-        }])
-        .unwrap();
-
-        assert_eq!(
-            units,
-            [NormalizedBulkUnit {
-                unit_code: "PC-01".into(),
-                specs: "Desktop Workstation".into(),
-            }]
-        );
-        assert!(validate_bulk_units(&[]).is_err());
-        assert!(validate_bulk_units(&[BulkUnitInput {
-            unit_code: "x".repeat(41),
-            specs: None,
-        }])
-        .is_err());
-        assert!(validate_bulk_units(&[BulkUnitInput {
-            unit_code: "PC-01".into(),
-            specs: Some("x".repeat(201)),
-        }])
-        .is_err());
-        let too_many: Vec<BulkUnitInput> = (0..=500)
-            .map(|index| BulkUnitInput {
-                unit_code: format!("PC-{index}"),
-                specs: None,
-            })
-            .collect();
-        assert!(validate_bulk_units(&too_many).is_err());
     }
 }
 
