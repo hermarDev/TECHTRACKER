@@ -83,7 +83,7 @@ async fn live_duty(
         "SELECT COUNT(*)::bigint FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE'",
     );
     let mut open_query = QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT a.id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.id=a.\"studentId\" JOIN \"Batch\" b ON b.id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL",
+        "SELECT a.id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.id=a.\"studentId\" JOIN \"Batch\" b ON b.id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
     );
 
     if auth.0.role == "ADMIN" {
@@ -282,12 +282,12 @@ async fn current_duty_payload(
         }
     };
     let open_session_query = sqlx::query(
-        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status::text NOT IN ('REJECTED','ESCALATED','APPROVED') ORDER BY a.\"timeIn\" DESC LIMIT 1",
+        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status = 'PENDING' ORDER BY a.\"timeIn\" DESC LIMIT 1",
     )
     .bind(student_id)
     .fetch_optional(&state.db);
     let completed_schedules_query = sqlx::query_scalar(
-        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND \"timeOut\" IS NOT NULL AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
+        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND (\"timeOut\" IS NOT NULL OR status = 'APPROVED') AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
     )
     .bind(student_id)
     .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
@@ -693,14 +693,18 @@ async fn list(
         .fetch_all(&state.db)
         .await?;
 
-    // fetch schedule map
-    let mut sched_map: std::collections::HashMap<String, serde_json::Value> =
-        std::collections::HashMap::new();
-    let scheds =
-        sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\",\"isActive\",\"createdAt\"::timestamptz FROM \"Schedule\"")
-            .fetch_all(&state.db)
-            .await
-            .unwrap_or_default();
+    // Historical records can reference schedules absent from the active list.
+    let mut page_schedule_ids = Vec::new();
+    for row in &rows {
+        if let Some(id) = row.try_get::<Option<String>, _>("scheduleId")? {
+            page_schedule_ids.push(id);
+        }
+    }
+    let scheds = sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\",\"isActive\",\"createdAt\"::timestamptz FROM \"Schedule\" WHERE id = ANY($1)")
+        .bind(&page_schedule_ids)
+        .fetch_all(&state.db)
+        .await?;
+    let mut sched_map = HashMap::new();
     for s in scheds {
         let id: String = s.try_get("id").unwrap_or_default();
         sched_map.insert(
@@ -965,7 +969,7 @@ async fn handle_time_in(
         .fetch_one(&mut *tx)
         .await?;
     let open_exists = sqlx::query(
-        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL AND status::text NOT IN ('REJECTED','ESCALATED','APPROVED') LIMIT 1",
+        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"timeOut\" IS NULL AND status = 'PENDING' LIMIT 1",
     )
     .bind(&auth.0.sub)
     .fetch_optional(&mut *tx)
@@ -977,7 +981,7 @@ async fn handle_time_in(
     }
     ensure_fresh_photo(&mut tx, &photo_hash).await?;
     let completed_exists = sqlx::query(
-        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"scheduleId\"=$2 AND \"shiftDate\"=$3 AND status != 'REJECTED' LIMIT 1",
+        "SELECT id FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"scheduleId\"=$2 AND \"shiftDate\"=$3 AND (\"timeOut\" IS NOT NULL OR status = 'APPROVED') AND status != 'REJECTED' LIMIT 1",
     )
     .bind(&auth.0.sub)
     .bind(&sid)
@@ -1287,7 +1291,7 @@ fn schedule_capped_recorded_hours(
         let punch_minutes = time_out_local.hour() as i32 * 60 + time_out_local.minute() as i32;
         let time_in_day = time_in.with_timezone(&manila_tz()).date_naive();
         if time_out_local.date_naive() != time_in_day || punch_minutes > end_min + grace {
-            capped_ms = (end_min - start_min).max(0) as i64 * 60_000 + grace as i64 * 120_000;
+            capped_ms = (end_min - start_min).max(0) as i64 * 60_000;
             outside_window = true;
         }
     }
@@ -1924,6 +1928,26 @@ mod tests {
                 false
             ),
             4.0
+        );
+    }
+
+    #[test]
+    fn late_time_out_does_not_earn_grace_minutes() {
+        let manila_time = |time| {
+            chrono::DateTime::parse_from_rfc3339(&format!("2026-11-26T{time}:00+08:00"))
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        let time_in = manila_time("08:00");
+        let schedule = Some(("08:00", "12:00", 15));
+
+        assert_eq!(
+            super::schedule_capped_recorded_hours(time_in, Some(manila_time("12:15")), schedule),
+            (4.25, false)
+        );
+        assert_eq!(
+            super::schedule_capped_recorded_hours(time_in, Some(manila_time("18:00")), schedule),
+            (4.0, true)
         );
     }
 
