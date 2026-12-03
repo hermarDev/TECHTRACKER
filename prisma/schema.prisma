@@ -196,6 +196,11 @@ model AttendanceLog {
   correctedAt      DateTime?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
+
+  @@index([photoInHash])
+  @@index([photoOutHash])
+  @@index([studentId, shiftDate])
+  @@index([status, timeOut])
 }
 
 model Task {
@@ -349,6 +354,8 @@ model Message {
   attachmentMime String?
   attachmentSize Int?
   createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
 }
 
 model RateLimitHit {
@@ -369,6 +376,8 @@ model Notification {
   link      String?
   isRead    Boolean          @default(false)
   createdAt DateTime         @default(now())
+
+  @@index([userId, isRead, createdAt])
 }
 
 model EscalationCase {
@@ -398,6 +407,9 @@ model AuditLog {
   entityId   String
   details    Json     @default("{}")
   createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
 }
 
 model SystemConfig {

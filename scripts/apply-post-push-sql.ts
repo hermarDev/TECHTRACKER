@@ -3,16 +3,19 @@ import { PrismaClient } from "@prisma/client";
 
 /**
  * Raw SQL that Prisma schema cannot express. Run after `prisma db push`.
- * Safe to re-run: the index is created only if it does not exist.
+ * Replace the open-punch index atomically to update existing databases.
  */
 const prisma = new PrismaClient();
 
 async function main() {
-  await prisma.$executeRawUnsafe(`
-    CREATE UNIQUE INDEX IF NOT EXISTS "AttendanceLog_one_open_per_student_day"
-    ON "AttendanceLog" ("studentId", ("shiftDate"::date))
-    WHERE "timeOut" IS NULL;
-  `);
+  await prisma.$transaction([
+    prisma.$executeRaw`DROP INDEX IF EXISTS "AttendanceLog_one_open_per_student_day"`,
+    prisma.$executeRaw`
+      CREATE UNIQUE INDEX IF NOT EXISTS "AttendanceLog_one_open_per_student_day"
+      ON "AttendanceLog" ("studentId", ("shiftDate"::date))
+      WHERE "timeOut" IS NULL AND status = 'PENDING';
+    `,
+  ]);
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "RateLimitHit" (
       "id" TEXT NOT NULL,
