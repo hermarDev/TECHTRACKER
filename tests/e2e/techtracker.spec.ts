@@ -440,11 +440,12 @@ test("SuperAdmin Overview is the default, removed tabs stay absent, and Messages
   }
 
   await visit(page, "/messages");
+  await expect(page.getByRole("button", { name: "New Conversation" })).toBeVisible();
   const messageStatus = await page.evaluate(async () => {
     const response = await fetch("/api/messages?page=1&pageSize=5");
     return response.status;
   });
-  expect(messageStatus).toBe(403);
+  expect(messageStatus).toBe(200);
   await assertNoHorizontalOverflow(page, "/messages");
 });
 

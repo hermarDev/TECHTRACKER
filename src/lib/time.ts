@@ -50,3 +50,9 @@ export function formatTime24To12(hhmm: string): string {
 export function formatShiftRange(start: string, end: string): string {
   return `${formatTime24To12(start)} – ${formatTime24To12(end)}`;
 }
+
+/** Remove a trailing 24h range (e.g. "(08:00–12:00)") when the caller renders formatShiftRange separately. */
+export function stripShiftTimeFromLabel(label: string): string {
+  const stripped = label.replace(/\s*\(\d{1,2}:\d{2}\s*[–-]\s*\d{1,2}:\d{2}\)\s*$/, "").trim();
+  return stripped || label.trim();
+}

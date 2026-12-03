@@ -1,5 +1,5 @@
 import { AlertCircle, Camera, CheckCircle2, Loader2 } from "lucide-react";
-import { formatMandaueDate, formatMandaueDateTime, formatShiftRange } from "@/lib/time";
+import { formatMandaueDate, formatMandaueDateTime, formatShiftRange, stripShiftTimeFromLabel } from "@/lib/time";
 import { Button } from "@/components/ui/button";
 import type { useSmartDutyClock } from "./useSmartDutyClock";
 
@@ -143,7 +143,7 @@ export function DutyShiftPanel({ clock }: DutyShiftPanelProps) {
             <div className="flex min-w-0 items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold" data-testid="smart-duty-shift">
-                  {activeSchedule?.label ?? (duty.openSession ? "Scheduled shift" : "No shift selected")}
+                  {activeSchedule ? stripShiftTimeFromLabel(activeSchedule.label) : (duty.openSession ? "Scheduled shift" : "No shift selected")}
                 </p>
                 {activeSchedule && (
                   <p className="mt-0.5 text-xs text-muted-foreground">

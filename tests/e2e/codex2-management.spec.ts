@@ -346,11 +346,12 @@ test("student and SuperAdmin management boundaries remain enforced", async ({ pa
 
   await login(page, SUPERADMIN_EMAIL, "/superadmin");
   await page.goto("/messages");
+  await expect(page.getByRole("button", { name: "New Conversation" })).toBeVisible();
   const messageStatus = await page.evaluate(async () => {
     const response = await fetch("/api/messages?page=1&pageSize=5");
     return response.status;
   });
-  expect(messageStatus).toBe(403);
+  expect(messageStatus).toBe(200);
 });
 
 test("Admin and SuperAdmin management views fit 320px and 430px and save screenshots", async ({ page }, testInfo) => {

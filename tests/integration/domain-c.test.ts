@@ -403,15 +403,15 @@ describe("Domain C — POST /api/inspections/[id]/review (Admin marks REVIEWED)"
   });
 });
 
-describe("Domain C — POST /api/messages (SuperAdmin RBAC boundary)", () => {
-  it("blocks SuperAdmin from GET conversations (403)", async () => {
+describe("Domain C — POST /api/messages (all-role messaging RBAC)", () => {
+  it("allows SuperAdmin to GET conversations (200)", async () => {
     await authAs("SUPERADMIN", superadminId);
     const GET = httpHandler("GET", "/api/messages");
     const req = new Request("http://localhost/api/messages");
     await GET(req as any);
-    expect(lastStatus(mockJson.mock.lastCall)).toBe(403);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(200);
   });
-  it("blocks SuperAdmin from starting a direct conversation (403)", async () => {
+  it("allows SuperAdmin to start a direct conversation with a student (201)", async () => {
     await authAs("SUPERADMIN", superadminId);
     const POST = httpHandler("POST", "/api/messages");
     const req = new Request("http://localhost/api/messages", {
@@ -420,7 +420,7 @@ describe("Domain C — POST /api/messages (SuperAdmin RBAC boundary)", () => {
       body: JSON.stringify({ type: "DIRECT", recipientIds: [studentId], body: "hello from SuperAdmin" }),
     });
     await POST(req as any);
-    expect(lastStatus(mockJson.mock.lastCall)).toBe(403);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(201);
   });
   it("allows an Admin to send a message (200/201)", async () => {
     await authAs("ADMIN", adminId);

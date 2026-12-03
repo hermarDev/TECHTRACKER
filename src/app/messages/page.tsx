@@ -58,18 +58,6 @@ export default function MessagesPage() {
     );
   }
 
-  if (me.role === "SUPERADMIN") {
-    return (
-      <AppShell user={me} unreadNotifications={unread} title="Messages">
-        <Alert role="status">
-          <CircleAlert />
-          <AlertTitle>Messaging unavailable</AlertTitle>
-          <AlertDescription>SuperAdmin accounts do not have access to conversations.</AlertDescription>
-        </Alert>
-      </AppShell>
-    );
-  }
-
   return (
     <AppShell
       user={me}
@@ -77,7 +65,9 @@ export default function MessagesPage() {
       title="Messages"
       subtitle={me.role === "STUDENT"
         ? "Message your batchmates, Admin, or any SuperAdmin directly."
-        : "Direct messages with students and staff, plus batch announcements."}
+        : me.role === "SUPERADMIN"
+          ? "Direct messages with any student, Admin, or SuperAdmin, plus batch announcements."
+          : "Direct messages with students, Admins, and SuperAdmins, plus batch announcements."}
       actions={(
         <Button type="button" size="sm" className="min-h-11" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
           <MessageSquarePlus className="size-4" />

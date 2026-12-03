@@ -780,6 +780,7 @@ mod tests {
             jwt_secret: String::new(),
             app_url: "https://tracker.example.test".into(),
             env: "development".into(),
+            mail: None,
         };
         assert!(secure_cookie(&config));
 

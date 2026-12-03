@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { roleDashboardPath } from "@/lib/rbac-policies";
 import { computeHoursProgress } from "@/lib/hours";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments } from "@/lib/task-format";
-import { formatShiftRange, formatTime24To12 } from "@/lib/time";
+import { formatShiftRange, formatTime24To12, stripShiftTimeFromLabel } from "@/lib/time";
 import { generateCsv } from "@/lib/reports-export";
 
 describe("RBAC & Charter Delimitations (04S, 09S, 11W)", () => {
@@ -74,6 +74,13 @@ describe("12-hour schedule formatting", () => {
   it("formats a shift range with an en dash", () => {
     expect(formatShiftRange("08:00", "17:00")).toBe("8:00 AM – 5:00 PM");
     expect(formatShiftRange("00:00", "13:00")).toBe("12:00 AM – 1:00 PM");
+  });
+
+  it("strips trailing 24-hour range from shift labels", () => {
+    expect(stripShiftTimeFromLabel("Morning Technical Duty (08:00–12:00)")).toBe("Morning Technical Duty");
+    expect(stripShiftTimeFromLabel("Afternoon Lab Shift (13:00-17:00)")).toBe("Afternoon Lab Shift");
+    expect(stripShiftTimeFromLabel("Morning Technical Duty")).toBe("Morning Technical Duty");
+    expect(stripShiftTimeFromLabel("(08:00–12:00)")).toBe("(08:00–12:00)");
   });
 });
 

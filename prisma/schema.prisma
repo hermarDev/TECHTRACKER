@@ -417,10 +417,13 @@ model SystemConfig {
 }
 
 model EmailOutbox {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   toEmail   String
   subject   String
   body      String
   category  String
-  createdAt DateTime @default(now())
+  sentAt    DateTime?
+  attempts  Int       @default(0)
+  lastError String?
+  createdAt DateTime  @default(now())
 }

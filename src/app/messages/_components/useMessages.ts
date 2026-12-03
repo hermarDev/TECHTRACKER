@@ -111,14 +111,6 @@ export function useMessages() {
       }
       setMe(meBody.user);
       if (meBody.user.role === "STUDENT") setPickerMode("DIRECT");
-      if (meBody.user.role === "SUPERADMIN") {
-        setUnread(0);
-        setConversations([]);
-        setConversationTotal(0);
-        setSelectedId(null);
-        setThreadHistoryById({});
-        return;
-      }
       try {
         const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
         if (notifRes.ok) {

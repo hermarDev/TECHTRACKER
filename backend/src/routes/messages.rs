@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 fn can_access_messages(role: &str) -> bool {
-    role == "STUDENT" || role == "ADMIN"
+    matches!(role, "STUDENT" | "ADMIN" | "SUPERADMIN")
 }
 
 fn student_direct_recipient_in_scope(
@@ -28,6 +28,7 @@ fn student_direct_recipient_in_scope(
 ) -> bool {
     status == "ACTIVE"
         && match role {
+            "SUPERADMIN" => true,
             "ADMIN" => student_batch_id.is_none() || coordinates_batch,
             "STUDENT" => student_batch_id.is_some() && recipient_batch_id == student_batch_id,
             _ => false,
@@ -89,7 +90,7 @@ async fn contacts(
         return Err(AppError::Forbidden);
     }
     let rows = sqlx::query(
-        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND ((u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text='ADMIN' OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\"))))) ORDER BY CASE u.role::text WHEN 'ADMIN' THEN 0 ELSE 1 END,u.\"fullName\" ASC",
+        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('SUPERADMIN','ADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('SUPERADMIN','ADMIN','STUDENT'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
     )
     .bind(&auth.0.role)
     .bind(&auth.0.sub)
@@ -483,7 +484,7 @@ async fn create_or_send(
             .await?
             .ok_or_else(|| AppError::NotFound)?;
         let coord: String = batch.try_get("coordinatorId")?;
-        if coord != auth.0.sub {
+        if auth.0.role != "SUPERADMIN" && coord != auth.0.sub {
             return Err(AppError::Forbidden);
         }
         sqlx::query("INSERT INTO \"Conversation\" (id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
@@ -518,7 +519,7 @@ async fn create_or_send(
                     return Err(AppError::Forbidden);
                 }
             } else if recipient_status != "ACTIVE"
-                || !matches!(recipient_role.as_str(), "ADMIN" | "STUDENT")
+                || !matches!(recipient_role.as_str(), "SUPERADMIN" | "ADMIN" | "STUDENT")
             {
                 return Err(AppError::NotFound);
             }
@@ -771,10 +772,11 @@ mod tests {
     }
 
     #[test]
-    fn messaging_access_excludes_superadmins() {
+    fn messaging_access_allows_all_user_roles() {
         assert!(can_access_messages("STUDENT"));
         assert!(can_access_messages("ADMIN"));
-        assert!(!can_access_messages("SUPERADMIN"));
+        assert!(can_access_messages("SUPERADMIN"));
+        assert!(!can_access_messages("UNKNOWN"));
     }
 
     #[test]
@@ -831,7 +833,15 @@ mod tests {
             ),
             ("ADMIN", "ACTIVE", None, None, false, true),
             ("STUDENT", "ACTIVE", Some("batch-1"), None, false, false),
-            ("SUPERADMIN", "ACTIVE", None, Some("batch-1"), false, false),
+            ("SUPERADMIN", "ACTIVE", None, Some("batch-1"), false, true),
+            (
+                "SUPERADMIN",
+                "SUSPENDED",
+                None,
+                Some("batch-1"),
+                false,
+                false,
+            ),
         ];
         for (role, status, recipient_batch, student_batch, coordinates_batch, expected) in cases {
             assert_eq!(

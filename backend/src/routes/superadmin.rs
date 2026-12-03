@@ -174,6 +174,24 @@ async fn overview(
     )
     .fetch_one(&state.db)
     .await?;
+    let daily_activity = sqlx::query(
+        "WITH days AS (SELECT d::date AS day FROM generate_series((NOW() AT TIME ZONE 'Asia/Manila')::date - 6, (NOW() AT TIME ZONE 'Asia/Manila')::date, interval '1 day') d) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COUNT(a.id) FILTER (WHERE a.status::text='APPROVED')::bigint AS completed, COUNT(a.id) FILTER (WHERE a.\"timeOut\" IS NULL)::bigint AS open, COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0)::float8 AS hours FROM days LEFT JOIN \"AttendanceLog\" a ON a.\"shiftDate\"::date=days.day GROUP BY days.day ORDER BY days.day",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| json!({"date": r.try_get::<String,_>("date").unwrap_or_default(), "completed": r.try_get::<i64,_>("completed").unwrap_or(0), "open": r.try_get::<i64,_>("open").unwrap_or(0), "hours": r.try_get::<f64,_>("hours").unwrap_or(0.0)}))
+    .collect::<Vec<_>>();
+    let inspection_outcomes = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM (SELECT DISTINCT ON (ii.\"unitId\") ii.condition FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" ORDER BY ii.\"unitId\",i.\"createdAt\" DESC) latest",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let task_completion = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE status::text IN ('ACCEPTED','SUBMITTED'))::bigint AS done, COUNT(*) FILTER (WHERE status::text='IN_PROGRESS')::bigint AS \"inProgress\", COUNT(*) FILTER (WHERE status::text IN ('ASSIGNED','RETURNED'))::bigint AS pending FROM \"TaskAssignment\"",
+    )
+    .fetch_one(&state.db)
+    .await?;
     Ok(Json(json!({
         "usersByRole": users_by_role,
         "batchCount": batch_count,
@@ -183,6 +201,9 @@ async fn overview(
         "unreadNotifications": unread_notifications,
         "personalUnreadNotifications": personal_unread_notifications,
         "priorDayOpenCount": prior_day_open_count,
+        "dailyActivity": daily_activity,
+        "inspectionOutcomes": {"functioning": inspection_outcomes.try_get::<i64,_>("functioning").unwrap_or(0), "maintenance": inspection_outcomes.try_get::<i64,_>("maintenance").unwrap_or(0), "repair": inspection_outcomes.try_get::<i64,_>("repair").unwrap_or(0)},
+        "taskCompletion": {"done": task_completion.try_get::<i64,_>("done").unwrap_or(0), "inProgress": task_completion.try_get::<i64,_>("inProgress").unwrap_or(0), "pending": task_completion.try_get::<i64,_>("pending").unwrap_or(0)},
     })))
 }
 

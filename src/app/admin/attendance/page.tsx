@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { EmptyState } from "@/components/shell/EmptyState";
-import { EvidencePreview } from "@/components/shell/EvidencePreview";
+import { AttendanceReviewModal } from "@/components/attendance/AttendanceReviewModal";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { SectionCard } from "@/components/shell/SectionCard";
@@ -387,6 +387,14 @@ function AdminAttendanceContent() {
 
   if (!user) return <main className="p-8"><EmptyState kind="loading" title="Loading attendance queue" /></main>;
   const reviewItem = items.find((item) => item.id === reviewItemId) ?? null;
+  const pendingItems = items.filter((item) => item.status === "PENDING");
+  const pendingCount = pendingItems.length;
+  const pendingIndex = Math.max(1, pendingItems.findIndex((item) => item.id === reviewItemId) + 1);
+  const skipToNextPending = () => {
+    if (pendingItems.length < 2 || !reviewItemId) return;
+    const currentIndex = pendingItems.findIndex((item) => item.id === reviewItemId);
+    setReviewItemId(pendingItems[(currentIndex + 1) % pendingItems.length].id);
+  };
 
   return (
     <AppShell user={user} title="Attendance Review Queue" subtitle="Review, correct, and escalate duty evidence">
@@ -499,119 +507,22 @@ function AdminAttendanceContent() {
             </>
           )}
 
-          {/* Review evidence: photos + remarks */}
-          <Dialog open={reviewItemId !== null} onOpenChange={(open) => !open && setReviewItemId(null)}>
-            <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden sm:max-w-2xl">
-              <DialogHeader>
-                <DialogTitle>Attendance evidence</DialogTitle>
-                <DialogDescription>
-                  {reviewItem?.student.fullName} ·{" "}
-                  {reviewItem ? formatMandaueDate(reviewItem.shiftDate) : ""}
-                </DialogDescription>
-              </DialogHeader>
-              {reviewItem && (
-                <div className="grid min-w-0 gap-4">
-                  <div className="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-3">
-                    <div className="min-w-0">
-                      <p className="text-xs text-muted-foreground">Recorded Time In</p>
-                      <p className="font-mono text-xs font-medium tabular-ledger">
-                        {formatMandaueDateTime(reviewItem.timeIn)}
-                      </p>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs text-muted-foreground">Recorded Time Out</p>
-                      <p className="font-mono text-xs font-medium tabular-ledger">
-                        {reviewItem.timeOut ? formatMandaueDateTime(reviewItem.timeOut) : "Open shift"}
-                      </p>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs text-muted-foreground">Recorded Duration</p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                        <span className="whitespace-nowrap font-mono text-xs font-semibold tabular-ledger">
-                          {reviewItem.recordedHours.toFixed(2)} hrs
-                        </span>
-                        <StatusBadge status={reviewItem.isIrregular ? "IRREGULAR" : reviewItem.status} />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={`remarks-${reviewItem.id}`}>
-                      Review remarks <span className="font-normal text-muted-foreground">(optional for approval, required for rejection)</span>
-                    </Label>
-                    <div className="flex flex-wrap gap-1.5" aria-label="Common rejection reasons">
-                      {[
-                        "Unclear / blurry photo",
-                        "Off-schedule without approval",
-                        "Incomplete shift / missing Time-Out",
-                        "Duplicate punch",
-                      ].map((reason) => (
-                        <button
-                          key={reason}
-                          type="button"
-                          onClick={() => {
-                            setRemarks((old) => ({ ...old, [reviewItem.id]: reason }));
-                            setRemarkErrors((old) => ({ ...old, [reviewItem.id]: "" }));
-                          }}
-                          className="min-h-11 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-7"
-                        >
-                          + {reason}
-                        </button>
-                      ))}
-                    </div>
-                    <Textarea
-                      id={`remarks-${reviewItem.id}`}
-                      rows={3}
-                      placeholder="Optional for approval; required if rejecting"
-                      value={remarks[reviewItem.id] ?? ""}
-                      onChange={(e) => {
-                        setRemarks((old) => ({ ...old, [reviewItem.id]: e.target.value }));
-                        setRemarkErrors((old) => ({ ...old, [reviewItem.id]: "" }));
-                      }}
-                      aria-invalid={Boolean(remarkErrors[reviewItem.id])}
-                      aria-describedby={
-                        remarkErrors[reviewItem.id] ? `remarks-${reviewItem.id}-error` : undefined
-                      }
-                    />
-                    {remarkErrors[reviewItem.id] && (
-                      <InlineError
-                        message={remarkErrors[reviewItem.id]}
-                        id={`remarks-${reviewItem.id}-error`}
-                      />
-                    )}
-                  </div>
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <div className="space-y-2">
-                      <p className="text-sm font-medium">Time-In Photo</p>
-                      <EvidencePreview
-                        fileKey={reviewItem.photoInKey}
-                        alt={`Time-In evidence for ${reviewItem.student.fullName}`}
-                        emptyLabel="No Time-In photo recorded"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <p className="text-sm font-medium">Time-Out Photo</p>
-                      <EvidencePreview
-                        fileKey={reviewItem.photoOutKey}
-                        alt={`Time-Out evidence for ${reviewItem.student.fullName}`}
-                        emptyLabel="No Time-Out photo recorded yet"
-                      />
-                    </div>
-                  </div>
-                  <DialogFooter className="flex-wrap gap-2">
-                    {reviewItem.status === "PENDING" && <>
-                      <Button type="button" className="min-h-11" onClick={() => requestApproval(reviewItem.id)}>Approve</Button>
-                      <Button type="button" variant="outline" className="min-h-11" onClick={() => requestApproval(reviewItem.id, true)}>Approve &amp; Next</Button>
-                      <Button type="button" variant="destructive" className="min-h-11" onClick={() => void review(reviewItem.id, "REJECTED")}>Reject</Button>
-                      <Button type="button" variant="outline" className="min-h-11" onClick={() => void review(reviewItem.id, "REJECTED", true)}>Reject &amp; Next</Button>
-                    </>}
-                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setReviewItemId(null)}>
-                      Close
-                    </Button>
-                  </DialogFooter>
-                </div>
-              )}
-            </DialogContent>
-          </Dialog>
+          <AttendanceReviewModal
+            open={reviewItemId !== null}
+            item={reviewItem}
+            pendingIndex={pendingIndex}
+            pendingCount={pendingCount}
+            remarks={remarks}
+            remarkError={reviewItem ? remarkErrors[reviewItem.id] : undefined}
+            onRemarksChange={(id, value) => {
+              setRemarks((old) => ({ ...old, [id]: value }));
+              setRemarkErrors((old) => ({ ...old, [id]: "" }));
+            }}
+            onOpenChange={(open) => !open && setReviewItemId(null)}
+            onSkip={skipToNextPending}
+            onApprove={requestApproval}
+            onReject={(id, autoAdvance) => void review(id, "REJECTED", autoAdvance)}
+          />
 
           <Dialog open={correctDialogOpen !== null} onOpenChange={(open) => !open && setCorrectDialogOpen(null)}>
             <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">

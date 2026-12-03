@@ -106,8 +106,8 @@ opaque cursor returned by the previous history page.
 
 History pages are ordered newest first and use a timestamp plus message ID
 cursor so messages with identical timestamps do not get skipped. `nextCursor`
-is `null` when no older page remains. The caller must be an `ADMIN` or
-`STUDENT` and a member of the requested conversation; non-members receive
+is `null` when no older page remains. The caller must be an `ADMIN`,
+`STUDENT`, or `SUPERADMIN` and a member of the requested conversation; non-members receive
 `403`, missing conversations return `404`, and invalid page sizes/cursors
 return `400`.
 

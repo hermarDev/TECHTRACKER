@@ -78,7 +78,8 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/superadmin?tab=escalations", label: "Escalations", group: "Governance", icon: Gavel },
       { href: "/superadmin?tab=config", label: "Policies & Rules", group: "Governance", icon: SlidersHorizontal },
       { href: "/superadmin?tab=audit", label: "Audit Trail", group: "Governance", icon: ScrollText },
-      { href: "/notifications", label: "Notifications", group: "Governance", icon: Bell },
+      { href: "/messages", label: "Messages", group: "Communication", icon: MessageSquare },
+      { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
   }
@@ -289,7 +290,7 @@ export function AppShell({
       {/* Desktop Institutional Rail */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground h-screen sticky top-0 overflow-hidden">
         <div className="flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-5">
-          <BrandLogo aria-hidden="true" />
+          <BrandLogo variant="on-dark" aria-hidden="true" />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold tracking-tight">TechTracker</p>
             <p className="truncate text-[11px] text-sidebar-foreground/70">ACLC Mandaue BSIT</p>

@@ -361,14 +361,48 @@ async fn reports(
             })
         })
         .collect();
-    Ok(Json(json!({
+    let mut response = json!({
         "data": data,
         "page": page,
         "pageSize": page_size,
         "total": total,
         "totalPages": (total as f64 / page_size as f64).ceil() as i64,
-    }))
-    .into_response())
+    });
+    if kind.as_deref() == Some("duty-hours") && !is_export {
+        let mut daily_query = QueryBuilder::new(
+            "WITH days AS (SELECT d::date AS day FROM generate_series((NOW() AT TIME ZONE 'Asia/Manila')::date - 6, (NOW() AT TIME ZONE 'Asia/Manila')::date, interval '1 day') d) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COUNT(a.id) FILTER (WHERE a.status::text='APPROVED')::bigint AS completed, COUNT(a.id) FILTER (WHERE a.\"timeOut\" IS NULL)::bigint AS open, COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0)::float8 AS hours FROM days LEFT JOIN \"AttendanceLog\" a ON a.\"shiftDate\"::date=days.day",
+        );
+        if admin_scope {
+            daily_query.push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=").push_bind(&auth.0.sub).push(")");
+        }
+        let daily_activity = daily_query
+            .push(" GROUP BY days.day ORDER BY days.day")
+            .build()
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .map(|r| json!({"date": r.try_get::<String,_>("date").unwrap_or_default(), "completed": r.try_get::<i64,_>("completed").unwrap_or(0), "open": r.try_get::<i64,_>("open").unwrap_or(0), "hours": r.try_get::<f64,_>("hours").unwrap_or(0.0)}))
+            .collect::<Vec<_>>();
+        let mut batch_query = QueryBuilder::new(
+            "SELECT b.id AS \"batchId\", b.name AS \"batchName\", COUNT(DISTINCT u.id)::bigint AS \"totalStudents\", COUNT(DISTINCT u.id) FILTER (WHERE COALESCE(approved.hours,0) >= 100)::bigint AS \"completedCount\", COALESCE(AVG(COALESCE(approved.hours,0)),0)::float8 AS \"avgHours\" FROM \"Batch\" b LEFT JOIN \"User\" u ON u.\"batchId\"=b.id AND u.role::text='STUDENT' LEFT JOIN (SELECT \"studentId\", SUM(\"creditedHours\") AS hours FROM \"AttendanceLog\" WHERE status::text='APPROVED' GROUP BY \"studentId\") approved ON approved.\"studentId\"=u.id WHERE TRUE",
+        );
+        if admin_scope {
+            batch_query
+                .push(" AND b.\"coordinatorId\"=")
+                .push_bind(&auth.0.sub);
+        }
+        let batch_duty_progress = batch_query
+            .push(" GROUP BY b.id,b.name ORDER BY b.name")
+            .build()
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .map(|r| json!({"batchId": r.try_get::<String,_>("batchId").unwrap_or_default(), "batchName": r.try_get::<String,_>("batchName").unwrap_or_default(), "avgHours": r.try_get::<f64,_>("avgHours").unwrap_or(0.0), "targetHours": 100, "completedCount": r.try_get::<i64,_>("completedCount").unwrap_or(0), "totalStudents": r.try_get::<i64,_>("totalStudents").unwrap_or(0)}))
+            .collect::<Vec<_>>();
+        response["dailyActivity"] = json!(daily_activity);
+        response["batchDutyProgress"] = json!(batch_duty_progress);
+    }
+    Ok(Json(response).into_response())
 }
 
 fn report_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Vec<String>> {

@@ -3,20 +3,18 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  CalendarClock,
   CircleAlert,
   ClipboardCheck,
   Info,
-  FileBarChart2,
   Laptop,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
-import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { KeyValue } from "@/components/shell/KeyValue";
 import { SectionCard } from "@/components/shell/SectionCard";
+import { MiniBarChart, OutcomeProgressBar, type DailyActivity } from "@/components/shell/DashboardCharts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type Metrics = {
@@ -34,6 +32,22 @@ type Metrics = {
   flaggedUnits: number | null;
   dutyHours: number | null;
   dutyHoursTruncated: boolean;
+  dailyActivity: DailyActivity[];
+  batchDutyProgress: BatchDutyProgress[];
+};
+
+type BatchDutyProgress = {
+  batchId: string;
+  batchName: string;
+  avgHours: number;
+  targetHours: number;
+  completedCount: number;
+  totalStudents: number;
+};
+
+type LiveDutyData = {
+  summary: { onDutyTotal: number; activeTodayCount?: number; priorDayOpenCount: number; idleCount: number };
+  items: Array<{ attendanceId: string; isPriorDay: boolean; student: { id: string; fullName: string }; activeTask: { id: string } | null }>;
 };
 
 const INITIAL_METRICS: Metrics = {
@@ -51,14 +65,9 @@ const INITIAL_METRICS: Metrics = {
   flaggedUnits: null,
   dutyHours: null,
   dutyHoursTruncated: false,
+  dailyActivity: [],
+  batchDutyProgress: [],
 };
-
-const QUICK_ACTIONS = [
-  { href: "/admin/attendance", label: "Attendance review", description: "Approve, correct, or escalate photo duty logs", icon: CalendarClock },
-  { href: "/admin/tasks", label: "Task review", description: "Assign technical tasks and grade submissions", icon: ClipboardCheck },
-  { href: "/inspections", label: "Lab audit", description: "Room-by-unit condition inspections", icon: Laptop },
-  { href: "/admin/reports", label: "Operational reports", description: "CSV/PDF exports for accreditation", icon: FileBarChart2 },
-];
 
 async function countOf(url: string): Promise<number | null> {
   try {
@@ -71,29 +80,38 @@ async function countOf(url: string): Promise<number | null> {
   }
 }
 
-async function sumDutyHours(): Promise<{ sum: number; truncated: boolean } | null> {
+async function sumDutyHours(): Promise<{ sum: number; truncated: boolean; dailyActivity: DailyActivity[]; batchDutyProgress: BatchDutyProgress[] } | null> {
   try {
     let sum = 0;
     let fetched = 0;
     let page = 1;
     let truncated = false;
+    let dailyActivity: DailyActivity[] = [];
+    let batchDutyProgress: BatchDutyProgress[] = [];
     for (let i = 0; i < 5; i++) {
       const res = await fetch(`/api/admin/reports?type=duty-hours&page=${page}&pageSize=50`);
       if (!res.ok) return null;
       const body = (await res.json()) as {
-        data: { value: string }[];
+        data?: { value: string }[];
         total: number;
+        dailyActivity?: DailyActivity[] | null;
+        batchDutyProgress?: BatchDutyProgress[] | null;
       };
-      for (const row of body.data) {
+      const records = Array.isArray(body.data) ? body.data : [];
+      if (i === 0) {
+        dailyActivity = Array.isArray(body.dailyActivity) ? body.dailyActivity : [];
+        batchDutyProgress = Array.isArray(body.batchDutyProgress) ? body.batchDutyProgress : [];
+      }
+      for (const row of records) {
         const hours = Number(row.value);
         if (Number.isFinite(hours)) sum += hours;
       }
-      fetched += body.data.length;
-      if (fetched >= body.total || body.data.length === 0) break;
+      fetched += records.length;
+      if (fetched >= body.total || records.length === 0) break;
       page += 1;
       if (i === 4) truncated = true;
     }
-    return { sum, truncated };
+    return { sum, truncated, dailyActivity, batchDutyProgress };
   } catch {
     return null;
   }
@@ -104,6 +122,8 @@ export default function AdminDashboardPage() {
   const [unread, setUnread] = React.useState(0);
   const [metrics, setMetrics] = React.useState<Metrics>(INITIAL_METRICS);
   const [error, setError] = React.useState<string | null>(null);
+  const [liveDuty, setLiveDuty] = React.useState<LiveDutyData | null>(null);
+  const [liveDutyError, setLiveDutyError] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -119,7 +139,7 @@ export default function AdminDashboardPage() {
         if (cancelled) return;
         setUser(meBody.user);
         if (meBody.user.role === "STUDENT") return;
-        const [studentsTotal, studentsPending, batchesTotal, attendancePending, attendanceEscalated, tasksTotal, tasksPendingReview, assignmentsTotal, inspectionsTotal, inspectionsPendingReview, roomsRes, hours, notifications] =
+        const [studentsTotal, studentsPending, batchesTotal, attendancePending, attendanceEscalated, tasksTotal, tasksPendingReview, assignmentsTotal, inspectionsTotal, inspectionsPendingReview, roomsRes, hours, notifications, liveDutyRes] =
           await Promise.all([
             countOf("/api/admin/students?page=1&pageSize=1"),
             countOf("/api/admin/students?page=1&pageSize=1&status=PENDING_VERIFICATION"),
@@ -140,7 +160,15 @@ export default function AdminDashboardPage() {
               (res) => res.ok ? (res.json() as Promise<{ unread?: number; data: { isRead: boolean }[] }>) : null,
               () => null,
             ),
+            fetch("/api/admin/live-duty", { cache: "no-store" }).then(
+              async (res) => res.ok ? await res.json() as LiveDutyData : null,
+              () => null,
+            ),
           ]);
+        if (!cancelled) {
+          setLiveDuty(liveDutyRes);
+          setLiveDutyError(!liveDutyRes);
+        }
         if (!cancelled && notifications) setUnread(notifications.unread ?? notifications.data.filter((n) => !n.isRead).length);
 
         if (cancelled) return;
@@ -172,6 +200,8 @@ export default function AdminDashboardPage() {
           flaggedUnits,
           dutyHours: hours?.sum ?? null,
           dutyHoursTruncated: hours?.truncated ?? false,
+          dailyActivity: hours?.dailyActivity ?? [],
+          batchDutyProgress: hours?.batchDutyProgress ?? [],
         });
       } catch {
         if (!cancelled) setError("TechTracker could not reach the server. Check your connection and retry.");
@@ -227,16 +257,14 @@ export default function AdminDashboardPage() {
           </Alert>
         )}
 
-        <div className="grid gap-5 lg:grid-cols-2">
-          <SectionCard title="Needs attention" description="Open each queue to review work awaiting action" className="order-first">
-            <ul className="grid gap-2">
+        <SectionCard title="Pending reviews" description="Priority queues with work waiting for coordinator review.">
+          <ul className="grid gap-2">
               <li>
                 <Link
                   href="/admin/attendance"
                   className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
-                  <span className="flex items-center gap-2">
-                    <CalendarClock className="size-4 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex min-w-0 items-center gap-2">
                     Attendance reviews pending
                   </span>
                   <span className="flex items-center gap-2 font-mono font-semibold tabular-ledger">
@@ -262,7 +290,7 @@ export default function AdminDashboardPage() {
               </li>
               <li>
                 <Link
-                  href="/admin/tasks?status=SUBMITTED"
+                  href="/admin/tasks"
                   className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:bg-muted"
                 >
                   <span className="flex items-center gap-2">
@@ -290,29 +318,54 @@ export default function AdminDashboardPage() {
                   </span>
                 </Link>
               </li>
-            </ul>
-          </SectionCard>
-          <SectionCard title="Quick actions" description="Common coordinator workflows">
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {QUICK_ACTIONS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      className="flex min-h-12 items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
-                    >
-                      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span className="truncate">{item.label}</span>
-                    </Link>
+          </ul>
+        </SectionCard>
+
+        <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+          <SectionCard title="100-hour duty progress by batch" description="Average approved hours and students who have reached the target.">
+            {metrics.batchDutyProgress.length === 0 ? <EmptyState kind="empty" title="Batch progress unavailable" description="Progress appears when approved duty-hour data is available." /> : (
+              <ul className="grid gap-3">
+                {metrics.batchDutyProgress.map((batch) => (
+                  <li key={batch.batchId}>
+                    <OutcomeProgressBar
+                      label={batch.batchName}
+                      progress={Number.isFinite(batch.avgHours) ? batch.avgHours : 0}
+                      target={Number.isFinite(batch.targetHours) && batch.targetHours > 0 ? batch.targetHours : 100}
+                      progressLabel={`${(Number.isFinite(batch.avgHours) ? batch.avgHours : 0).toFixed(1)} / ${Number.isFinite(batch.targetHours) && batch.targetHours > 0 ? batch.targetHours : 100} hrs`}
+                      detail={`${batch.completedCount} / ${batch.totalStudents} students completed`}
+                      href={`/admin/students?batchId=${encodeURIComponent(batch.batchId)}`}
+                    />
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+            )}
+          </SectionCard>
+          <SectionCard title="Weekly duty hours" description="Approved or logged duty hours across the last 7 days.">
+            <MiniBarChart data={metrics.dailyActivity} metric="hours" label="Duty hours by day" />
           </SectionCard>
         </div>
 
-        <LiveDutyPanel role="ADMIN" />
+        <SectionCard title="Live duty" description="Current session summary and students with an open duty session." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
+          {liveDutyError ? <EmptyState kind="error" title="Live duty is unavailable" description="The current summary could not be loaded." /> : !liveDuty ? <EmptyState kind="loading" title="Loading live duty" /> : (
+            <>
+              <dl className="mb-4 grid grid-cols-3 gap-3">
+                <KeyValue label="Active today" value={liveDuty.summary?.activeTodayCount ?? Math.max(0, (liveDuty.summary?.onDutyTotal ?? 0) - (liveDuty.summary?.priorDayOpenCount ?? 0))} valueClassName="font-mono tabular-ledger" />
+                <KeyValue label="Prior-day open" value={liveDuty.summary?.priorDayOpenCount ?? 0} valueClassName="font-mono tabular-ledger" />
+                <KeyValue label="Idle" value={liveDuty.summary?.idleCount ?? 0} valueClassName="font-mono tabular-ledger" />
+              </dl>
+              {liveDuty.items?.length ? (
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {liveDuty.items.slice(0, 5).map((item) => (
+                    <li key={item.attendanceId} className="flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm">
+                      <span className="min-w-0 truncate">{item.student.fullName}</span>
+                      <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{item.activeTask ? "Active" : "Idle"}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-sm text-muted-foreground">No students have an open duty session.</p>}
+            </>
+          )}
+        </SectionCard>
 
         <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">

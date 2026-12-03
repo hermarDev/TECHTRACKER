@@ -113,7 +113,7 @@ async function main() {
     (await prisma.schedule.create({
       data: {
         batchId: batchA.id,
-        label: "Morning Technical Duty (08:00–12:00)",
+        label: "Morning Technical Duty",
         startTime: "08:00",
         endTime: "12:00",
         graceMinutes: 15,
@@ -125,7 +125,7 @@ async function main() {
     (await prisma.schedule.create({
       data: {
         batchId: batchA.id,
-        label: "Afternoon Lab Shift (13:00–17:00)",
+        label: "Afternoon Lab Shift",
         startTime: "13:00",
         endTime: "17:00",
         graceMinutes: 15,

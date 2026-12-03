@@ -26,6 +26,17 @@ pub async fn upgrade_user_schema(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn upgrade_email_outbox_schema(pool: &PgPool) -> anyhow::Result<()> {
+    for stmt in [
+        r#"ALTER TABLE "EmailOutbox" ADD COLUMN IF NOT EXISTS "sentAt" TIMESTAMP(3)"#,
+        r#"ALTER TABLE "EmailOutbox" ADD COLUMN IF NOT EXISTS "attempts" INTEGER NOT NULL DEFAULT 0"#,
+        r#"ALTER TABLE "EmailOutbox" ADD COLUMN IF NOT EXISTS "lastError" TEXT"#,
+    ] {
+        sqlx::query(stmt).execute(pool).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::max_connections;

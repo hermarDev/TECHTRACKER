@@ -1,4 +1,4 @@
-import { formatShiftRange } from "@/lib/time";
+import { formatShiftRange, stripShiftTimeFromLabel } from "@/lib/time";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -64,7 +64,7 @@ export function DutyScheduleDialog({ clock }: DutyScheduleDialogProps) {
                 }}
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium">{schedule.label}</span>
+                  <span className="block truncate text-sm font-medium">{stripShiftTimeFromLabel(schedule.label)}</span>
                   <span className="mt-0.5 block text-xs text-muted-foreground">
                     {formatShiftRange(schedule.startTime, schedule.endTime)}
                     {isWithinSchedule(eligibilityTime ?? duty.serverTime, schedule) ? " · In schedule" : " · Outside window"}
