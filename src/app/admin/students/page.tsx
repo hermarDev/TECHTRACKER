@@ -537,7 +537,7 @@ export default function AdminStudentsPage() {
             />
           ) : (
             <>
-              <ResponsiveTable caption="Student directory" rows={rows} columns={studentColumns} getRowKey={(student) => student.id} />
+              <ResponsiveTable caption="Student directory results" rows={rows} columns={studentColumns} getRowKey={(student) => student.id} />
               <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}

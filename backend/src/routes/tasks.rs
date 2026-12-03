@@ -1,7 +1,7 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use crate::storage::{read_field_capped, sniff_mime, MAX_UPLOAD_BYTES};
+use crate::storage::{AllowedMedia, EvidenceStorage};
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -30,31 +30,6 @@ struct TaskTemplateInput {
     title: String,
     category: String,
     instructions: String,
-}
-
-#[derive(Clone, Copy)]
-struct TaskConfig {
-    allow_student_self_tasks: bool,
-    auto_accept_self_tasks: bool,
-    require_self_task_evidence: bool,
-    require_active_shift_for_unassigned: bool,
-}
-
-async fn task_config(state: &AppState) -> Result<TaskConfig> {
-    sqlx::query("INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING")
-        .execute(&state.db)
-        .await?;
-    let row = sqlx::query("SELECT \"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\" FROM \"SystemConfig\" WHERE id='singleton'")
-        .fetch_one(&state.db)
-        .await?;
-    Ok(TaskConfig {
-        allow_student_self_tasks: row.try_get("allowStudentSelfTasks").unwrap_or(true),
-        auto_accept_self_tasks: row.try_get("autoAcceptSelfTasks").unwrap_or(true),
-        require_self_task_evidence: row.try_get("requireSelfTaskEvidence").unwrap_or(false),
-        require_active_shift_for_unassigned: row
-            .try_get("requireActiveShiftForUnassigned")
-            .unwrap_or(true),
-    })
 }
 
 async fn on_duty_today(db: &sqlx::PgPool, student_id: &str) -> Result<bool> {
@@ -123,20 +98,15 @@ async fn options_get(
     if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
         return Err(AppError::Forbidden);
     }
-    sqlx::query("INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING")
-        .execute(&state.db)
-        .await?;
-    let row = sqlx::query("SELECT \"taskCategories\",\"taskTemplates\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\" FROM \"SystemConfig\" WHERE id='singleton'")
-        .fetch_one(&state.db)
-        .await?;
+    let policy = crate::policy::SystemPolicy::load(&state.db).await?;
     Ok(Json(json!({
-        "taskCategories": row.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
-        "taskTemplates": row.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
-        "allowStudentSelfTasks": row.try_get::<bool,_>("allowStudentSelfTasks").unwrap_or(true),
-        "autoAcceptSelfTasks": row.try_get::<bool,_>("autoAcceptSelfTasks").unwrap_or(true),
-        "requireSelfTaskEvidence": row.try_get::<bool,_>("requireSelfTaskEvidence").unwrap_or(false),
-        "requireActiveShiftForUnassigned": row.try_get::<bool,_>("requireActiveShiftForUnassigned").unwrap_or(true),
-        "allowOpenLabInspections": row.try_get::<bool,_>("allowOpenLabInspections").unwrap_or(true),
+        "taskCategories": policy.task_categories,
+        "taskTemplates": policy.task_templates,
+        "allowStudentSelfTasks": policy.allow_student_self_tasks,
+        "autoAcceptSelfTasks": policy.auto_accept_self_tasks,
+        "requireSelfTaskEvidence": policy.require_self_task_evidence,
+        "requireActiveShiftForUnassigned": policy.require_active_shift_for_unassigned,
+        "allowOpenLabInspections": policy.allow_open_lab_inspections,
     })))
 }
 
@@ -204,20 +174,11 @@ async fn options_patch(
         return Err(AppError::BadRequest("Invalid task options.".into()));
     }
 
-    let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING")
-        .execute(&mut *tx)
-        .await?;
-    if let Some(categories) = &categories {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1, \"updatedAt\"=NOW() WHERE id='singleton'")
-            .bind(categories).execute(&mut *tx).await?;
-    }
-    if let Some(templates) = &templates {
-        sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1, \"updatedAt\"=NOW() WHERE id='singleton'")
-            .bind(templates).execute(&mut *tx).await?;
-    }
-    crate::audit::write_audit_log_tx(
-        &mut tx,
+    let updated =
+        crate::policy::SystemPolicy::update_task_meta(&state.db, categories.as_ref(), templates.as_ref())
+            .await?;
+    crate::audit::write_audit_log(
+        &state,
         Some(&auth.0.sub),
         "TASK_OPTIONS_UPDATED",
         "SystemConfig",
@@ -225,16 +186,9 @@ async fn options_patch(
         json!({"taskCategories": categories, "taskTemplates": templates}),
     )
     .await?;
-    tx.commit().await?;
-
-    let row = sqlx::query(
-        "SELECT \"taskCategories\",\"taskTemplates\" FROM \"SystemConfig\" WHERE id='singleton'",
-    )
-    .fetch_one(&state.db)
-    .await?;
     Ok(Json(json!({
-        "taskCategories": row.try_get::<serde_json::Value,_>("taskCategories").unwrap_or(json!([])),
-        "taskTemplates": row.try_get::<serde_json::Value,_>("taskTemplates").unwrap_or(json!([])),
+        "taskCategories": updated.task_categories,
+        "taskTemplates": updated.task_templates,
     })))
 }
 
@@ -342,23 +296,14 @@ async fn create_self(
                 if field.file_name().is_none() {
                     return Err(AppError::BadRequest("Attachment file is required.".into()));
                 }
-                let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                    .await
-                    .map_err(|e| AppError::BadRequest(e.into()))?;
                 ensure_task_attachment_capacity(&uploads)?;
-                let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
-                    AppError::BadRequest(
-                        "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.".into(),
-                    )
-                })?;
-                let bytes = super::strip_image_metadata_for_upload(bytes, mime)?;
-                if !["image/jpeg", "image/png", "image/webp", "application/pdf"].contains(&mime) {
-                    return Err(AppError::BadRequest(format!(
-                        "Unsupported file type ({}).",
-                        mime
-                    )));
-                }
-                uploads.push((bytes, ext));
+                let prepared = EvidenceStorage::prepare_multipart_upload(
+                    &mut field,
+                    AllowedMedia::ImageOrPdf,
+                    "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
+                )
+                .await?;
+                uploads.push((prepared.bytes, prepared.ext));
             }
             _ => {}
         }
@@ -399,7 +344,7 @@ async fn create_self(
         return Err(AppError::BadRequest("Invalid teammate IDs.".into()));
     }
 
-    let config = task_config(&state).await?;
+    let config = crate::policy::SystemPolicy::load(&state.db).await?;
     if !config.allow_student_self_tasks {
         return Err(AppError::Forbidden);
     }
@@ -470,19 +415,15 @@ async fn create_self(
     }
 
     let task_id = Uuid::new_v4().to_string();
-    let attachment_keys = uploads
-        .iter()
-        .map(|(_, ext)| format!("tasks/{}{}", Uuid::new_v4(), ext))
+    let attachment_items = uploads
+        .into_iter()
+        .map(|(bytes, ext)| (format!("tasks/{}{}", Uuid::new_v4(), ext), bytes))
         .collect::<Vec<_>>();
-    for ((bytes, _), key) in uploads.iter().zip(&attachment_keys) {
-        if let Err(error) = crate::storage::save_bytes(key, bytes).await {
-            for saved in &attachment_keys {
-                let _ = tokio::fs::remove_file(crate::storage::storage_root().join(saved)).await;
-            }
-            let _ = tx.rollback().await;
-            return Err(AppError::Internal(error.to_string()));
-        }
-    }
+    let attachment_keys = attachment_items
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    let mut upload = state.storage.save_batch(&attachment_items).await?;
 
     let create_result: Result<()> = async {
         sqlx::query("INSERT INTO \"Task\" (id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline,\"batchId\",\"createdById\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,'UNASSIGNED',$5,$6,NOW(),$7,$8,NOW(),NOW())")
@@ -521,17 +462,14 @@ async fn create_self(
     }.await;
     if let Err(error) = create_result {
         let _ = tx.rollback().await;
-        for key in &attachment_keys {
-            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
-        }
+        upload.rollback().await;
         return Err(error);
     }
     if let Err(error) = tx.commit().await {
-        for key in &attachment_keys {
-            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
-        }
+        upload.rollback().await;
         return Err(error.into());
     }
+    upload.commit();
 
     let task = sqlx::query("SELECT id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE id=$1")
         .bind(&task_id).fetch_one(&state.db).await?;
@@ -605,11 +543,11 @@ async fn confirm_self_task(
     }
 
     let config = if body.action == "CONFIRM" {
-        Some(task_config(&state).await?)
+        Some(crate::policy::SystemPolicy::load(&state.db).await?)
     } else {
         None
     };
-    if config.is_some_and(|config| config.require_active_shift_for_unassigned)
+    if config.as_ref().is_some_and(|config| config.require_active_shift_for_unassigned)
         && !on_duty_today(&state.db, &auth.0.sub).await?
     {
         return Ok((
@@ -1127,22 +1065,13 @@ async fn submit(
             summary = field.text().await.ok();
         } else if name == "attachments" {
             ensure_task_attachment_capacity(&uploads)?;
-            let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                .await
-                .map_err(|e| AppError::BadRequest(e.into()))?;
-            let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
-                AppError::BadRequest(
-                    "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.".into(),
-                )
-            })?;
-            if !["image/jpeg", "image/png", "image/webp", "application/pdf"].contains(&mime) {
-                return Err(AppError::BadRequest(format!(
-                    "Unsupported file type ({}).",
-                    mime
-                )));
-            }
-            let bytes = super::strip_image_metadata_for_upload(bytes, mime)?;
-            uploads.push((bytes, ext));
+            let prepared = EvidenceStorage::prepare_multipart_upload(
+                &mut field,
+                AllowedMedia::ImageOrPdf,
+                "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
+            )
+            .await?;
+            uploads.push((prepared.bytes, prepared.ext));
         }
     }
     let summary = summary.unwrap_or_default().trim().to_string();
@@ -1151,26 +1080,18 @@ async fn submit(
             "Completion summary is required.".into(),
         ));
     }
-    let keys = uploads
-        .iter()
-        .map(|(_, ext)| format!("tasks/{}{}", Uuid::new_v4(), ext))
+    let items = uploads
+        .into_iter()
+        .map(|(bytes, ext)| (format!("tasks/{}{}", Uuid::new_v4(), ext), bytes))
         .collect::<Vec<_>>();
-    for ((bytes, _), key) in uploads.iter().zip(&keys) {
-        if let Err(error) = crate::storage::save_bytes(key, bytes).await {
-            for saved in &keys {
-                let _ = tokio::fs::remove_file(crate::storage::storage_root().join(saved)).await;
-            }
-            return Err(AppError::Internal(error.to_string()));
-        }
-    }
+    let keys = items.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let mut upload = state.storage.save_batch(&items).await?;
     let keys_val = serde_json::json!(&keys);
     let sid = Uuid::new_v4().to_string();
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
-            for key in &keys {
-                let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
-            }
+            upload.rollback().await;
             return Err(error.into());
         }
     };
@@ -1211,17 +1132,14 @@ async fn submit(
     .await;
     if let Err(error) = submit_result {
         let _ = tx.rollback().await;
-        for key in &keys {
-            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
-        }
+        upload.rollback().await;
         return Err(error);
     }
     if let Err(error) = tx.commit().await {
-        for key in &keys {
-            let _ = tokio::fs::remove_file(crate::storage::storage_root().join(key)).await;
-        }
+        upload.rollback().await;
         return Err(error.into());
     }
+    upload.commit();
     let submission = sqlx::query("SELECT id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE id=$1").bind(&sid).fetch_one(&state.db).await?;
     Ok((StatusCode::CREATED, Json(json!({"submission": {
         "id": submission.try_get::<String,_>("id")?,

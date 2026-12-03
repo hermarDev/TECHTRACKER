@@ -39,6 +39,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ThemeToggle } from "./ThemeToggle";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useOptionalWorkspaceSession } from "@/lib/workspace-session";
 import { cn } from "cn";
 
 export interface ShellUser {
@@ -151,6 +152,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const workspaceSession = useOptionalWorkspaceSession();
   const [currentTab, setCurrentTab] = React.useState<string | null>(null);
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = React.useState(false);
@@ -172,14 +174,23 @@ export function AppShell({
   if (unreadState.source !== unreadNotifications) {
     setUnreadState({ source: unreadNotifications, value: unreadNotifications ?? 0 });
   }
-  const unread = unreadState.value;
+  const sharesUnreadCount = workspaceSession?.gate.kind === "ready" &&
+    workspaceSession.gate.user.id === user.id;
+  const unread = sharesUnreadCount ? workspaceSession.unreadCount : unreadState.value;
   const unreadLabel = unread > 99 ? "99+" : String(unread);
-  const setUnread = React.useCallback((update: React.SetStateAction<number>) => {
+  const setLocalUnread = React.useCallback((update: React.SetStateAction<number>) => {
     setUnreadState((current) => ({
       ...current,
       value: typeof update === "function" ? update(current.value) : update,
     }));
   }, []);
+  const setUnread = sharesUnreadCount ? workspaceSession.setUnreadCount : setLocalUnread;
+
+  React.useEffect(() => {
+    if (sharesUnreadCount && typeof unreadNotifications === "number") {
+      workspaceSession.setUnreadCount(unreadNotifications);
+    }
+  }, [sharesUnreadCount, unreadNotifications, workspaceSession]);
 
   const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
     try {
@@ -262,6 +273,7 @@ export function AppShell({
     setLoggingOut(true);
     try {
       await fetch("/api/auth/logout", { method: "POST" });
+      workspaceSession?.clearSession();
       router.replace("/login");
       router.refresh();
     } finally {

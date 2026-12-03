@@ -15,15 +15,21 @@ mod attendance_duty_tests;
 #[cfg(test)]
 mod attendance_integrity_tests;
 
+use crate::error::AppError;
 use crate::state::AppState;
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{PgPool, QueryBuilder, Row};
+use sqlx::{
+    postgres::{PgPoolCopyExt, PgRow},
+    PgPool, Postgres, QueryBuilder, Row,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -51,18 +57,6 @@ pub(crate) fn like_pattern(value: &str) -> String {
     )
 }
 
-pub(crate) fn strip_image_metadata_for_upload(
-    bytes: Vec<u8>,
-    mime: &str,
-) -> crate::error::Result<Vec<u8>> {
-    if mime.starts_with("image/") {
-        crate::storage::strip_image_metadata(&bytes)
-            .map_err(|e| crate::error::AppError::BadRequest(e.into()))
-    } else {
-        Ok(bytes)
-    }
-}
-
 pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let mut ps = page_size.unwrap_or(15);
@@ -84,79 +78,154 @@ pub(crate) struct AuditQuery {
     action: Option<String>,
 }
 
+struct AuditFilters<'a> {
+    search_pattern: Option<String>,
+    entity_type: Option<&'a str>,
+    action: Option<&'a str>,
+}
+
+impl<'a> AuditFilters<'a> {
+    fn new(params: &'a AuditQuery) -> crate::error::Result<Self> {
+        Ok(Self {
+            search_pattern: audit_filter(&params.search, "Invalid audit search")?.map(like_pattern),
+            entity_type: audit_filter(&params.entity_type, "Invalid audit entity type")?,
+            action: audit_filter(&params.action, "Invalid audit action")?,
+        })
+    }
+}
+
+fn audit_filter<'a>(
+    value: &'a Option<String>,
+    error: &str,
+) -> crate::error::Result<Option<&'a str>> {
+    match value.as_deref().map(str::trim) {
+        Some(value) if value.contains('\0') => Err(AppError::BadRequest(error.into())),
+        Some("") | None => Ok(None),
+        value => Ok(value),
+    }
+}
+
+type PushAuditValue<'a> = fn(&mut QueryBuilder<'a, Postgres>, &'a str);
+
+fn push_bound_audit_value<'a>(query: &mut QueryBuilder<'a, Postgres>, value: &'a str) {
+    query.push_bind(value);
+}
+
+fn push_copy_audit_value<'a>(query: &mut QueryBuilder<'a, Postgres>, value: &'a str) {
+    query.push(pg_text_expr(value));
+}
+
+fn push_audit_scope<'a>(
+    query: &mut QueryBuilder<'a, Postgres>,
+    coordinator_scope: Option<&'a str>,
+    push_value: PushAuditValue<'a>,
+) {
+    if let Some(coordinator_id) = coordinator_scope {
+        query.push(" AND (a.\"actorId\"=");
+        push_value(query, coordinator_id);
+        query.push(" OR EXISTS (SELECT 1 FROM \"User\" s JOIN \"Batch\" b ON b.id=s.\"batchId\" WHERE s.id=a.\"actorId\" AND s.role::text='STUDENT' AND b.\"coordinatorId\"=");
+        push_value(query, coordinator_id);
+        query.push("))");
+    }
+}
+
+fn push_audit_filters<'a>(
+    query: &mut QueryBuilder<'a, Postgres>,
+    filters: &'a AuditFilters<'a>,
+    push_value: PushAuditValue<'a>,
+) {
+    if let Some(pattern) = filters.search_pattern.as_deref() {
+        query.push(" AND (");
+        for (index, column) in [
+            "a.action",
+            "a.\"entityType\"",
+            "a.\"entityId\"",
+            "u.\"fullName\"",
+            "u.email",
+            "u.section",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                query.push(" OR ");
+            }
+            query.push(column).push(" ILIKE ");
+            push_value(query, pattern);
+            query.push(" ESCAPE '!'");
+        }
+        query.push(")");
+    }
+    if let Some(entity_type) = filters.entity_type {
+        query.push(" AND a.\"entityType\"=");
+        push_value(query, entity_type);
+    }
+    if let Some(action) = filters.action {
+        query.push(" AND a.action=");
+        push_value(query, action);
+    }
+}
+
+pub(crate) struct TwinQuery<'a> {
+    count: QueryBuilder<'a, Postgres>,
+    data: QueryBuilder<'a, Postgres>,
+}
+
+impl<'a> TwinQuery<'a> {
+    pub(crate) fn new(count_sql: &'a str, data_sql: &'a str) -> Self {
+        Self {
+            count: QueryBuilder::new(count_sql),
+            data: QueryBuilder::new(data_sql),
+        }
+    }
+
+    pub(crate) async fn fetch_page(
+        mut self,
+        db: &PgPool,
+        order_by: &str,
+        page_size: i64,
+        skip: i64,
+    ) -> crate::error::Result<(i64, Vec<PgRow>)> {
+        let total: i64 = self
+            .count
+            .build()
+            .fetch_one(db)
+            .await?
+            .try_get("c")
+            .unwrap_or(0);
+        self.data
+            .push(" ")
+            .push(order_by)
+            .push(" LIMIT ")
+            .push_bind(page_size)
+            .push(" OFFSET ")
+            .push_bind(skip);
+        let rows = self.data.build().fetch_all(db).await?;
+        Ok((total, rows))
+    }
+}
+
 pub(crate) async fn query_audit_logs(
     db: &PgPool,
     params: &AuditQuery,
     coordinator_scope: Option<&str>,
 ) -> crate::error::Result<Value> {
+    let filters = AuditFilters::new(params)?;
     let (page, page_size, skip) = normalize_pagination(params.page, params.page_size);
-    let mut count_query = QueryBuilder::<sqlx::Postgres>::new(
+    let mut twin = TwinQuery::new(
         "SELECT COUNT(*) AS c FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
-    );
-    let mut data_query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT a.id,a.\"actorId\",a.action,a.\"entityType\",a.\"entityId\",a.details,a.\"createdAt\"::timestamptz,u.\"fullName\" AS \"actorFullName\",u.email AS \"actorEmail\",u.role::text AS \"actorRole\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
     );
     let mut types_query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT DISTINCT a.\"entityType\" FROM \"AuditLog\" a WHERE TRUE",
     );
-    if let Some(coordinator_id) = coordinator_scope {
-        for query in [&mut count_query, &mut data_query, &mut types_query] {
-            query
-                .push(" AND (a.\"actorId\"=")
-                .push_bind(coordinator_id)
-                .push(" OR EXISTS (SELECT 1 FROM \"User\" s JOIN \"Batch\" b ON b.id=s.\"batchId\" WHERE s.id=a.\"actorId\" AND s.role::text='STUDENT' AND b.\"coordinatorId\"=")
-                .push_bind(coordinator_id)
-                .push("))");
-        }
+    for query in [&mut twin.count, &mut twin.data] {
+        push_audit_scope(query, coordinator_scope, push_bound_audit_value);
+        push_audit_filters(query, &filters, push_bound_audit_value);
     }
-    if let Some(search) = params.search.as_deref().filter(|value| !value.is_empty()) {
-        let pattern = like_pattern(search);
-        for query in [&mut count_query, &mut data_query] {
-            query
-                .push(" AND (a.action ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityType\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR a.\"entityId\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.\"fullName\" ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.email ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!' OR u.section ILIKE ")
-                .push_bind(pattern.clone())
-                .push(" ESCAPE '!')");
-        }
-    }
-    if let Some(entity_type) = params
-        .entity_type
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    {
-        count_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-        data_query
-            .push(" AND a.\"entityType\"=")
-            .push_bind(entity_type);
-    }
-    if let Some(action) = params.action.as_deref().filter(|value| !value.is_empty()) {
-        count_query.push(" AND a.action=").push_bind(action);
-        data_query.push(" AND a.action=").push_bind(action);
-    }
-    let total: i64 = count_query
-        .build()
-        .fetch_one(db)
-        .await?
-        .try_get("c")
-        .unwrap_or(0);
-    let rows = data_query
-        .push(" ORDER BY a.\"createdAt\" DESC LIMIT ")
-        .push_bind(page_size)
-        .push(" OFFSET ")
-        .push_bind(skip)
-        .build()
-        .fetch_all(db)
+    push_audit_scope(&mut types_query, coordinator_scope, push_bound_audit_value);
+    let (total, rows) = twin
+        .fetch_page(db, "ORDER BY a.\"createdAt\" DESC", page_size, skip)
         .await?;
     let data: Vec<Value> = rows
         .into_iter()
@@ -200,6 +269,54 @@ pub(crate) async fn query_audit_logs(
     }))
 }
 
+pub(crate) fn pg_text_expr(value: &str) -> String {
+    // COPY accepts raw SQL only; hex encoding keeps filter values outside SQL syntax.
+    format!(
+        "convert_from(decode('{}','hex'),'UTF8')",
+        hex::encode(value)
+    )
+}
+
+pub(crate) fn csv_sql_cell(value: &str) -> String {
+    let value = format!("COALESCE(({value})::text, '')");
+    format!(
+        "CASE WHEN LEFT({value},1) IN ('=', '+', '-', '@', CHR(9), CHR(13)) THEN '''' || {value} ELSE {value} END"
+    )
+}
+
+pub(crate) async fn export_audit_logs_csv(
+    db: &PgPool,
+    params: &AuditQuery,
+    coordinator_scope: Option<&str>,
+) -> crate::error::Result<Response> {
+    let filters = AuditFilters::new(params)?;
+    let mut query = QueryBuilder::new(format!(
+        "COPY (SELECT {} AS id,{} AS \"actorId\",{} AS \"actorName\",{} AS \"actorEmail\",{} AS action,{} AS \"entityType\",{} AS \"entityId\",{} AS details,{} AS \"createdAt\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.id=a.\"actorId\" WHERE TRUE",
+        csv_sql_cell("a.id"),
+        csv_sql_cell("a.\"actorId\""),
+        csv_sql_cell("u.\"fullName\""),
+        csv_sql_cell("u.email"),
+        csv_sql_cell("a.action"),
+        csv_sql_cell("a.\"entityType\""),
+        csv_sql_cell("a.\"entityId\""),
+        csv_sql_cell("a.details"),
+        csv_sql_cell("to_char(a.\"createdAt\"::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"),
+    ));
+    push_audit_scope(&mut query, coordinator_scope, push_copy_audit_value);
+    push_audit_filters(&mut query, &filters, push_copy_audit_value);
+    query.push(" ORDER BY a.\"createdAt\" DESC,a.id ASC) TO STDOUT WITH (FORMAT CSV, HEADER TRUE)");
+    let stream = db.copy_out_raw(query.sql()).await?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"audit.csv\"",
+        )
+        .body(Body::from_stream(stream))
+        .map_err(|error| crate::error::AppError::Internal(error.to_string()))
+}
+
 pub(crate) fn csv_cell(value: &str) -> String {
     let sanitized = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{value}")
@@ -228,8 +345,11 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
 
 #[cfg(test)]
 mod tests {
-    use super::{like_pattern, strip_image_metadata_for_upload};
-    use crate::storage::sniff_mime;
+    use super::{
+        csv_sql_cell, like_pattern, pg_text_expr, push_audit_filters, push_audit_scope,
+        push_bound_audit_value, push_copy_audit_value, AppError, AuditFilters, AuditQuery,
+        QueryBuilder,
+    };
 
     #[test]
     fn search_patterns_treat_wildcards_as_literal_text() {
@@ -237,22 +357,85 @@ mod tests {
     }
 
     #[test]
-    fn upload_strips_jpeg_app1_metadata_and_preserves_pdf_bytes() {
-        let exif = b"Exif\0\0GPS coordinates";
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
-        jpeg.extend_from_slice(exif);
-        jpeg.extend_from_slice(&[0xFF, 0xD9]);
-        let (mime, _) = sniff_mime(&jpeg).unwrap();
+    fn audit_query_and_export_use_the_same_normalized_filters() {
+        let params = AuditQuery {
+            search: Some(" lab_%! ".into()),
+            entity_type: Some(" \t ".into()),
+            action: Some(" UPDATE ".into()),
+            ..AuditQuery::default()
+        };
+        let filters = AuditFilters::new(&params).unwrap();
+        assert_eq!(filters.search_pattern.as_deref(), Some("%lab!_!%!!%"));
+        assert_eq!(filters.entity_type, None);
+        assert_eq!(filters.action, Some("UPDATE"));
 
-        let cleaned = strip_image_metadata_for_upload(jpeg, mime).unwrap();
-        assert_eq!(cleaned, [0xFF, 0xD8, 0xFF, 0xD9]);
+        let mut list = QueryBuilder::new("WHERE TRUE");
+        push_audit_scope(&mut list, Some("coordinator"), push_bound_audit_value);
+        push_audit_filters(&mut list, &filters, push_bound_audit_value);
+        let mut csv = QueryBuilder::new("WHERE TRUE");
+        push_audit_scope(&mut csv, Some("coordinator"), push_copy_audit_value);
+        push_audit_filters(&mut csv, &filters, push_copy_audit_value);
 
-        let pdf = b"%PDF-1.7\nmetadata stays intact".to_vec();
-        let (mime, _) = sniff_mime(&pdf).unwrap();
+        assert!(list.sql().contains("a.\"actorId\"=$1"));
+        assert!(list.sql().contains("b.\"coordinatorId\"=$2"));
+        assert!(list.sql().contains("a.action ILIKE $3 ESCAPE '!'"));
+        assert!(list.sql().ends_with("AND a.action=$9"));
+        let mut expected = list.sql().to_owned();
+        for (index, value) in [
+            "coordinator",
+            "coordinator",
+            "%lab!_!%!!%",
+            "%lab!_!%!!%",
+            "%lab!_!%!!%",
+            "%lab!_!%!!%",
+            "%lab!_!%!!%",
+            "%lab!_!%!!%",
+            "UPDATE",
+        ]
+        .iter()
+        .enumerate()
+        {
+            expected = expected.replace(&format!("${}", index + 1), &pg_text_expr(value));
+        }
+        assert_eq!(csv.sql(), expected);
+    }
+
+    #[test]
+    fn audit_filters_reject_null_bytes_in_every_field() {
+        for (search, entity_type, action, expected) in [
+            (Some("x\0".into()), None, None, "Invalid audit search"),
+            (None, Some("x\0".into()), None, "Invalid audit entity type"),
+            (None, None, Some("x\0".into()), "Invalid audit action"),
+        ] {
+            let params = AuditQuery {
+                search,
+                entity_type,
+                action,
+                ..AuditQuery::default()
+            };
+            assert!(
+                matches!(AuditFilters::new(&params), Err(AppError::BadRequest(message)) if message == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn audit_export_filter_values_are_hex_encoded() {
+        let value = "x' OR 1=1 --";
         assert_eq!(
-            strip_image_metadata_for_upload(pdf.clone(), mime).unwrap(),
-            pdf
+            pg_text_expr(value),
+            format!(
+                "convert_from(decode('{}','hex'),'UTF8')",
+                hex::encode(value)
+            )
         );
+    }
+
+    #[test]
+    fn audit_csv_cells_neutralize_spreadsheet_formulas() {
+        let expression = csv_sql_cell("a.action");
+        assert!(expression.contains("LEFT(COALESCE((a.action)::text, ''),1)"));
+        assert!(expression.contains("THEN '''' ||"));
+        assert!(expression.contains("CHR(9), CHR(13)"));
     }
 }

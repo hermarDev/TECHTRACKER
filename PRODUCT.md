@@ -46,7 +46,7 @@ Used on campus workstations, laptops, and mobile browsers (Chrome/Android web) i
 - **Name:** TechTracker (ACLC College of Mandaue — BSIT Pre-OJT & Lab Equipment Monitoring).
 - **UI Library & Styling:** shadcn/ui components styled with Tailwind CSS.
 - **Tone:** Clear institutional precision, unambiguous status vocabulary (`Pending Review`, `Approved / Credited`, `Irregular / Off-Schedule`, `Returned for Revision`, `Accepted`, `Functioning`, `Needs Maintenance`, `Needs Repair`).
-- **Visual world (standing preference):** Canon — the category standard executed at Linear / Notion / GitHub craft level: clean precise product UI, Plus Jakarta Sans + JetBrains Mono, cobalt primary on slate rail, sharp (4px) corners, no decorative gradients or glassmorphism, status pills with non-color indicators. Recorded after rejecting the Blueprint world and two re-rolls.
+- **Visual world (standing preference):** Canon — the category standard executed at Linear / Notion / GitHub craft level: clean precise product UI, Plus Jakarta Sans + JetBrains Mono, cobalt primary on slate rail, corner radii defined in [DESIGN.md](DESIGN.md), no decorative gradients or glassmorphism, status pills with non-color indicators. Recorded after rejecting the Blueprint world and two re-rolls.
 
 ## Evidence on Hand
 

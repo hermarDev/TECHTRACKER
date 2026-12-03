@@ -85,6 +85,15 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     ).toHaveAttribute("aria-pressed", "true");
     await expect(remarks).toHaveValue("123 key test");
 
+    const viewport = page.viewportSize();
+    if (viewport) {
+      await page.setViewportSize({ width: 320, height: viewport.height });
+      await expect.poll(() => page.evaluate(() =>
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )).toBe(0);
+      await page.setViewportSize(viewport);
+    }
+
     // 4. Filter tabs: Flagged 1, Unreviewed 2, Incomplete 2
     const allUnitsBtn = page.getByRole("button", { name: /All units/i });
     const isMobileSheet = await allUnitsBtn.isVisible();
@@ -117,6 +126,10 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     await submitBtn.dblclick();
     await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
     expect(postCount).toBe(1);
+
+    await page.getByRole("button", { name: "Start another inspection", exact: true }).click();
+    await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-01" })).toBeVisible();
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
   });
 
   test("Photo evidence: validation, upload failure recovery, camera denial fallback", async ({

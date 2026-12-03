@@ -219,7 +219,7 @@ test("SmartDutyClock prevents duplicate punches during a rapid double click", as
   expect(submitted).toEqual(["TIME_IN"]);
 });
 
-test("Admin approval requires a remark and confirmation", async ({ page }) => {
+test("Admin approval sends an optional remark after confirmation", async ({ page }) => {
   const item = {
     id: "qa-approval",
     status: "PENDING",
@@ -229,7 +229,7 @@ test("Admin approval requires a remark and confirmation", async ({ page }) => {
     photoInKey: "qa.png",
     shiftDate: "2026-11-29T00:00:00.000Z",
     timeIn: "2026-11-29T01:00:00.000Z",
-    timeOut: null,
+    timeOut: "2026-11-29T03:00:00.000Z",
   };
   let review: { status?: string; remarks?: string } | null = null;
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: {
@@ -242,21 +242,15 @@ test("Admin approval requires a remark and confirmation", async ({ page }) => {
   });
 
   await page.goto("/admin/attendance");
-  const approve = page.getByRole("button", { name: "Approve", exact: true }).first();
-  await expect(approve).toBeVisible();
-  await approve.click();
-  await expect(
-    page.locator('[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible')
-      .getByText("Review remarks are mandatory.", { exact: true }),
-  ).toBeVisible();
-  expect(review).toBeNull();
-
-  await page.locator('[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible')
-    .getByLabel("Review remarks for QA Attendance Student")
-    .fill("Photo and shift details are verified.");
-  await approve.click();
+  await page.getByRole("button", { name: "Evidence", exact: true }).first().click();
+  const evidence = page.getByRole("dialog", { name: "Attendance evidence" });
+  await evidence.getByRole("button", { name: /Add review note/ }).click();
+  await evidence.getByLabel("Review remarks").fill("Photo and shift details are verified.");
+  await evidence.getByRole("button", { name: "Approve", exact: true }).click();
   const confirm = page.getByTestId("confirm-dialog");
   await expect(confirm).toBeVisible();
+  expect(review).toBeNull();
+
   await confirm.getByTestId("confirm-dialog-confirm").click();
   await expect.poll(() => review).toEqual({ status: "APPROVED", remarks: "Photo and shift details are verified." });
 });
@@ -390,7 +384,7 @@ test("Admin and SuperAdmin management views fit 320px and 430px and save screens
       const route = `/superadmin?tab=${tab}`;
       await page.goto(route, { waitUntil: "domcontentloaded" });
       if (tab === "overview") {
-        await expect(page.getByText("Requires attention")).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Action center" })).toBeVisible();
       } else {
         await expect(page.locator('[aria-label="Subsystem workspace"]')).toBeVisible();
       }

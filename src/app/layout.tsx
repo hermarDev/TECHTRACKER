@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
-import { PasswordChangeGuard } from "@/components/shell/PasswordChangeGuard";
+import { WorkspaceSessionProvider } from "@/lib/workspace-session";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -45,7 +45,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col bg-background text-foreground">
-        <PasswordChangeGuard>{children}</PasswordChangeGuard>
+        <WorkspaceSessionProvider>{children}</WorkspaceSessionProvider>
         <Toaster offset={{ top: 72, right: 24 }} mobileOffset={{ top: 72, left: 16, right: 16 }} richColors closeButton />
       </body>
     </html>

@@ -1,5 +1,6 @@
 use lettre::message::Mailbox;
 use std::env;
+use std::path::PathBuf;
 
 const DEV_JWT_SECRET: &str = "techtracker-local-dev-secret-change-me";
 const DEV_DATABASE_URL: &str = "postgresql://techtracker:techtracker@127.0.0.1:5444/techtracker";
@@ -39,6 +40,7 @@ pub struct Config {
     pub app_url: String,
     pub env: String,
     pub mail: Option<MailConfig>,
+    pub storage_root: PathBuf,
 }
 
 impl Config {
@@ -90,12 +92,19 @@ impl Config {
             env::var("SMTP_TLS").ok(),
         )?;
 
+        let storage_root = env::var("STORAGE_ROOT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".storage"));
+
         Ok(Self {
             database_url,
             jwt_secret,
             app_url,
             env,
             mail,
+            storage_root,
         })
     }
 

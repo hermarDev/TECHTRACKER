@@ -244,12 +244,9 @@ pub async fn students_import(
         return Ok(Json(json!({"rows": rows})));
     }
 
-    let required_hours: f64 = sqlx::query_scalar(
-        "SELECT \"requiredPreOjtHours\" FROM \"SystemConfig\" WHERE id='singleton'",
-    )
-    .fetch_optional(&state.db)
-    .await?
-    .unwrap_or(100.0);
+    let required_hours = crate::policy::SystemPolicy::load(&state.db)
+        .await?
+        .required_pre_ojt_hours;
 
     let valid_rows: Vec<_> = rows
         .iter()

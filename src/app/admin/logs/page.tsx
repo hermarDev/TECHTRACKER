@@ -2,156 +2,17 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CircleAlert, FileDown, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { CircleAlert } from "lucide-react";
 
 import { AppShell } from "@/components/shell/AppShell";
-import { DataTablePagination } from "@/components/shell/DataTablePagination";
-import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
-import { EmptyState } from "@/components/shell/EmptyState";
-import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
+import { AuditLogView } from "@/components/shell/AuditLogView";
 import { SectionCard } from "@/components/shell/SectionCard";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { formatMandaueDateTime } from "@/lib/time";
-import type { Role } from "@/lib/types";
-
-type User = { id: string; fullName: string; email: string; role: Role };
-type AuditRow = {
-  id: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  details: unknown;
-  createdAt: string;
-  actor: { fullName: string; email: string; role: string } | null;
-};
-type AuditResponse = {
-  data: AuditRow[];
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-  entityTypes: string[];
-  error?: string;
-};
-
-function addFilters(
-  params: URLSearchParams,
-  filters: { search: string; entityType: string; action: string },
-) {
-  if (filters.search) params.set("search", filters.search);
-  if (filters.entityType) params.set("entityType", filters.entityType);
-  if (filters.action) params.set("action", filters.action);
-}
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 export default function AdminLogsPage() {
-  const [user, setUser] = React.useState<User | null>(null);
-  const [authError, setAuthError] = React.useState<string | null>(null);
-  const [rows, setRows] = React.useState<AuditRow[]>([]);
-  const [entityTypes, setEntityTypes] = React.useState<string[]>([]);
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(15);
-  const [total, setTotal] = React.useState(0);
-  const [search, setSearch] = React.useState("");
-  const [entityType, setEntityType] = React.useState("");
-  const [action, setAction] = React.useState("");
-  const [isLoading, setIsLoading] = React.useState(true);
-  const [isExporting, setIsExporting] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/api/auth/me", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Your session expired. Please sign in again.");
-        return response.json() as Promise<{ user: User }>;
-      })
-      .then((body) => { if (!controller.signal.aborted) setUser(body.user); })
-      .catch((requestError: unknown) => {
-        if (requestError instanceof Error && requestError.name === "AbortError") return;
-        setAuthError(requestError instanceof Error ? requestError.message : "Account could not be loaded.");
-      });
-    return () => controller.abort();
-  }, []);
-
-  React.useEffect(() => {
-    if (!user || user.role === "STUDENT") return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-      setError(null);
-      try {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-        addFilters(params, { search: search.trim(), entityType, action: action.trim() });
-        const response = await fetch(`/api/admin/audit?${params}`, { signal: controller.signal });
-        const body = await response.json().catch(() => ({})) as AuditResponse;
-        if (!response.ok) throw new Error(body.error ?? "The activity log could not be loaded.");
-        if (controller.signal.aborted) return;
-        setRows(body.data ?? []);
-        setEntityTypes(body.entityTypes ?? []);
-        setPage(body.page ?? page);
-        setPageSize(body.pageSize ?? pageSize);
-        setTotal(body.total ?? 0);
-      } catch (requestError) {
-        if (!controller.signal.aborted) {
-          const message = requestError instanceof Error ? requestError.message : "The activity log could not be loaded.";
-          setError(message);
-        }
-      } finally {
-        if (!controller.signal.aborted) setIsLoading(false);
-      }
-    }, 200);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [user, page, pageSize, search, entityType, action]);
-
-  const exportCsv = async () => {
-    const filters = { search: search.trim(), entityType, action: action.trim() };
-    setIsExporting(true);
-    try {
-      const collected: AuditRow[] = [];
-      const exportPageSize = 50;
-      let totalPages = 1;
-      for (let currentPage = 1; currentPage <= totalPages; currentPage += 1) {
-        const params = new URLSearchParams({ page: String(currentPage), pageSize: String(exportPageSize) });
-        addFilters(params, filters);
-        const response = await fetch(`/api/admin/audit?${params}`);
-        const body = await response.json().catch(() => ({})) as AuditResponse;
-        if (!response.ok) throw new Error(body.error ?? "The filtered logs could not be exported.");
-        if (currentPage === 1) totalPages = Math.max(1, body.totalPages ?? Math.ceil((body.total ?? 0) / exportPageSize));
-        if (!body.data?.length) break;
-        collected.push(...body.data);
-      }
-      if (collected.length === 0) {
-        toast.error("There are no activity logs to export with the current filters.");
-        return;
-      }
-      const csvRows = collected.map((row) => ({
-        createdAt: row.createdAt,
-        actor: row.actor?.fullName ?? "System",
-        actorEmail: row.actor?.email ?? "",
-        actorRole: row.actor?.role ?? "",
-        action: row.action,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        details: JSON.stringify(row.details ?? {}),
-      }));
-      const { generateCsv } = await import("@/lib/reports-export");
-      const blob = new Blob([generateCsv(csvRows)], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `techtracker-activity-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
-      toast.success(`Exported ${csvRows.length} filtered activity logs.`);
-    } catch (exportError) {
-      toast.error(exportError instanceof Error ? exportError.message : "The filtered logs could not be exported.");
-    } finally {
-      setIsExporting(false);
-    }
-  };
+  const { user, error: authError } = useWorkspaceSession();
 
   if (!user) {
     return (
@@ -182,102 +43,24 @@ export default function AdminLogsPage() {
     );
   }
 
-  const logColumns: ResponsiveTableColumn<AuditRow>[] = [
-    { key: "when", header: "When", render: (row) => <span className="whitespace-nowrap tabular-ledger">{formatMandaueDateTime(row.createdAt)}</span> },
-    {
-      key: "actor",
-      header: "Actor",
-      rowHeader: true,
-      render: (row) => <div><p className="font-medium">{row.actor?.fullName ?? "System"}</p><p className="text-xs text-muted-foreground">{row.actor?.role ?? "—"} · {row.actor?.email ?? ""}</p></div>,
-    },
-    { key: "action", header: "Action", render: (row) => <span className="font-mono text-xs">{row.action}</span> },
-    { key: "entity", header: "Entity", render: (row) => row.entityType },
-    { key: "entity-id", header: "Entity ID", render: (row) => <span className="break-all font-mono text-xs">{row.entityId}</span> },
-    { key: "details", header: "Details", render: (row) => <span className="break-words text-xs text-muted-foreground">{JSON.stringify(row.details ?? {})}</span> },
-  ];
-
   return (
     <AppShell
       user={user}
       title="Activity Logs"
       subtitle="Search role-scoped changes across tasks, inspections, and administration"
     >
-      <SectionCard title="Audit trail" description="Search role-scoped changes across tasks, inspections, and administration" contentClassName="space-y-4">
-        {error && (
-          <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
-            <CircleAlert />
-            <AlertTitle>Activity log problem</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        <search aria-label="Activity log filters">
-          <DataTableToolbar
-            search={search}
-            onSearchChange={(value) => { setPage(1); setSearch(value); }}
-            searchPlaceholder="Search action, entity, or actor"
-            searchLabel="Search activity logs by action, entity, or actor"
-            filters={(
-              <>
-                <label className="grid min-w-40 gap-1 text-xs text-muted-foreground">
-                  Action
-                  <input
-                    type="text"
-                    value={action}
-                    onChange={(event) => { setPage(1); setAction(event.target.value); }}
-                    placeholder="Exact action, e.g. TASK_ASSIGNED"
-                    aria-label="Filter activity logs by action"
-                    className="min-h-11 w-full rounded-lg border border-input/70 bg-background px-3 text-sm text-foreground"
-                  />
-                </label>
-                <Select
-                  items={[
-                    { value: "ALL", label: "All entity types" },
-                    ...entityTypes.map((type) => ({ value: type, label: type.toLowerCase().replace(/_/g, " ") })),
-                  ]}
-                  value={entityType || "ALL"}
-                  onValueChange={(value) => { setPage(1); setEntityType(value === "ALL" ? "" : (value ?? "")); }}
-                >
-                  <SelectTrigger size="sm" className="min-h-11 w-44" aria-label="Filter activity logs by entity type">
-                    <SelectValue placeholder="All entity types" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ALL">All entity types</SelectItem>
-                    {entityTypes.map((type) => (
-                      <SelectItem key={type} value={type}>{type.toLowerCase().replace(/_/g, " ")}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </>
-            )}
-            actions={(
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportCsv()} disabled={isExporting}>
-                {isExporting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <FileDown className="size-4" aria-hidden="true" />}
-                {isExporting ? "Exporting…" : "Export filtered CSV"}
-              </Button>
-            )}
-          />
-        </search>
-
-        {isLoading ? (
-          <EmptyState kind="loading" title="Loading activity logs" />
-        ) : rows.length === 0 ? (
-          <EmptyState
-            kind={search || entityType || action ? "filtered" : "empty"}
-            title={search || entityType || action ? "No activity logs match these filters" : "No activity logs yet"}
-            description="Change or clear filters to see other activity"
-          />
-        ) : (
-          <>
-            <ResponsiveTable caption="Activity log entries matching the current filters" columns={logColumns} rows={rows} getRowKey={(row) => row.id} />
-            <DataTablePagination
-              page={page}
-              pageSize={pageSize}
-              total={total}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => { setPage(1); setPageSize(size); }}
-            />
-          </>
-        )}
+      <SectionCard
+        title="Audit trail"
+        description="Search role-scoped changes across tasks, inspections, and administration"
+        contentClassName="space-y-4"
+      >
+        <AuditLogView
+          endpoint="/api/admin/audit"
+          exportEndpoint="/api/admin/audit/export"
+          caption="Activity log entries matching the current filters"
+          exportFilename={`techtracker-activity-logs-${new Date().toISOString().slice(0, 10)}.csv`}
+          exportLabel="Export filtered CSV"
+        />
       </SectionCard>
     </AppShell>
   );

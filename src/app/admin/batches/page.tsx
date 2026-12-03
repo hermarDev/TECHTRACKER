@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { CheckCircle2, CircleAlert, Layers, Pencil, PowerOff, Users } from "lucide-react";
-import type { Role } from "@/lib/types";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
@@ -119,7 +119,7 @@ function ScheduleTimePicker({
 }
 
 export default function AdminBatchesPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
+  const { user, error: sessionError } = useWorkspaceSession();
   const [unread, setUnread] = React.useState(0);
   const [rows, setRows] = React.useState<Batch[]>([]);
   const [page, setPage] = React.useState(1);
@@ -151,27 +151,21 @@ export default function AdminBatchesPage() {
 
   const load = React.useCallback(async () => {
     setError(null);
+    if (sessionError) {
+      setError(sessionError);
+      return;
+    }
+    if (!user) return;
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
-        return;
-      }
-      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-      setUser(meBody.user);
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
+      const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
+      if (notifRes.ok) {
+        const notifBody = (await notifRes.json()) as { unread: number };
+        setUnread(notifBody.unread);
       }
     } catch {
-      setError("TechTracker could not reach the server. Check your connection and retry.");
+      // Notification badge is best-effort in the local prototype.
     }
-  }, []);
+  }, [user, sessionError]);
 
   const loadBatches = React.useCallback(async (targetPage: number, targetSize: number, targetSearch: string) => {
     const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });

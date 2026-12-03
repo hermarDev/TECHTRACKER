@@ -1,6 +1,9 @@
 "use client";
 
-import { FORCE_PASSWORD_CHANGE_PATH } from "@/components/shell/PasswordChangeGuard";
+import {
+  FORCE_PASSWORD_CHANGE_PATH,
+  useOptionalWorkspaceSession,
+} from "@/lib/workspace-session";
 import { PublicHeader } from "@/components/shell/PublicHeader";
 import * as React from "react";
 import Link from "next/link";
@@ -38,13 +41,13 @@ export default function LoginPage() {
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const workspaceSession = useOptionalWorkspaceSession();
   const hydrated = React.useSyncExternalStore(() => () => {}, () => true, () => false);
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [mode, setMode] = React.useState<Mode>("idle");
   const [alertMessage, setAlertMessage] = React.useState("");
-  const [emailError, setEmailError] = React.useState<string | null>(null);
   const [noticeDismissed, setNoticeDismissed] = React.useState(false);
   const queryNotice: { mode: Mode; message: string } | null =
     searchParams.get("verified") === "1"
@@ -67,7 +70,6 @@ function LoginContent() {
     setNoticeDismissed(true);
     setMode("idle");
     setAlertMessage("");
-    setEmailError(null);
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
@@ -76,13 +78,12 @@ function LoginContent() {
       });
       const body = (await res.json()) as { error?: string; user?: { role: string; mustChangePassword?: boolean } };
       if (!res.ok || !body.user) {
-        if (body.error?.toLowerCase().includes("email")) setEmailError(body.error);
         setMode("error");
         setAlertMessage(body.error ?? "Sign-in failed. Please try again.");
-        toast.error(body.error ?? "Sign-in failed. Please try again.");
         return;
       }
       setMode("success");
+      workspaceSession?.clearSession();
       toast.success("Signed in successfully.");
       router.replace(body.user.mustChangePassword === true
         ? FORCE_PASSWORD_CHANGE_PATH
@@ -90,7 +91,6 @@ function LoginContent() {
     } catch {
       setMode("error");
       setAlertMessage("Network error. Please check your connection and try again.");
-      toast.error("Network error. Please check your connection and try again.");
     } finally {
       setSubmitting(false);
     }
@@ -133,8 +133,8 @@ function LoginContent() {
 
               <form onSubmit={handleSubmit} className="space-y-5">
                 <fieldset disabled={!hydrated} className="space-y-5">
-                  <FloatingInput id="email" name="email" type="email" autoComplete="email" required label="Email address" error={emailError} value={email} onChange={(e) => { setEmail(e.target.value); setEmailError(null); }} />
-                  <PasswordInput id="password" name="password" autoComplete="current-password" required label="Password" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={mode === "error"} />
+                  <FloatingInput id="email" name="email" type="email" autoComplete="email" required label="Email address" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  <PasswordInput id="password" name="password" autoComplete="current-password" required label="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
                   <div className="flex justify-end">
                     <Link href="/forgot-password" className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
                       Forgot password?

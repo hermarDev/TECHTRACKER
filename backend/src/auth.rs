@@ -230,6 +230,7 @@ mod tests {
             app_url: "http://localhost".into(),
             env: "test".into(),
             mail: None,
+            storage_root: std::path::PathBuf::from(".storage"),
         }
     }
 

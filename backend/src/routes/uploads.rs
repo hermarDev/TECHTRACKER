@@ -1,7 +1,7 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use crate::storage::{read_field_capped, sniff_mime, MAX_UPLOAD_BYTES};
+use crate::storage::{AllowedMedia, EvidenceStorage, PreparedUpload};
 use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -52,7 +52,7 @@ async fn upload(
     }
 
     // Handle single file upload under field "file" or "photo"
-    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut prepared: Option<PreparedUpload> = None;
     let mut name: Option<String> = None;
     while let Some(mut field) = multipart
         .next_field()
@@ -62,25 +62,29 @@ async fn upload(
         let fname = field.name().unwrap_or("").to_string();
         if fname == "file" || fname == "photo" {
             name = cap_upload_filename(field.file_name())?;
-            let bytes = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                .await
-                .map_err(|e| AppError::BadRequest(e.into()))?;
-            file_bytes = Some(bytes);
+            prepared = Some(
+                EvidenceStorage::prepare_multipart_upload(
+                    &mut field,
+                    AllowedMedia::ImageOrPdf,
+                    "Unsupported file type. Upload a JPEG, PNG, WebP, or PDF file.",
+                )
+                .await?,
+            );
         }
     }
-    let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("No file provided.".into()))?;
-    let (mime, ext) = sniff_mime(&bytes).ok_or_else(|| {
-        AppError::BadRequest("Unsupported file type. Upload a JPEG, PNG, WebP, or PDF file.".into())
-    })?;
-    let bytes = super::strip_image_metadata_for_upload(bytes, mime)?;
+    let prepared = prepared.ok_or_else(|| AppError::BadRequest("No file provided.".into()))?;
 
-    let key = format!("uploads/{}/{}{}", auth.0.sub, Uuid::new_v4(), ext);
-    crate::storage::save_bytes(&key, &bytes)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    let base_name = name.unwrap_or_else(|| format!("upload{}", ext));
+    let key = format!("uploads/{}/{}{}", auth.0.sub, Uuid::new_v4(), prepared.ext);
+    let mut upload = state.storage.save_one(&key, &prepared.bytes).await?;
+    upload.commit();
+    let base_name = name.unwrap_or_else(|| format!("upload{}", prepared.ext));
     Ok(Json(json!({
-        "file": { "key": key, "name": base_name, "mime": mime, "size": bytes.len() }
+        "file": {
+            "key": key,
+            "name": base_name,
+            "mime": prepared.mime,
+            "size": prepared.bytes.len()
+        }
     }))
     .into_response())
 }

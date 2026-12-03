@@ -1,19 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   canSubmitTaskStatus,
-  isActiveAccountStatus,
   mergePageById,
   mergeThreadMessages,
 } from "@/lib/ux/workflow";
 
 describe("student workflow guards", () => {
-  it("only allows active accounts into protected student workflows", () => {
-    expect(isActiveAccountStatus("ACTIVE")).toBe(true);
-    expect(isActiveAccountStatus("PENDING")).toBe(false);
-    expect(isActiveAccountStatus("SUSPENDED")).toBe(false);
-    expect(isActiveAccountStatus(undefined)).toBe(false);
-  });
-
   it("only allows in-progress and returned tasks to be resubmitted", () => {
     expect(canSubmitTaskStatus("IN_PROGRESS")).toBe(true);
     expect(canSubmitTaskStatus("RETURNED")).toBe(true);
