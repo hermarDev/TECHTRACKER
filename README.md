@@ -113,13 +113,39 @@ cargo run                # listens on 0.0.0.0:8080
 npm run dev              # http://127.0.0.1:3219
 ```
 
-### Alternative: one command for all three services
+### Daily dev: one command
+
+```bash
+npm run dev:all    # Postgres (Docker) :5444, Rust :8080, Next :3219
+npm run dev:stop   # stop Postgres (keeps data)
+```
+
+`dev:all` starts Postgres in Docker, then runs the Rust backend and Next.js natively. `Ctrl+C` stops backend and web; Postgres keeps running until `npm run dev:stop`. On a fresh DB run `npm run db:setup && npm run db:seed` once.
+
+**Access Postgres in Docker**
+
+```bash
+npx prisma studio                                         # browser GUI
+docker compose exec db psql -U techtracker -d techtracker # SQL shell
+# or any GUI client: host 127.0.0.1, port 5444, credentials from .env
+```
+
+### Full-Docker smoke test (deployment check only)
 
 ```bash
 docker compose up --build   # Postgres :5444, Rust :8080, Next :3219
-npm run db:setup            # schema + raw SQL, including the open-shift index
-npm run db:seed             # demo data
+docker compose down         # stop. Never add -v unless you want to wipe pgdata
 ```
+
+Do not run `--build` in dev/test loops: it is the main cause of Docker disk bloat.
+
+### Docker disk cleanup
+
+```bash
+docker builder prune --keep-storage=5GB && docker image prune -f
+```
+
+To cap build cache automatically, add `{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"10GB"}}}` to `/etc/docker/daemon.json` and restart Docker.
 
 Open `http://127.0.0.1:3219` and sign in with a demo account (password `TechTrack@2026` for all):
 
@@ -139,6 +165,8 @@ Open `http://127.0.0.1:3219` and sign in with a demo account (password `TechTrac
 | Command | What it does |
 |---|---|
 | `npm run dev` | Next.js dev server on port 3219 |
+| `npm run dev:all` | Start Docker Postgres + Rust backend + Next.js dev server |
+| `npm run dev:stop` | Stop the Docker Postgres container (keeps `pgdata` volume) |
 | `npm run build` | Production build |
 | `npm run start` | Production server on port 3219 |
 | `npm run lint` | ESLint |
