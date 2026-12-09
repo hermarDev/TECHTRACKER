@@ -571,6 +571,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn sql_scope_enforces_coordinator_and_evidence_isolation() {
         let _ = dotenvy::from_filename("../.env");
         let _ = dotenvy::dotenv();

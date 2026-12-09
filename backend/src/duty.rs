@@ -1005,6 +1005,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn time_in_and_time_out_transitions_work_at_duty_seam() {
         let pool = test_pool().await;
         let (storage, _dir) = temp_storage("punch");
@@ -1074,6 +1075,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn review_approve_clean_correct_escalate_and_pre_ojt_work_at_duty_seam() {
         let pool = test_pool().await;
         let tag = Uuid::new_v4().to_string();
@@ -1188,6 +1190,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn orphan_evidence_is_cleaned_up_on_tx_failure() {
         let pool = test_pool().await;
         let (storage, dir) = temp_storage("orphan");

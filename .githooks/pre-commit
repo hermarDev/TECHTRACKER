@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Block newly added DESIGN.md opacity/blur/gradient violations in staged src/ diffs
-if git diff --cached --unified=0 -- 'src/**/*.ts' 'src/**/*.tsx' ':!src/components/ui/**' \
-  | grep -E '^\+.*(bg-(primary|destructive|warning|success|info)/[0-9]|backdrop-blur|bg-gradient-)' >/dev/null; then
-  echo "ERROR: Staged diff introduces banned DESIGN.md class (opacity fill, backdrop-blur, or bg-gradient-*). Use opaque tokens from DESIGN.md." >&2
-  exit 1
+if ! git diff --cached --quiet -- src/ tests/ prisma/ package.json; then
+  # Block newly added DESIGN.md opacity/blur/gradient violations in staged src/ diffs
+  if git diff --cached --unified=0 -- 'src/**/*.ts' 'src/**/*.tsx' ':!src/components/ui/**' \
+    | grep -E '^\+.*(bg-(primary|destructive|warning|success|info)/[0-9]|backdrop-blur|bg-gradient-)' >/dev/null; then
+    echo "ERROR: Staged diff introduces banned DESIGN.md class (opacity fill, backdrop-blur, or bg-gradient-*). Use opaque tokens from DESIGN.md." >&2
+    exit 1
+  fi
+
+  npm run lint
+  npm run typecheck
+  npm test
 fi
 
-npm run lint
-npm run typecheck
-npm test
-
-if [ -d backend ]; then
+if ! git diff --cached --quiet -- backend/; then
+  bash scripts/check-rust-standards.sh --cached
+  if [[ -f .git && ! -v CARGO_TARGET_DIR ]]; then
+    export CARGO_TARGET_DIR="${HOME}/.cache/techtracker-audit-target"
+  fi
   (cd backend && cargo clippy --all-targets -- -D warnings && cargo test --no-run)
 fi

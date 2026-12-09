@@ -889,6 +889,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn non_superadmin_is_rejected_by_lab_inventory_operations() {
         let pool = test_pool().await;
         let admin_sess = session("adm-inv-1", "ADMIN");
@@ -923,6 +924,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn pgpool_room_creation_capacity_unit_planning_and_bulk_create() {
         let pool = test_pool().await;
         let tag = Uuid::new_v4().to_string();
