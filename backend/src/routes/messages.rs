@@ -582,16 +582,17 @@ async fn insert_and_load_message(
     if let Some(tx) = tx {
         tx.commit().await?;
     }
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         state,
         Some(sender_id),
         "MESSAGE_SENT",
         "Message",
         &mid,
         json!({"conversationId": conv_id}),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
 
     let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1").bind(&mid).fetch_one(&state.db).await?;
     Ok(json!({

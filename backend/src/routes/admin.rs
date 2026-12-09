@@ -458,7 +458,10 @@ async fn reports(
         }
     };
 
-    crate::audit::write_audit_log(&state, Some(&auth.0.sub), "REPORTS_VIEWED", "Report", kind.as_deref().unwrap_or("all"), json!({"type": kind, "filters": {"batchId": q.batch_id, "section": q.section, "program": q.program, "status": q.status, "dateFrom": q.date_from, "dateTo": q.date_to}})).await.ok();
+    crate::audit::log_audit_failure(
+        crate::audit::write_audit_log(&state, Some(&auth.0.sub), "REPORTS_VIEWED", "Report", kind.as_deref().unwrap_or("all"), json!({"type": kind, "filters": {"batchId": q.batch_id, "section": q.section, "program": q.program, "status": q.status, "dateFrom": q.date_from, "dateTo": q.date_to}})).await,
+        "audit write after action",
+    );
     let safe_kind: String = kind
         .as_deref()
         .unwrap_or("all")

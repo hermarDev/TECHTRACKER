@@ -451,16 +451,17 @@ pub async fn time_in(
     });
     finish_evidence_tx(tx, upload, insert).await?;
 
-    crate::audit::write_audit_log_db(
+    crate::audit::log_audit_failure(
+        crate::audit::write_audit_log_db(
         db,
         Some(input.student_id),
         "ATTENDANCE_TIME_IN",
         "AttendanceLog",
         &record_id,
         json!({"action": "TIME_IN"}),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
 
     let row = attendance_row(db, &record_id).await?;
     let confirmed_at: DateTime<Utc> = row.try_get("createdAt")?;
@@ -589,16 +590,18 @@ pub async fn time_out(
     .await;
     finish_evidence_tx(tx, upload, op_res).await?;
 
-    crate::audit::write_audit_log_db(
-        db,
-        Some(input.student_id),
-        "ATTENDANCE_TIME_OUT",
-        "AttendanceLog",
-        input.attendance_id,
-        json!({"action": "TIME_OUT"}),
-    )
-    .await
-    .ok();
+    crate::audit::log_audit_failure(
+        crate::audit::write_audit_log_db(
+            db,
+            Some(input.student_id),
+            "ATTENDANCE_TIME_OUT",
+            "AttendanceLog",
+            input.attendance_id,
+            json!({"action": "TIME_OUT"}),
+        )
+        .await,
+        "audit write after action",
+    );
 
     let row = attendance_row(db, input.attendance_id).await?;
     let confirmed_at: DateTime<Utc> = row.try_get("updatedAt")?;
@@ -682,9 +685,7 @@ pub async fn review(
         "AttendanceLog",
         attendance_id,
         json!({"remarks": remarks}),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -895,9 +896,7 @@ pub async fn correct(
             "after": {"timeIn": time_in.to_rfc3339(), "timeOut": time_out.map(|d| d.to_rfc3339())},
             "reason": reason.trim()
         }),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -965,9 +964,7 @@ pub async fn escalate(
         "AttendanceLog",
         attendance_id,
         json!({"escalationId": eid, "studentId": student_id}),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     Ok(sqlx::query(
         "SELECT id,\"sourceType\"::text,\"sourceId\",\"raisedById\",\"studentId\",summary,\"policyDetails\",status::text,\"rulingNote\",\"ruledById\",\"ruledAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"EscalationCase\" WHERE id=$1",

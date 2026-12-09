@@ -271,8 +271,7 @@ async fn consume_token(state: &AppState, raw: &str) -> Result<String> {
         &id,
         json!({"email": ""}),
     )
-    .await
-    .ok();
+    .await?;
     Ok(id)
 }
 
@@ -392,15 +391,18 @@ async fn login(
                 &format!("Security alert for {} ({}).", full_name, email),
             )
             .await;
-            let _ = write_audit_log(
+            crate::audit::log_audit_failure(
+                write_audit_log(
                 &state,
                 Some(&user_id),
                 "AUTH_LOCKOUT_TRIGGERED",
                 "User",
                 &user_id,
                 json!({"email": email, "failedLoginCount": failed_count}),
-            )
-            .await;
+                )
+                .await,
+                "audit write after action",
+            );
             return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
         }
         let (is_locked, mins, _) =
@@ -476,15 +478,18 @@ async fn login(
         }
     };
 
-    let _ = write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&user_id),
         "AUTH_LOGIN",
         "User",
         &user_id,
         json!({"email": email, "role": role}),
-    )
-    .await;
+        )
+        .await,
+        "audit write after action",
+    );
 
     let resp = json!({
         "user": {"id": user_id, "email": email, "fullName": full_name, "role": role, "status": status, "batchId": batch_id, "mustChangePassword": must_change_password},
@@ -506,15 +511,18 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
             .bind(&auth.0.sub)
             .execute(&state.db)
             .await;
-        let _ = write_audit_log(
+        crate::audit::log_audit_failure(
+            write_audit_log(
             &state,
             Some(&auth.0.sub),
             "LOGOUT",
             "User",
             &auth.0.sub,
             json!({}),
-        )
-        .await;
+            )
+            .await,
+            "audit write after action",
+        );
     }
     let cookie = cookie_str("", 0, secure_cookie(&state.config));
     let mut response = (
@@ -679,16 +687,18 @@ async fn reset_password(
         .bind(&pw_hash).bind(&user_id).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&user_id),
         "AUTH_PASSWORD_RESET",
         "User",
         &user_id,
         json!({"via": "RESET_TOKEN"}),
-    )
-    .await
-    .ok();
+        )
+        .await,
+        "audit write after action",
+    );
     Ok(Json(json!({"message": "Password updated successfully. You can now sign in with your new password."})).into_response())
 }
 

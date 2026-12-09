@@ -360,9 +360,7 @@ async fn create(
         "Inspection",
         &iid,
         json!({"roomId": input.room_id, "itemCount": input.items.len()}),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     // fetch created
     let insp = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&iid).fetch_one(&state.db).await?;
@@ -585,15 +583,18 @@ async fn export(
                 inspector: row.try_get("inspector").unwrap_or_default(),
             })
             .collect();
-        let _ = write_audit_log(
+        crate::audit::log_audit_failure(
+            write_audit_log(
             &state,
             Some(&auth.0.sub),
             "INSPECTION_EXPORTED",
             "Inspection",
             &id,
             json!({"format": "pdf", "itemCount": item_count}),
-        )
-        .await;
+            )
+            .await,
+            "audit write after action",
+        );
         let pdf_bytes = crate::pdf::generate_inspection_pdf(&pdf_rows);
         return Response::builder()
             .status(StatusCode::OK)
@@ -637,15 +638,17 @@ async fn export(
         }
     }
 
-    let _ = write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "INSPECTION_EXPORTED",
         "Inspection",
         &id,
         json!({"format": "csv", "itemCount": item_count}),
-    )
-    .await;
+    ).await,
+        "audit write after action",
+    );
 
     Response::builder()
         .status(StatusCode::OK)
@@ -793,16 +796,18 @@ async fn review(
             "This inspection has already been reviewed.".into(),
         ));
     }
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "INSPECTION_REVIEWED",
         "Inspection",
         &id,
         json!({"status": "REVIEWED", "reviewedBy": auth.0.sub}),
-    )
-    .await
-    .ok();
+        )
+        .await,
+        "audit write after action",
+    );
     let updated = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await?;
     let items_json: Vec<serde_json::Value> = items

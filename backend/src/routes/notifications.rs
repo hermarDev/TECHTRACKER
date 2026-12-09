@@ -99,6 +99,7 @@ async fn mark_read(
         .bind(&auth.0.sub)
         .execute(&state.db)
         .await?;
+        crate::audit::log_audit_failure(
         write_audit_log(
             &state,
             Some(&auth.0.sub),
@@ -106,9 +107,9 @@ async fn mark_read(
             "Notification",
             "multiple",
             json!({"count": res.rows_affected()}),
-        )
-        .await
-        .ok();
+        ).await,
+        "audit write after action",
+    );
         return Ok(Json(json!({"markedRead": res.rows_affected()})));
     }
     let target_ids = input
@@ -128,15 +129,16 @@ async fn mark_read(
     q.push_bind(&auth.0.sub);
     let res = q.build().execute(&state.db).await?;
     let marked = res.rows_affected();
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "NOTIFICATIONS_MARK_READ",
         "Notification",
         "multiple",
         json!({"count": marked}),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
     Ok(Json(json!({"markedRead": marked})))
 }
