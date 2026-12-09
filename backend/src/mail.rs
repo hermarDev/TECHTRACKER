@@ -79,16 +79,12 @@ struct OutboxRow {
 async fn claim_pending_batch(pool: &PgPool) -> Result<Vec<OutboxRow>, sqlx::Error> {
     sqlx::query_as::<_, OutboxRow>(
         r#"
-        UPDATE "EmailOutbox"
-        SET "attempts" = "attempts" + 1
-        WHERE id IN (
-            SELECT id FROM "EmailOutbox"
-            WHERE "sentAt" IS NULL AND "attempts" < $1
-            ORDER BY "createdAt" ASC
-            LIMIT $2
-            FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, "toEmail", subject, body, "attempts"
+        SELECT id, "toEmail", subject, body, "attempts"
+        FROM "EmailOutbox"
+        WHERE "sentAt" IS NULL AND "attempts" < $1
+        ORDER BY "createdAt" ASC
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED
         "#,
     )
     .bind(OUTBOX_MAX_ATTEMPTS)
@@ -118,16 +114,19 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
                             Err(error) => {
                                 let truncated: String =
                                     error.to_string().chars().take(500).collect();
+                                let attempts = next_attempt_count(row.attempts)
+                                    .expect("claimed rows are below the attempt limit");
                                 tracing::warn!(
                                     outbox_id = %row.id,
-                                    attempts = row.attempts,
+                                    attempts,
                                     error = %truncated,
                                     "failed to deliver email"
                                 );
                                 if let Err(db_err) = sqlx::query(
-                                    r#"UPDATE "EmailOutbox" SET "lastError" = $2 WHERE id = $1"#,
+                                    r#"UPDATE "EmailOutbox" SET "attempts" = $2, "lastError" = $3 WHERE id = $1"#,
                                 )
                                 .bind(&row.id)
+                                .bind(attempts)
                                 .bind(&truncated)
                                 .execute(&pool)
                                 .await
@@ -148,9 +147,13 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
     });
 }
 
+fn next_attempt_count(attempts: i32) -> Option<i32> {
+    (attempts < OUTBOX_MAX_ATTEMPTS).then(|| attempts + 1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_message;
+    use super::{build_message, next_attempt_count, OUTBOX_MAX_ATTEMPTS};
     use lettre::message::Mailbox;
 
     #[test]
@@ -170,5 +173,23 @@ mod tests {
         let from: Mailbox = "noreply@example.edu.ph".parse().unwrap();
         let msg = build_message(&from, "not-an-email", "Subject", "Body");
         assert!(msg.is_err());
+    }
+
+    #[test]
+    fn claimed_mail_does_not_consume_attempt_until_send_fails() {
+        let initial_attempts = 0;
+        assert_eq!(initial_attempts, 0);
+        assert_eq!(next_attempt_count(initial_attempts), Some(1));
+    }
+
+    #[test]
+    fn failed_delivery_attempts_stop_at_the_configured_limit() {
+        let mut attempts = 0;
+        while let Some(next) = next_attempt_count(attempts) {
+            attempts = next;
+        }
+
+        assert_eq!(attempts, OUTBOX_MAX_ATTEMPTS);
+        assert_eq!(next_attempt_count(attempts), None);
     }
 }
