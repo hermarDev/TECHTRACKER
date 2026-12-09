@@ -339,18 +339,33 @@ async fn login(
         }
     };
 
-    let user_id: String = row.try_get("id").unwrap_or_default();
-    let pw_hash: String = row.try_get("passwordHash").unwrap_or_default();
-    let full_name: String = row.try_get("fullName").unwrap_or_default();
-    let role: String = row.try_get("role").unwrap_or_default();
-    let status: String = row.try_get("status").unwrap_or_default();
-    let batch_id: Option<String> = row.try_get("batchId").ok();
-    let failed: i32 = row.try_get("failedLoginCount").unwrap_or(0);
-    let locked_until: Option<chrono::DateTime<Utc>> = row.try_get("lockedUntil").ok();
-    let token_version: i32 = row.try_get("tokenVersion").unwrap_or(0);
-    let must_change_password: bool = match row.try_get("mustChangePassword") {
-        Ok(value) => value,
-        Err(error) => return AppError::Db(error).into_response(),
+    let (
+        user_id,
+        pw_hash,
+        full_name,
+        role,
+        status,
+        batch_id,
+        failed,
+        locked_until,
+        token_version,
+        must_change_password,
+    ) = match (|| -> Result<_> {
+        Ok((
+            row.try_get::<String, _>("id")?,
+            row.try_get::<String, _>("passwordHash")?,
+            row.try_get::<String, _>("fullName")?,
+            row.try_get::<String, _>("role")?,
+            row.try_get::<String, _>("status")?,
+            row.try_get::<Option<String>, _>("batchId")?,
+            row.try_get::<i32, _>("failedLoginCount")?,
+            row.try_get::<Option<chrono::DateTime<Utc>>, _>("lockedUntil")?,
+            row.try_get::<i32, _>("tokenVersion")?,
+            row.try_get::<bool, _>("mustChangePassword")?,
+        ))
+    })() {
+        Ok(values) => values,
+        Err(error) => return error.into_response(),
     };
 
     let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
@@ -379,9 +394,15 @@ async fn login(
             }
             Err(error) => return AppError::Db(error).into_response(),
         };
-        let failed_count: i32 = failure_row.try_get("failedLoginCount").unwrap_or(0);
+        let failed_count: i32 = match failure_row.try_get("failedLoginCount") {
+            Ok(value) => value,
+            Err(error) => return AppError::Db(error).into_response(),
+        };
         let failure_locked_until: Option<chrono::DateTime<Utc>> =
-            failure_row.try_get("lockedUntil").ok();
+            match failure_row.try_get("lockedUntil") {
+                Ok(value) => value,
+                Err(error) => return AppError::Db(error).into_response(),
+            };
         if failed_count == MAX_FAILED_LOGIN_ATTEMPTS {
             let _ = queue_email_outbox(
                 &state,
@@ -661,7 +682,7 @@ async fn reset_password(
     let rec_id: String = row.try_get("id")?;
     let user_id: String = row.try_get("userId")?;
     let expires: chrono::DateTime<Utc> = row.try_get("expiresAt")?;
-    let used: Option<chrono::DateTime<Utc>> = row.try_get("usedAt").ok();
+    let used: Option<chrono::DateTime<Utc>> = row.try_get("usedAt")?;
     if used.is_some() || expires <= Utc::now() {
         return Err(AppError::BadRequest(
             "Invalid or expired reset token. Request a new password reset link.".into(),
@@ -709,7 +730,8 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
             .fetch_optional(&state.db)
             .await?;
         let required_hours: f64 = row
-            .and_then(|r| r.try_get::<f64, _>("requiredHours").ok())
+            .map(|r| r.try_get::<f64, _>("requiredHours"))
+            .transpose()?
             .unwrap_or(100.0);
         crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
             .await?

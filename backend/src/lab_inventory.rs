@@ -69,36 +69,36 @@ pub enum BulkCreateOutcome {
     },
 }
 
-pub fn unit_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "roomId": row.try_get::<String, _>("roomId").unwrap_or_default(),
-        "unitCode": row.try_get::<String, _>("unitCode").unwrap_or_default(),
-        "specs": row.try_get::<String, _>("specs").unwrap_or_default(),
-        "condition": row.try_get::<String, _>("condition").unwrap_or_default(),
+pub fn unit_json(row: &sqlx::postgres::PgRow) -> Result<serde_json::Value> {
+    Ok(json!({
+        "id": row.try_get::<String, _>("id")?,
+        "roomId": row.try_get::<String, _>("roomId")?,
+        "unitCode": row.try_get::<String, _>("unitCode")?,
+        "specs": row.try_get::<String, _>("specs")?,
+        "condition": row.try_get::<String, _>("condition")?,
         "lastInspectedAt": row
-            .try_get::<Option<chrono::DateTime<Utc>>, _>("lastInspectedAt")
-            .ok()
-            .flatten()
+            .try_get::<Option<chrono::DateTime<Utc>>, _>("lastInspectedAt")?
             .map(|d| d.to_rfc3339())
-    })
+    }))
 }
 
-pub fn room_json(row: &sqlx::postgres::PgRow, units: Vec<serde_json::Value>) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "name": row.try_get::<String, _>("name").unwrap_or_default(),
-        "building": row.try_get::<String, _>("building").unwrap_or_default(),
-        "capacity": row.try_get::<i32, _>("capacity").unwrap_or(40),
-        "isActive": row.try_get::<bool, _>("isActive").unwrap_or(true),
-        "assignedAdminId": row.try_get::<Option<String>, _>("assignedAdminId").unwrap_or(None),
-        "assignedStudentId": row.try_get::<Option<String>, _>("assignedStudentId").unwrap_or(None),
+pub fn room_json(
+    row: &sqlx::postgres::PgRow,
+    units: Vec<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    Ok(json!({
+        "id": row.try_get::<String, _>("id")?,
+        "name": row.try_get::<String, _>("name")?,
+        "building": row.try_get::<String, _>("building")?,
+        "capacity": row.try_get::<i32, _>("capacity")?,
+        "isActive": row.try_get::<bool, _>("isActive")?,
+        "assignedAdminId": row.try_get::<Option<String>, _>("assignedAdminId")?,
+        "assignedStudentId": row.try_get::<Option<String>, _>("assignedStudentId")?,
         "createdAt": row
-            .try_get::<chrono::DateTime<Utc>, _>("createdAt")
-            .map(|d| d.to_rfc3339())
-            .unwrap_or_default(),
+            .try_get::<chrono::DateTime<Utc>, _>("createdAt")?
+            .to_rfc3339(),
         "units": units
-    })
+    }))
 }
 
 pub async fn load_room(pool: &PgPool, room_id: &str) -> Result<serde_json::Value> {
@@ -115,7 +115,11 @@ pub async fn load_room(pool: &PgPool, room_id: &str) -> Result<serde_json::Value
     .bind(room_id)
     .fetch_all(pool)
     .await?;
-    Ok(room_json(&row, units.iter().map(unit_json).collect()))
+    let mapped_units = units
+        .iter()
+        .map(unit_json)
+        .collect::<Result<Vec<_>>>()?;
+    room_json(&row, mapped_units)
 }
 
 pub fn remaining_capacity(capacity: i64, registered_count: i64) -> i64 {
@@ -606,7 +610,7 @@ pub async fn patch_room_or_unit(
             .bind(unit_id)
             .fetch_one(pool)
             .await?;
-        return Ok(json!({"unit": unit_json(&updated)}));
+        return Ok(json!({"unit": unit_json(&updated)?}));
     }
 
     let room_id = room_id

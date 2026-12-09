@@ -297,33 +297,37 @@ async fn current_duty_payload(
         progress_query,
     )?;
 
-    let open_session = open_row.as_ref().map(|row| {
-        json!({
-            "id": row.try_get::<String,_>("id").unwrap_or_default(),
-            "scheduleId": row.try_get::<Option<String>,_>("scheduleId").unwrap_or(None),
-            "timeIn": row.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.with_timezone(&duty::manila_tz()).date_naive().format("%Y-%m-%d").to_string()).unwrap_or_default(),
+    let open_session = open_row
+        .as_ref()
+        .map(|row| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "scheduleId": row.try_get::<Option<String>, _>("scheduleId")?,
+                "timeIn": row.try_get::<chrono::DateTime<Utc>, _>("timeIn")?.to_rfc3339(),
+                "shiftDate": row.try_get::<chrono::DateTime<Utc>, _>("shiftDate")?.with_timezone(&duty::manila_tz()).date_naive().format("%Y-%m-%d").to_string(),
+            }))
         })
-    });
-    let has_incomplete_schedule = schedules.iter().any(|row| {
-        let sid = row.try_get::<String, _>("id").unwrap_or_default();
-        !completed_schedule_ids.contains(&sid)
-    });
+        .transpose()?;
+    let mut has_incomplete_schedule = false;
+    for row in &schedules {
+        let sid = row.try_get::<String, _>("id")?;
+        if !completed_schedule_ids.contains(&sid) {
+            has_incomplete_schedule = true;
+            break;
+        }
+    }
     let can_time_in = open_row.is_none() && batch_id.is_some() && has_incomplete_schedule;
     let can_time_out = open_row.is_some();
     let current_minute = now_local.hour() as i32 * 60 + now_local.minute() as i32;
     let warning = if let Some(row) = open_row.as_ref() {
         let prior_shift = row
-            .try_get::<chrono::DateTime<Utc>, _>("shiftDate")
-            .ok()
-            .is_some_and(|date| date.with_timezone(&duty::manila_tz()).date_naive() < shift_day);
-        let start_time = row.try_get::<Option<String>, _>("startTime").ok().flatten();
-        let end_time = row.try_get::<Option<String>, _>("endTime").ok().flatten();
-        let grace = row
-            .try_get::<Option<i32>, _>("graceMinutes")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+            .try_get::<chrono::DateTime<Utc>, _>("shiftDate")?
+            .with_timezone(&duty::manila_tz())
+            .date_naive()
+            < shift_day;
+        let start_time = row.try_get::<Option<String>, _>("startTime")?;
+        let end_time = row.try_get::<Option<String>, _>("endTime")?;
+        let grace = row.try_get::<Option<i32>, _>("graceMinutes")?.unwrap_or(0);
         if prior_shift {
             Some("An open shift is from an earlier Mandaue date. Complete Time-Out and ask your coordinator to review its hours.".to_string())
         } else if let (Some(start), Some(end)) = (start_time, end_time) {
@@ -339,29 +343,36 @@ async fn current_duty_payload(
         Some("No active schedule is available for your batch.".to_string())
     } else if !has_incomplete_schedule {
         Some("Today's scheduled shift is already completed.".to_string())
-    } else if !schedules.iter().any(|row| {
-        let start = row.try_get::<String, _>("startTime").unwrap_or_default();
-        let end = row.try_get::<String, _>("endTime").unwrap_or_default();
-        let grace = row.try_get::<i32, _>("graceMinutes").unwrap_or(0);
-        duty::schedule_window_contains(current_minute, &start, &end, grace)
-    }) {
-        Some("Time-In is outside the schedule window and will be marked irregular.".to_string())
     } else {
-        None
+        let mut inside_any = false;
+        for row in &schedules {
+            let start = row.try_get::<String, _>("startTime")?;
+            let end = row.try_get::<String, _>("endTime")?;
+            let grace = row.try_get::<i32, _>("graceMinutes")?;
+            if duty::schedule_window_contains(current_minute, &start, &end, grace) {
+                inside_any = true;
+                break;
+            }
+        }
+        if !inside_any {
+            Some("Time-In is outside the schedule window and will be marked irregular.".to_string())
+        } else {
+            None
+        }
     };
-    let schedules_json: Vec<serde_json::Value> = schedules
+    let schedules_json = schedules
         .into_iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<String,_>("id").unwrap_or_default(),
-                "label": row.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": row.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": row.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": row.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": row.try_get::<String,_>("batchId").unwrap_or_default(),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "label": row.try_get::<String, _>("label")?,
+                "startTime": row.try_get::<String, _>("startTime")?,
+                "endTime": row.try_get::<String, _>("endTime")?,
+                "graceMinutes": row.try_get::<i32, _>("graceMinutes")?,
+                "batchId": row.try_get::<String, _>("batchId")?,
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     Ok(json!({
         "serverTime": now.to_rfc3339(),
@@ -369,9 +380,9 @@ async fn current_duty_payload(
         "openSession": open_session,
         "schedules": schedules_json,
         "completedScheduleIds": completed_schedule_ids,
-        "creditedHours": progress.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-        "pendingHours": progress.try_get::<f64,_>("pendingHours").unwrap_or(0.0),
-        "allTasksAccepted": progress.try_get::<bool,_>("allTasksAccepted").unwrap_or(false),
+        "creditedHours": progress.try_get::<f64, _>("creditedHours")?,
+        "pendingHours": progress.try_get::<f64, _>("pendingHours")?,
+        "allTasksAccepted": progress.try_get::<bool, _>("allTasksAccepted")?,
         "canTimeIn": can_time_in,
         "canTimeOut": can_time_out,
         "warning": warning,
@@ -399,31 +410,31 @@ async fn discard_field_capped(field: &mut Field<'_>, max_bytes: usize) -> Result
         .map_err(|_| AppError::BadRequest("Multipart field is empty or too large.".into()))
 }
 
-fn attendance_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "studentId": row.try_get::<String,_>("studentId").unwrap_or_default(),
-        "batchId": row.try_get::<String,_>("batchId").unwrap_or_default(),
-        "scheduleId": row.try_get::<Option<String>,_>("scheduleId").unwrap_or(None),
-        "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "timeIn": row.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "timeOut": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
-        "photoInKey": row.try_get::<String,_>("photoInKey").unwrap_or_default(),
-        "photoOutKey": row.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
-        "isIrregular": row.try_get::<bool,_>("isIrregular").unwrap_or(false),
-        "irregularReason": row.try_get::<Option<String>,_>("irregularReason").unwrap_or(None),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "recordedHours": row.try_get::<f64,_>("recordedHours").unwrap_or(0.0),
-        "creditedHours": row.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-        "reviewerId": row.try_get::<Option<String>,_>("reviewerId").unwrap_or(None),
-        "reviewerRemarks": row.try_get::<Option<String>,_>("reviewerRemarks").unwrap_or(None),
-        "reviewedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "correctedById": row.try_get::<Option<String>,_>("correctedById").unwrap_or(None),
-        "correctionReason": row.try_get::<Option<String>,_>("correctionReason").unwrap_or(None),
-        "correctedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("correctedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    })
+fn attendance_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "studentId": row.get_str("studentId")?,
+        "batchId": row.get_str("batchId")?,
+        "scheduleId": row.get_opt_str("scheduleId")?,
+        "shiftDate": row.get_dt("shiftDate")?.to_rfc3339(),
+        "timeIn": row.get_dt("timeIn")?.to_rfc3339(),
+        "timeOut": row.get_opt_dt("timeOut")?.map(|d| d.to_rfc3339()),
+        "photoInKey": row.get_str("photoInKey")?,
+        "photoOutKey": row.get_opt_str("photoOutKey")?,
+        "isIrregular": row.get_bool("isIrregular")?,
+        "irregularReason": row.get_opt_str("irregularReason")?,
+        "status": row.get_str("status")?,
+        "recordedHours": row.get_f64("recordedHours")?,
+        "creditedHours": row.get_f64("creditedHours")?,
+        "reviewerId": row.get_opt_str("reviewerId")?,
+        "reviewerRemarks": row.get_opt_str("reviewerRemarks")?,
+        "reviewedAt": row.get_opt_dt("reviewedAt")?.map(|d| d.to_rfc3339()),
+        "correctedById": row.get_opt_str("correctedById")?,
+        "correctionReason": row.get_opt_str("correctionReason")?,
+        "correctedAt": row.get_opt_dt("correctedAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "updatedAt": row.get_dt("updatedAt")?.to_rfc3339(),
+    }))
 }
 
 async fn list(
@@ -451,19 +462,19 @@ async fn list(
             .fetch_all(&state.db).await?
     };
 
-    let schedules_json: Vec<serde_json::Value> = schedules
+    let schedules_json = schedules
         .into_iter()
         .map(|r| {
-            json!({
-                "id": r.try_get::<String,_>("id").unwrap_or_default(),
-                "label": r.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": r.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": r.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": r.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": r.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "label": r.try_get::<String, _>("label")?,
+                "startTime": r.try_get::<String, _>("startTime")?,
+                "endTime": r.try_get::<String, _>("endTime")?,
+                "graceMinutes": r.try_get::<i32, _>("graceMinutes")?,
+                "batchId": r.try_get::<Option<String>, _>("batchId")?,
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     let mut count_query = QueryBuilder::new(
         "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id JOIN \"User\" u ON a.\"studentId\"=u.id WHERE TRUE",
@@ -509,8 +520,7 @@ async fn list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let clean_pending_count: i64 = if scope.role == crate::scope::Role::Student {
         0
     } else {
@@ -545,52 +555,56 @@ async fn list(
         .await?;
     let mut sched_map = HashMap::new();
     for s in scheds {
-        let id: String = s.try_get("id").unwrap_or_default();
+        let id: String = s.try_get("id")?;
         sched_map.insert(
             id.clone(),
             json!({
                 "id": id,
-                "label": s.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": s.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": s.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": s.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": s.try_get::<String,_>("batchId").unwrap_or_default(),
-                "isActive": s.try_get::<bool,_>("isActive").unwrap_or(true),
-                "createdAt": s.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+                "label": s.try_get::<String, _>("label")?,
+                "startTime": s.try_get::<String, _>("startTime")?,
+                "endTime": s.try_get::<String, _>("endTime")?,
+                "graceMinutes": s.try_get::<i32, _>("graceMinutes")?,
+                "batchId": s.try_get::<String, _>("batchId")?,
+                "isActive": s.try_get::<bool, _>("isActive")?,
+                "createdAt": s.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
             }),
         );
     }
 
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| {
-        let sid: Option<String> = r.try_get("scheduleId").ok();
-        let sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
-        json!({
-            "id": r.try_get::<String,_>("id").unwrap_or_default(),
-            "studentId": r.try_get::<String,_>("studentId").unwrap_or_default(),
-            "batchId": r.try_get::<String,_>("batchId").unwrap_or_default(),
-            "scheduleId": sid,
-            "schedule": sched,
-            "shiftDate": r.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "timeIn": r.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "timeOut": r.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
-            "photoInKey": r.try_get::<String,_>("photoInKey").unwrap_or_default(),
-            "photoOutKey": r.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
-            "isIrregular": r.try_get::<bool,_>("isIrregular").unwrap_or(false),
-            "irregularReason": r.try_get::<Option<String>,_>("irregularReason").unwrap_or(None),
-            "status": r.try_get::<String,_>("status").unwrap_or_default(),
-            "recordedHours": r.try_get::<f64,_>("recordedHours").unwrap_or(0.0),
-            "creditedHours": r.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-            "reviewerId": r.try_get::<Option<String>,_>("reviewerId").unwrap_or(None),
-            "reviewerRemarks": r.try_get::<Option<String>,_>("reviewerRemarks").unwrap_or(None),
-            "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "student": {
-                "id": r.try_get::<String,_>("studentId").unwrap_or_default(),
-                "fullName": r.try_get::<String,_>("student_name").unwrap_or_default(),
-                "studentIdNo": r.try_get::<Option<String>,_>("student_no").unwrap_or(None),
-            }
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            let sid: Option<String> = r.try_get("scheduleId")?;
+            let sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
+            let student_id: String = r.try_get("studentId")?;
+            Ok::<_, sqlx::Error>(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "studentId": student_id,
+                "batchId": r.try_get::<String, _>("batchId")?,
+                "scheduleId": sid,
+                "schedule": sched,
+                "shiftDate": r.try_get::<chrono::DateTime<Utc>, _>("shiftDate")?.to_rfc3339(),
+                "timeIn": r.try_get::<chrono::DateTime<Utc>, _>("timeIn")?.to_rfc3339(),
+                "timeOut": r.try_get::<Option<chrono::DateTime<Utc>>, _>("timeOut")?.map(|d| d.to_rfc3339()),
+                "photoInKey": r.try_get::<String, _>("photoInKey")?,
+                "photoOutKey": r.try_get::<Option<String>, _>("photoOutKey")?,
+                "isIrregular": r.try_get::<bool, _>("isIrregular")?,
+                "irregularReason": r.try_get::<Option<String>, _>("irregularReason")?,
+                "status": r.try_get::<String, _>("status")?,
+                "recordedHours": r.try_get::<f64, _>("recordedHours")?,
+                "creditedHours": r.try_get::<f64, _>("creditedHours")?,
+                "reviewerId": r.try_get::<Option<String>, _>("reviewerId")?,
+                "reviewerRemarks": r.try_get::<Option<String>, _>("reviewerRemarks")?,
+                "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+                "student": {
+                    "id": student_id,
+                    "fullName": r.try_get::<String, _>("student_name")?,
+                    "studentIdNo": r.try_get::<Option<String>, _>("student_no")?,
+                }
+            }))
         })
-    }).collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     Ok(Json(json!({
         "items": items,
@@ -736,7 +750,7 @@ async fn handle_time_in(
         StatusCode::CREATED,
         Json(json!({
             "receipt": {"id": outcome.id, "action": "TIME_IN", "confirmedAt": outcome.confirmed_at.to_rfc3339()},
-            "attendance": attendance_json(&outcome.row),
+            "attendance": attendance_json(&outcome.row)?,
             "currentDuty": current_duty
         })),
     )
@@ -769,7 +783,7 @@ async fn handle_time_out(
         current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?;
     Ok(Json(json!({
         "receipt": {"id": outcome.id, "action": "TIME_OUT", "confirmedAt": outcome.confirmed_at.to_rfc3339()},
-        "attendance": attendance_json(&outcome.row),
+        "attendance": attendance_json(&outcome.row)?,
         "currentDuty": current_duty
     }))
     .into_response())
@@ -798,7 +812,7 @@ async fn review(
         b.remarks.as_deref().unwrap_or(""),
     )
     .await?;
-    Ok(Json(json!({"attendance": attendance_json(&updated)})))
+    Ok(Json(json!({"attendance": attendance_json(&updated)?})))
 }
 
 async fn approve_clean(
@@ -849,7 +863,7 @@ async fn correct(
         None
     };
     let updated = duty::correct(&state.db, &scope, &id, time_in, time_out, &b.reason).await?;
-    Ok(Json(json!({"attendance": attendance_json(&updated)})))
+    Ok(Json(json!({"attendance": attendance_json(&updated)?})))
 }
 
 async fn escalate(
@@ -870,18 +884,18 @@ async fn escalate(
         .map_err(|_| AppError::BadRequest("Summary and policy details are required.".into()))?;
     let esc = duty::escalate(&state.db, &scope, &id, &b.summary, &b.policy_details).await?;
     Ok((StatusCode::CREATED, Json(json!({"escalation": {
-        "id": esc.try_get::<String,_>("id").unwrap_or_default(),
-        "sourceType": esc.try_get::<String,_>("sourceType").unwrap_or_default(),
-        "sourceId": esc.try_get::<String,_>("sourceId").unwrap_or_default(),
-        "raisedById": esc.try_get::<String,_>("raisedById").unwrap_or_default(),
-        "studentId": esc.try_get::<String,_>("studentId").unwrap_or_default(),
-        "summary": esc.try_get::<String,_>("summary").unwrap_or_default(),
-        "policyDetails": esc.try_get::<String,_>("policyDetails").unwrap_or_default(),
-        "status": esc.try_get::<String,_>("status").unwrap_or_default(),
-        "rulingNote": esc.try_get::<Option<String>,_>("rulingNote").unwrap_or(None),
-        "ruledById": esc.try_get::<Option<String>,_>("ruledById").unwrap_or(None),
-        "ruledAt": esc.try_get::<Option<chrono::DateTime<Utc>>,_>("ruledAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": esc.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "id": esc.try_get::<String, _>("id")?,
+        "sourceType": esc.try_get::<String, _>("sourceType")?,
+        "sourceId": esc.try_get::<String, _>("sourceId")?,
+        "raisedById": esc.try_get::<String, _>("raisedById")?,
+        "studentId": esc.try_get::<String, _>("studentId")?,
+        "summary": esc.try_get::<String, _>("summary")?,
+        "policyDetails": esc.try_get::<String, _>("policyDetails")?,
+        "status": esc.try_get::<String, _>("status")?,
+        "rulingNote": esc.try_get::<Option<String>, _>("rulingNote")?,
+        "ruledById": esc.try_get::<Option<String>, _>("ruledById")?,
+        "ruledAt": esc.try_get::<Option<chrono::DateTime<Utc>>, _>("ruledAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": esc.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
     }}))).into_response())
 }
 
@@ -906,15 +920,15 @@ async fn accreditation_pdf(
     if role != "STUDENT" {
         return Err(AppError::NotFound);
     }
-    let coord: Option<String> = student.try_get("coord").ok().flatten();
+    let coord: Option<String> = student.try_get("coord")?;
     if !scope.can_access_attendance_record(&student_id, coord.as_deref()) {
         return Err(AppError::NotFound);
     }
     let full_name: String = student.try_get("fullName")?;
-    let student_id_no: Option<String> = student.try_get("studentIdNo").ok().flatten();
-    let program: Option<String> = student.try_get("program").ok().flatten();
-    let section: Option<String> = student.try_get("section").ok().flatten();
-    let required_hours: f64 = student.try_get("requiredHours").unwrap_or(100.0);
+    let student_id_no: Option<String> = student.try_get("studentIdNo")?;
+    let program: Option<String> = student.try_get("program")?;
+    let section: Option<String> = student.try_get("section")?;
+    let required_hours: f64 = student.try_get("requiredHours")?;
     if !duty::is_pre_ojt_completed(&state.db, &student_id, required_hours).await? {
         return Err(AppError::Conflict(
             "Accreditation is available only for completed students.".into(),
@@ -931,11 +945,11 @@ async fn accreditation_pdf(
 
     let mut log_list = Vec::new();
     for r in logs {
-        let shift: String = r.try_get("shiftDate").unwrap_or_default();
+        let shift: String = r.try_get("shiftDate")?;
         let ti: chrono::DateTime<Utc> = r.try_get("timeIn")?;
-        let to: Option<chrono::DateTime<Utc>> = r.try_get("timeOut").ok();
-        let credited: f64 = r.try_get("creditedHours").unwrap_or(0.0);
-        let irregular: bool = r.try_get("isIrregular").unwrap_or(false);
+        let to: Option<chrono::DateTime<Utc>> = r.try_get("timeOut")?;
+        let credited: f64 = r.try_get("creditedHours")?;
+        let irregular: bool = r.try_get("isIrregular")?;
         log_list.push(crate::pdf::AccreditationLog {
             shift_date: shift,
             time_in: ti.with_timezone(&duty::manila_tz()).format("%H:%M").to_string(),
@@ -1194,5 +1208,52 @@ mod tests {
             "ID-42_7evilpdf"
         );
         assert_eq!(super::sanitize_pdf_filename_component("/😈\n"), "student");
+    }
+
+    #[test]
+    fn attendance_json_preserves_nulls_and_errors_on_bad_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use super::attendance_json;
+        use chrono::Utc;
+
+        let now = Utc::now();
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("att1".into())),
+            ("studentId", MockCol::Str("s1".into())),
+            ("batchId", MockCol::Str("b1".into())),
+            ("scheduleId", MockCol::OptStr(None)),
+            ("shiftDate", MockCol::Dt(now)),
+            ("timeIn", MockCol::Dt(now)),
+            ("timeOut", MockCol::OptDt(None)),
+            ("photoInKey", MockCol::Str("k1".into())),
+            ("photoOutKey", MockCol::OptStr(None)),
+            ("isIrregular", MockCol::Bool(false)),
+            ("irregularReason", MockCol::OptStr(None)),
+            ("status", MockCol::Str("PENDING".into())),
+            ("recordedHours", MockCol::F64(4.0)),
+            ("creditedHours", MockCol::F64(0.0)),
+            ("reviewerId", MockCol::OptStr(None)),
+            ("reviewerRemarks", MockCol::OptStr(None)),
+            ("reviewedAt", MockCol::OptDt(None)),
+            ("correctedById", MockCol::OptStr(None)),
+            ("correctionReason", MockCol::OptStr(None)),
+            ("correctedAt", MockCol::OptDt(None)),
+            ("createdAt", MockCol::Dt(now)),
+            ("updatedAt", MockCol::Dt(now)),
+        ]);
+        let mapped = attendance_json(&row).expect("valid attendance row should map");
+        assert!(mapped["timeOut"].is_null());
+        assert_eq!(mapped["recordedHours"], 4.0);
+
+        row.insert("recordedHours", MockCol::Str("bad".into()));
+        assert!(matches!(
+            attendance_json(&row),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+        row.remove("recordedHours");
+        assert!(matches!(
+            attendance_json(&row),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "recordedHours"
+        ));
     }
 }
