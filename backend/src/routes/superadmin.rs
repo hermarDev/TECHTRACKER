@@ -762,7 +762,7 @@ async fn admins_create(
     }
     let id = Uuid::new_v4().to_string();
     let hash = crate::auth::hash_password_async(b.password).await?;
-    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
+    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,0,true)")
         .bind(&id).bind(&email).bind(&hash).bind(b.full_name.trim()).bind(b.phone.as_deref()).bind(b.program.as_deref()).bind(b.section.as_deref()).execute(&state.db).await?;
     crate::audit::write_audit_log(
         &state,

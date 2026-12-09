@@ -175,12 +175,11 @@ afterAll(async () => {
 });
 
 describe("P1 F10 live Pre-OJT completion", () => {
-  it("ignores a stale cached flag until hours and tasks actually qualify", async () => {
+  it("has no cached completion columns and derives the API field from live data", async () => {
+    const schema = await fs.readFile(new URL("../../prisma/schema.prisma", import.meta.url), "utf8");
+    expect(schema).not.toMatch(/^\s*preOjtCompleted\s/m);
+    expect(schema).not.toMatch(/^\s*preOjtCompletedAt\s/m);
     const student = await createVerifiedStudent("preojt");
-    await prisma.user.update({
-      where: { id: student.id },
-      data: { preOjtCompleted: true, preOjtCompletedAt: new Date() },
-    });
     const cookie = await login(student.email);
     const me = await api("/api/auth/me", {}, cookie);
     expect(((await jsonOf(me)).user as Record<string, unknown>).preOjtCompleted).toBe(false);
