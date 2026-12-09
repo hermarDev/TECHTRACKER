@@ -1106,9 +1106,7 @@ async fn submit(
             "TaskAssignment",
             &aid,
             json!({"submissionId": sid, "version": new_v}),
-        )
-        .await
-        .ok();
+        ).await?;
         Ok(())
     }
     .await;
@@ -1259,9 +1257,7 @@ async fn review(
         "TaskAssignment",
         &aid,
         json!({"status": new_status}),
-    )
-    .await
-    .ok();
+    ).await?;
     let student_body = review_notification_body(b.student_visible_remark.as_deref());
     let notification_title = if new_status == "ACCEPTED" {
         "Task accepted"

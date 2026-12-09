@@ -563,7 +563,8 @@ pub async fn students_import(
 
     tx.commit().await?;
 
-    audit::write_audit_log(
+    crate::audit::log_audit_failure(
+        audit::write_audit_log(
         &state,
         Some(&auth.0.sub),
         "STUDENTS_IMPORTED",
@@ -578,9 +579,9 @@ pub async fn students_import(
             "flagged": flagged.len(),
             "errors": errors.len()
         }),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
 
     let errors_json: Vec<Value> = errors
         .iter()

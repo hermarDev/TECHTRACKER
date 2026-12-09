@@ -169,16 +169,17 @@ async fn update_profile(
         "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
         "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
     });
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "PROFILE_UPDATED",
         "User",
         &auth.0.sub,
         json!({"fullName": user.get("fullName"), "phone": user.get("phone")}),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
     Ok(Json(
         json!({"user": user, "message": "Profile updated successfully."}),
     ))
@@ -235,16 +236,17 @@ async fn change_password(
     refreshed_payload.token_version = token_version;
     let new_token = crate::auth::sign_session_jwt(&state.config, &refreshed_payload)?;
     let cookie = password_change_cookie(&new_token, &state.config);
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "AUTH_PASSWORD_CHANGED",
         "User",
         &auth.0.sub,
         json!({"email": auth.0.email, "via": "PROFILE"}),
-    )
-    .await
-    .ok();
+    ).await,
+        "audit write after action",
+    );
     let mut response = Json(json!({"message": "Password changed successfully."})).into_response();
     response
         .headers_mut()

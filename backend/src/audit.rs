@@ -57,6 +57,12 @@ pub async fn write_audit_log_tx(
     Ok(())
 }
 
+pub fn log_audit_failure(error: Result<(), impl std::fmt::Display>, context: &str) {
+    if let Err(error) = error {
+        tracing::error!(%error, context, "Audit log write failed");
+    }
+}
+
 pub async fn queue_email_outbox(
     state: &AppState,
     to_email: &str,
@@ -95,4 +101,13 @@ pub async fn queue_email_outbox_tx(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn audit_failure_helper_accepts_and_reports_database_errors() {
+        let error = Err(sqlx::Error::RowNotFound);
+        super::log_audit_failure(error, "test audit action");
+    }
 }
