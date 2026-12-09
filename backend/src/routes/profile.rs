@@ -1,5 +1,7 @@
 use crate::audit::write_audit_log;
-use crate::auth::{hash_password_async, verify_password_async};
+use crate::auth::{
+    cookie_str, hash_password_async, secure_cookie, verify_password_async, SESSION_MAX_AGE_SECONDS,
+};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -50,6 +52,10 @@ fn normalize_ph_phone(phone: &str) -> Option<String> {
 
 fn can_update_student_details(role: &str, input: &ProfileUpdateInput) -> bool {
     role == "STUDENT" || (input.program.is_none() && input.section.is_none())
+}
+
+fn password_change_cookie(token: &str, config: &crate::config::Config) -> String {
+    cookie_str(token, SESSION_MAX_AGE_SECONDS, secure_cookie(config))
 }
 
 pub fn router() -> Router<AppState> {
@@ -228,11 +234,7 @@ async fn change_password(
     let mut refreshed_payload = auth.0.clone();
     refreshed_payload.token_version = token_version;
     let new_token = crate::auth::sign_session_jwt(&state.config, &refreshed_payload)?;
-    let cookie = crate::routes::auth::cookie_str(
-        &new_token,
-        crate::auth::SESSION_MAX_AGE_SECONDS,
-        crate::routes::auth::secure_cookie(&state.config),
-    );
+    let cookie = password_change_cookie(&new_token, &state.config);
     write_audit_log(
         &state,
         Some(&auth.0.sub),
@@ -252,9 +254,9 @@ async fn change_password(
 
 #[cfg(test)]
 mod tests {
-    use super::{can_update_student_details, normalize_ph_phone, ProfileUpdateInput};
-    use crate::auth::SESSION_MAX_AGE_SECONDS;
-    use crate::routes::auth::{cookie_str, secure_cookie};
+    use super::{
+        can_update_student_details, normalize_ph_phone, password_change_cookie, ProfileUpdateInput,
+    };
     use crate::validation::is_valid_password_length;
 
     #[test]
@@ -326,13 +328,25 @@ mod tests {
             mail: None,
             storage_root: std::path::PathBuf::from(".storage"),
         };
-        let cookie = |config: &crate::config::Config| {
-            cookie_str("token", SESSION_MAX_AGE_SECONDS, secure_cookie(config))
-        };
-
-        assert!(cookie(&config("development", "https://tracker.example.test")).contains("; Secure"));
-        assert!(!cookie(&config("development", "http://tracker.example.test")).contains("; Secure"));
-        assert!(cookie(&config("production", "http://tracker.example.test")).contains("; Secure"));
-        assert!(cookie(&config("production", "https://tracker.example.test")).contains("; Secure"));
+        assert!(password_change_cookie(
+            "token",
+            &config("development", "https://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(!password_change_cookie(
+            "token",
+            &config("development", "http://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(password_change_cookie(
+            "token",
+            &config("production", "http://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(password_change_cookie(
+            "token",
+            &config("production", "https://tracker.example.test")
+        )
+        .contains("; Secure"));
     }
 }
