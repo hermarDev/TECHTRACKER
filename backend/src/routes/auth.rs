@@ -615,6 +615,10 @@ async fn forgot_password(
     Ok(Json(json!({"message": generic})).into_response())
 }
 
+fn password_reset_user_update_sql() -> &'static str {
+    "UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, status=CASE WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END, \"verificationToken\"=CASE WHEN status='PENDING_VERIFICATION' THEN NULL ELSE \"verificationToken\" END, \"updatedAt\"=NOW() WHERE id=$2"
+}
+
 async fn reset_password(
     State(state): State<AppState>,
     Json(body): Json<serde_json::Value>,
@@ -671,7 +675,7 @@ async fn reset_password(
         ));
     }
 
-    sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2")
+    sqlx::query(password_reset_user_update_sql())
         .bind(&pw_hash).bind(&user_id).execute(&mut *tx).await?;
     tx.commit().await?;
 
@@ -719,10 +723,20 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::source_ip;
+    use super::{password_reset_user_update_sql, source_ip};
     use crate::auth::{cookie_str, secure_cookie};
     use axum::http::HeaderMap;
     use std::net::{IpAddr, SocketAddr};
+
+    #[test]
+    fn auth_password_reset_activates_pending_accounts_and_clears_verification_token() {
+        let sql = password_reset_user_update_sql();
+
+        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE'"));
+        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN NULL"));
+        assert!(sql.contains("ELSE status END"));
+        assert!(sql.contains("ELSE \"verificationToken\" END"));
+    }
 
     #[test]
     fn registration_source_ignores_forwarded_ip_from_public_peer() {
