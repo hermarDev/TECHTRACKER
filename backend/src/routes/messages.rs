@@ -65,6 +65,26 @@ pub fn router() -> Router<AppState> {
         .route("/api/messages/:conversation_id", post(send_to_conv))
 }
 
+fn batch_conversation_access_predicate() -> &'static str {
+    "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=u.id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))"
+}
+
+async fn has_conversation_access(
+    db: &sqlx::PgPool,
+    conversation_id: &str,
+    user_id: &str,
+) -> Result<bool> {
+    let query = format!(
+        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.id=$2 WHERE c.id=$1 AND {})",
+        batch_conversation_access_predicate()
+    );
+    Ok(sqlx::query_scalar(&query)
+        .bind(conversation_id)
+        .bind(user_id)
+        .fetch_one(db)
+        .await?)
+}
+
 async fn contacts(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -118,15 +138,26 @@ async fn list(
     }
     let page_size = page_size.min(50);
     let skip = page.saturating_sub(1).saturating_mul(page_size);
+    sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text,c.id,u.id,NOW() FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 AND u.role::text='STUDENT' AND u.\"batchId\"=c.\"batchId\" WHERE c.type::text='BATCH' ON CONFLICT DO NOTHING")
+        .bind(&auth.0.sub)
+        .execute(&state.db)
+        .await?;
     // conversations where user is member, paginated independently of the message window
-    let total: i64 = sqlx::query("SELECT COUNT(*) AS c FROM \"Conversation\" WHERE id IN (SELECT \"conversationId\" FROM \"ConversationMember\" WHERE \"userId\"=$1)")
+    let access_predicate = batch_conversation_access_predicate();
+    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {access_predicate}");
+    let total: i64 = sqlx::query(&total_query)
         .bind(&auth.0.sub)
         .fetch_one(&state.db)
         .await?
         .try_get("c")
         .unwrap_or(0);
-    let convs = sqlx::query("SELECT id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE id IN (SELECT \"conversationId\" FROM \"ConversationMember\" WHERE \"userId\"=$1) ORDER BY \"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3")
-        .bind(&auth.0.sub).bind(page_size).bind(skip).fetch_all(&state.db).await?;
+    let conv_query = format!("SELECT c.id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {access_predicate} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
+    let convs = sqlx::query(&conv_query)
+        .bind(&auth.0.sub)
+        .bind(page_size)
+        .bind(skip)
+        .fetch_all(&state.db)
+        .await?;
     let conv_ids: Vec<String> = convs
         .iter()
         .map(|c| c.try_get::<String, _>("id").unwrap_or_default())
@@ -246,14 +277,7 @@ async fn list_history(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let is_member: i64 = sqlx::query("SELECT COUNT(*) AS c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-        .bind(conversation_id)
-        .bind(user_id)
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")
-        .unwrap_or(0);
-    if is_member == 0 {
+    if !has_conversation_access(&state.db, conversation_id, user_id).await? {
         return Err(AppError::Forbidden);
     }
 
@@ -402,9 +426,7 @@ async fn create_or_send(
             .ok_or_else(|| AppError::NotFound)?;
         let _ = conv;
         // membership check
-        let is_member: i64 = sqlx::query("SELECT COUNT(*) as c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-            .bind(cid).bind(&auth.0.sub).fetch_one(&state.db).await?.try_get("c").unwrap_or(0);
-        if is_member == 0 {
+        if !has_conversation_access(&state.db, cid, &auth.0.sub).await? {
             return Err(AppError::Forbidden);
         }
         // create message
@@ -522,9 +544,7 @@ async fn send_to_conv(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let is_member: i64 = sqlx::query("SELECT COUNT(*) as c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-        .bind(&conv_id).bind(&auth.0.sub).fetch_one(&state.db).await?.try_get("c").unwrap_or(0);
-    if is_member == 0 {
+    if !has_conversation_access(&state.db, &conv_id, &auth.0.sub).await? {
         return Err(AppError::Forbidden);
     }
     let msg_json = insert_and_load_message(&state, &conv_id, &auth.0.sub, &b, None).await?;
@@ -635,7 +655,8 @@ async fn conversation_with_members(
 #[cfg(test)]
 mod tests {
     use super::{
-        direct_pair_key, direct_recipient_ids, parse_message_cursor,
+        batch_conversation_access_predicate, direct_pair_key, direct_recipient_ids,
+        parse_message_cursor,
     };
     use chrono::SecondsFormat;
 
@@ -677,5 +698,14 @@ mod tests {
         assert!(parse_message_cursor("message-123").is_err());
         assert!(parse_message_cursor("not-a-time~message-123").is_err());
         assert!(parse_message_cursor("2026-11-29T03:04:05Z~").is_err());
+    }
+
+    #[test]
+    fn batch_chat_access_uses_the_students_current_batch() {
+        let predicate = batch_conversation_access_predicate();
+        assert!(predicate.contains("u.\"batchId\"=c.\"batchId\""));
+        assert!(predicate.contains("u.role::text='STUDENT' AND c.type::text='BATCH'"));
+        assert!(predicate.contains("ConversationMember"));
+        assert!(predicate.contains("u.role::text<>'STUDENT' OR c.type::text<>'BATCH'"));
     }
 }

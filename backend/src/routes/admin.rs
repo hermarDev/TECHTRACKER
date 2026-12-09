@@ -185,7 +185,7 @@ async fn batch_duty_progress(
     date_from: Option<NaiveDate>,
     date_to: Option<NaiveDate>,
 ) -> std::result::Result<Vec<serde_json::Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let query = format!(
         r#"WITH batches AS (
             SELECT id, name FROM "Batch"
             WHERE ($1::text IS NULL OR "coordinatorId"=$1) AND ($2::text IS NULL OR id=$2)
@@ -200,7 +200,7 @@ async fn batch_duty_progress(
         SELECT jsonb_build_object(
             'batchId', b.id, 'batchName', b.name,
             'totalStudents', COUNT(u.id),
-            'completedCount', COUNT(u.id) FILTER (WHERE COALESCE(approved.hours,0) >= u."requiredHours"),
+            'completedCount', COUNT(u.id) FILTER (WHERE COALESCE(approved.hours,0) >= u."requiredHours" AND {COMPLETED_STUDENT_PREDICATE}),
             'avgHours', COALESCE(AVG(COALESCE(approved.hours,0)),0),
             'targetHours', COALESCE((SELECT "requiredPreOjtHours" FROM "SystemConfig" WHERE id='singleton'),100.0)
         )
@@ -210,16 +210,29 @@ async fn batch_duty_progress(
         LEFT JOIN approved ON approved."studentId"=u.id
         GROUP BY b.id, b.name
         HAVING ($3 IS NULL AND $4 IS NULL) OR COUNT(u.id)>0
-        ORDER BY b.name"#,
-    )
-    .bind(coordinator)
-    .bind(filters.batch_id.as_deref())
-    .bind(filters.section.as_deref().filter(|s| !s.is_empty()))
-    .bind(filters.program.as_deref().filter(|s| !s.is_empty()))
-    .bind(date_from)
-    .bind(date_to)
-    .fetch_all(db)
-    .await
+        ORDER BY b.name"#
+    );
+    sqlx::query_scalar(&query)
+        .bind(coordinator)
+        .bind(filters.batch_id.as_deref())
+        .bind(filters.section.as_deref().filter(|s| !s.is_empty()))
+        .bind(filters.program.as_deref().filter(|s| !s.is_empty()))
+        .bind(date_from)
+        .bind(date_to)
+        .fetch_all(db)
+        .await
+}
+
+const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
+
+fn admin_can_assign_student(
+    current_batch_coordinator: Option<&str>,
+    target_batch_coordinator: Option<&str>,
+    admin_id: &str,
+) -> bool {
+    current_batch_coordinator.is_none_or(|coordinator| coordinator == admin_id)
+        && target_batch_coordinator.is_none_or(|coordinator| coordinator == admin_id)
+        && (current_batch_coordinator.is_some() || target_batch_coordinator == Some(admin_id))
 }
 
 fn apply_report_limit(
@@ -613,8 +626,7 @@ async fn students_list(
         .iter()
         .map(|r| r.try_get::<String, _>("id").unwrap_or_default())
         .collect();
-    let completed_map =
-        crate::duty::pre_ojt_completed_map(&state.db, &student_ids).await?;
+    let completed_map = crate::duty::pre_ojt_completed_map(&state.db, &student_ids).await?;
     let mut items: Vec<serde_json::Value> = Vec::new();
     for r in rows {
         let batch_id: Option<String> = r.try_get("batchId").unwrap_or(None);
@@ -691,17 +703,22 @@ async fn students_patch(
             .await?
             .ok_or(AppError::NotFound)?;
     let current_batch: Option<String> = current.try_get("batchId")?;
-    if auth.0.role == "ADMIN" {
-        let batch_id = current_batch.as_deref().ok_or(AppError::Forbidden)?;
-        let coordinator: String =
-            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE")
+    let current_batch_coordinator = if auth.0.role == "ADMIN" {
+        if let Some(batch_id) = current_batch.as_deref() {
+            Some(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE",
+                )
                 .bind(batch_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if coordinator != auth.0.sub {
-            return Err(AppError::Forbidden);
+                .fetch_optional(&mut *tx)
+                .await?,
+            )
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
     let status = body.get("status").and_then(serde_json::Value::as_str);
     if let Some(status) = status {
         if !["PENDING_VERIFICATION", "ACTIVE", "SUSPENDED", "DEACTIVATED"].contains(&status) {
@@ -714,16 +731,30 @@ async fn students_patch(
     if batch_id.is_some_and(|value| !value.is_null() && !value.is_string()) {
         return Err(AppError::BadRequest("Invalid batchId".into()));
     }
-    if let Some(new_batch_id) = batch_id.and_then(serde_json::Value::as_str) {
-        let coordinator: String =
-            sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE")
-                .bind(new_batch_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(AppError::NotFound)?;
-        if auth.0.role == "ADMIN" && coordinator != auth.0.sub {
-            return Err(AppError::Forbidden);
-        }
+    let target_batch_coordinator =
+        if let Some(new_batch_id) = batch_id.and_then(serde_json::Value::as_str) {
+            let target_coordinator: Option<String> =
+                sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE")
+                    .bind(new_batch_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let target_coordinator = target_coordinator.ok_or(AppError::NotFound)?;
+            Some(target_coordinator)
+        } else if batch_id.is_none() {
+            current_batch_coordinator.clone().flatten()
+        } else {
+            None
+        };
+    if auth.0.role == "ADMIN"
+        && !admin_can_assign_student(
+            current_batch_coordinator
+                .as_ref()
+                .and_then(Option::as_deref),
+            target_batch_coordinator.as_deref(),
+            &auth.0.sub,
+        )
+    {
+        return Err(AppError::Forbidden);
     }
     if status.is_none() && program.is_none() && section.is_none() && batch_id.is_none() {
         return Err(AppError::BadRequest(
@@ -767,6 +798,17 @@ async fn students_patch(
         .build()
         .execute(&mut *tx)
         .await?;
+    if let Some(new_batch) = batch_id.and_then(serde_json::Value::as_str) {
+        if current_batch.as_deref() != Some(new_batch) {
+            sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$1 AND c.type::text='BATCH' AND c.\"batchId\" IS DISTINCT FROM $2")
+                .bind(id).bind(new_batch).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text,c.id,$1,NOW() FROM \"Conversation\" c WHERE c.type::text='BATCH' AND c.\"batchId\"=$2 ON CONFLICT DO NOTHING")
+                .bind(id).bind(new_batch).execute(&mut *tx).await?;
+        }
+    } else if batch_id.is_some() && current_batch.is_some() {
+        sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$1 AND c.type::text='BATCH'")
+            .bind(id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"preOjtCompleted\",\"preOjtCompletedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
@@ -1361,7 +1403,7 @@ async fn batches_patch(
 
 #[cfg(test)]
 mod tests {
-    use super::{batch_students, AppError};
+    use super::{admin_can_assign_student, batch_students, AppError, COMPLETED_STUDENT_PREDICATE};
     use serde_json::json;
 
     #[test]
@@ -1372,6 +1414,30 @@ mod tests {
         assert!(matches!(
             batch_students(&json!({"students": vec![json!({}); 501]})),
             Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn dashboard_completion_requires_all_task_assignments_accepted() {
+        assert!(COMPLETED_STUDENT_PREDICATE.contains("TaskAssignment"));
+        assert!(COMPLETED_STUDENT_PREDICATE.contains("ta.\"studentId\"=u.id"));
+        assert!(COMPLETED_STUDENT_PREDICATE.contains("ta.status::text<>'ACCEPTED'"));
+    }
+
+    #[test]
+    fn admin_can_assign_an_unassigned_student_only_to_owned_batch() {
+        assert!(admin_can_assign_student(None, Some("admin-1"), "admin-1"));
+        assert!(!admin_can_assign_student(None, Some("admin-2"), "admin-1"));
+        assert!(!admin_can_assign_student(None, None, "admin-1"));
+        assert!(!admin_can_assign_student(
+            Some("admin-2"),
+            Some("admin-1"),
+            "admin-1"
+        ));
+        assert!(admin_can_assign_student(
+            Some("admin-1"),
+            Some("admin-1"),
+            "admin-1"
         ));
     }
 }
