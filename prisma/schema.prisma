@@ -122,6 +122,8 @@ model User {
   escalationsRaised   EscalationCase[]     @relation("EscalationRaisedBy")
   escalationsStudent  EscalationCase[]     @relation("EscalationStudent")
   escalationsRuled    EscalationCase[]     @relation("EscalationRuledBy")
+
+  @@index([batchId])
 }
 
 model PasswordResetToken {
@@ -238,6 +240,7 @@ model TaskAssignment {
   remarks     TaskRemark[]
 
   @@unique([taskId, studentId])
+  @@index([studentId, status])
 }
 
 model TaskSubmission {
