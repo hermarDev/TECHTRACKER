@@ -2,9 +2,10 @@ use crate::audit::{
     queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
 };
 use crate::auth::{
-    create_opaque_token, hash_password_async, hash_token, is_trusted_proxy, password_hash_cost,
-    sign_session_jwt, verify_password_async, SessionPayload, DUMMY_PASSWORD_HASH,
-    LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST, SESSION_MAX_AGE_SECONDS,
+    cookie_str, create_opaque_token, hash_password_async, hash_token, is_trusted_proxy,
+    password_hash_cost, secure_cookie, sign_session_jwt, verify_password_async, SessionPayload,
+    DUMMY_PASSWORD_HASH, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST,
+    SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -22,25 +23,6 @@ use sqlx::Row;
 use std::net::{IpAddr, SocketAddr};
 use uuid::Uuid;
 use validator::Validate;
-
-pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
-    let expires = if max_age == 0 {
-        "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
-    } else {
-        ""
-    };
-    format!(
-        "techtracker_session={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}{}",
-        token,
-        max_age,
-        expires,
-        if secure { "; Secure" } else { "" }
-    )
-}
-
-fn secure_cookie(config: &crate::config::Config) -> bool {
-    config.is_prod() || config.app_url.starts_with("https://")
-}
 
 fn auth_source_limit(default: i64) -> i64 {
     std::env::var("TECHTRACKER_AUTH_SOURCE_LIMIT")
@@ -737,7 +719,8 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cookie_str, secure_cookie, source_ip};
+    use super::source_ip;
+    use crate::auth::{cookie_str, secure_cookie};
     use axum::http::HeaderMap;
     use std::net::{IpAddr, SocketAddr};
 
