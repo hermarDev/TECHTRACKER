@@ -2,7 +2,7 @@ use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{AllowedMedia, EvidenceStorage};
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
@@ -48,6 +48,7 @@ const TASK_STATUSES: [&str; 5] = [
 ];
 
 const MAX_TASK_ATTACHMENTS: usize = 5;
+const TASK_UPLOAD_BODY_LIMIT_BYTES: usize = 27 * 1024 * 1024;
 
 fn ensure_task_attachment_capacity(uploads: &[(Vec<u8>, &'static str)]) -> Result<()> {
     if uploads.len() >= MAX_TASK_ATTACHMENTS {
@@ -83,11 +84,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/config/task-options", patch(options_patch))
         .route("/api/tasks", get(list).post(create))
         .route("/api/tasks/batchmates", get(batchmates))
-        .route("/api/tasks/self", post(create_self))
+        .route(
+            "/api/tasks/self",
+            post(create_self).layer(DefaultBodyLimit::max(TASK_UPLOAD_BODY_LIMIT_BYTES)),
+        )
         .route("/api/tasks/:id", get(get_one))
         .route("/api/tasks/:id/confirm", post(confirm_self_task))
         .route("/api/tasks/:id/start", post(start))
-        .route("/api/tasks/:id/submit", post(submit))
+        .route(
+            "/api/tasks/:id/submit",
+            post(submit).layer(DefaultBodyLimit::max(TASK_UPLOAD_BODY_LIMIT_BYTES)),
+        )
         .route("/api/tasks/:id/review", post(review))
 }
 
@@ -1270,8 +1277,19 @@ async fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS};
+    use super::{
+        ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS,
+        TASK_UPLOAD_BODY_LIMIT_BYTES,
+    };
     use crate::error::AppError;
+    use crate::storage::MAX_UPLOAD_BYTES;
+
+    #[test]
+    fn task_upload_body_limit_covers_five_max_attachments() {
+        let max_combined_files = MAX_TASK_ATTACHMENTS * MAX_UPLOAD_BYTES;
+        assert!(TASK_UPLOAD_BODY_LIMIT_BYTES > max_combined_files);
+        assert_eq!(TASK_UPLOAD_BODY_LIMIT_BYTES, 27 * 1024 * 1024);
+    }
 
     #[test]
     fn task_upload_allows_five_attachments_and_rejects_the_sixth() {
