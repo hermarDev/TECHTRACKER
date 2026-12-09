@@ -119,8 +119,7 @@ async fn list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let rows = data_query
         .push(" ORDER BY i.\"createdAt\" DESC LIMIT ")
         .push_bind(ps)
@@ -131,48 +130,47 @@ async fn list(
         .await?;
     let inspection_ids: Vec<String> = rows
         .iter()
-        .map(|r| r.try_get::<String, _>("id").unwrap_or_default())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let room_ids: Vec<String> = rows
         .iter()
-        .map(|r| r.try_get::<String, _>("roomId").unwrap_or_default())
-        .collect();
+        .map(|r| r.try_get::<String, _>("roomId"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let inspector_ids: Vec<String> = rows
         .iter()
-        .map(|r| r.try_get::<String, _>("inspectorId").unwrap_or_default())
-        .collect();
+        .map(|r| r.try_get::<String, _>("inspectorId"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     let mut items_by_inspection: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for it in sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) ORDER BY id ASC")
         .bind(&inspection_ids).fetch_all(&state.db).await?
     {
-        let inspection_id: String = it.try_get("inspectionId").unwrap_or_default();
-        items_by_inspection.entry(inspection_id).or_default().push(json!({
-            "id": it.try_get::<String,_>("id").unwrap_or_default(),
-            "inspectionId": it.try_get::<String,_>("inspectionId").unwrap_or_default(),
-            "unitId": it.try_get::<String,_>("unitId").unwrap_or_default(),
-            "condition": it.try_get::<String,_>("condition").unwrap_or_default(),
-            "remarks": it.try_get::<Option<String>,_>("remarks").unwrap_or(None),
-            "photoKey": it.try_get::<Option<String>,_>("photoKey").unwrap_or(None),
-        }));
+        let inspection_id: String = it.try_get("inspectionId")?;
+        items_by_inspection
+            .entry(inspection_id)
+            .or_default()
+            .push(inspection_item_json(&it)?);
     }
     let mut rooms_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
     for rm in sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id = ANY($1)")
         .bind(&room_ids).fetch_all(&state.db).await?
     {
-        let id: String = rm.try_get("id").unwrap_or_default();
-        rooms_by_id.insert(id.clone(), json!({
-            "id": id,
-            "name": rm.try_get::<String,_>("name").unwrap_or_default(),
-            "building": rm.try_get::<String,_>("building").unwrap_or_default(),
-            "capacity": rm.try_get::<i32,_>("capacity").unwrap_or(40),
-            "isActive": rm.try_get::<bool,_>("isActive").unwrap_or(true),
-            "assignedAdminId": rm.try_get::<Option<String>,_>("assignedAdminId").unwrap_or(None),
-            "assignedStudentId": rm.try_get::<Option<String>,_>("assignedStudentId").unwrap_or(None),
-            "createdAt": rm.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        }));
+        let id: String = rm.try_get("id")?;
+        rooms_by_id.insert(
+            id.clone(),
+            json!({
+                "id": id,
+                "name": rm.try_get::<String, _>("name")?,
+                "building": rm.try_get::<String, _>("building")?,
+                "capacity": rm.try_get::<i32, _>("capacity")?,
+                "isActive": rm.try_get::<bool, _>("isActive")?,
+                "assignedAdminId": rm.try_get::<Option<String>, _>("assignedAdminId")?,
+                "assignedStudentId": rm.try_get::<Option<String>, _>("assignedStudentId")?,
+                "createdAt": rm.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+            }),
+        );
     }
     let mut inspectors_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
@@ -181,36 +179,36 @@ async fn list(
         .fetch_all(&state.db)
         .await?
     {
-        let id: String = u.try_get("id").unwrap_or_default();
+        let id: String = u.try_get("id")?;
         inspectors_by_id.insert(
             id.clone(),
             json!({
                 "id": id,
-                "fullName": u.try_get::<String,_>("fullName").unwrap_or_default(),
-                "email": u.try_get::<String,_>("email").unwrap_or_default(),
+                "fullName": u.try_get::<String, _>("fullName")?,
+                "email": u.try_get::<String, _>("email")?,
             }),
         );
     }
 
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(rows.len());
     for r in rows {
         let iid: String = r.try_get("id")?;
-        let room_id: String = r.try_get("roomId").unwrap_or_default();
-        let inspector_id: String = r.try_get("inspectorId").unwrap_or_default();
+        let room_id: String = r.try_get("roomId")?;
+        let inspector_id: String = r.try_get("inspectorId")?;
         let items_json = items_by_inspection.get(&iid).cloned().unwrap_or_default();
         let room_json = rooms_by_id.get(&room_id).cloned();
         let inspector_json = inspectors_by_id.get(&inspector_id).cloned();
         items.push(json!({
             "id": iid,
-            "roomId": r.try_get::<String,_>("roomId").unwrap_or_default(),
+            "roomId": room_id,
             "room": room_json,
-            "inspectorId": r.try_get::<String,_>("inspectorId").unwrap_or_default(),
+            "inspectorId": inspector_id,
             "inspector": inspector_json,
-            "status": r.try_get::<String,_>("status").unwrap_or_default(),
-            "summaryNote": r.try_get::<Option<String>,_>("summaryNote").unwrap_or(None),
-            "reviewedById": r.try_get::<Option<String>,_>("reviewedById").unwrap_or(None),
-            "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+            "status": r.try_get::<String, _>("status")?,
+            "summaryNote": r.try_get::<Option<String>, _>("summaryNote")?,
+            "reviewedById": r.try_get::<Option<String>, _>("reviewedById")?,
+            "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
+            "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
             "items": items_json,
         }));
     }
@@ -246,9 +244,9 @@ async fn create(
     .await?
     .ok_or_else(|| AppError::NotFound)?;
     let scope = auth.scope()?;
-    let assigned_admin: Option<String> = room.try_get("assignedAdminId").ok();
-    let assigned_student: Option<String> = room.try_get("assignedStudentId").ok();
-    let is_active: bool = room.try_get("isActive").unwrap_or(false);
+    let assigned_admin: Option<String> = room.try_get("assignedAdminId")?;
+    let assigned_student: Option<String> = room.try_get("assignedStudentId")?;
+    let is_active: bool = room.try_get("isActive")?;
     let allow_open = if scope.role == crate::scope::Role::Student {
         crate::policy::SystemPolicy::load(&state.db)
             .await?
@@ -365,28 +363,32 @@ async fn create(
     // fetch created
     let insp = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&iid).fetch_one(&state.db).await?;
     let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&iid).fetch_all(&state.db).await?;
-    let items_json: Vec<serde_json::Value> = items
-        .into_iter()
-        .map(|it| {
-            json!({
-                "id": it.try_get::<String,_>("id").unwrap_or_default(),
-                "inspectionId": it.try_get::<String,_>("inspectionId").unwrap_or_default(),
-                "unitId": it.try_get::<String,_>("unitId").unwrap_or_default(),
-                "condition": it.try_get::<String,_>("condition").unwrap_or_default(),
-                "remarks": it.try_get::<Option<String>,_>("remarks").unwrap_or(None),
-                "photoKey": it.try_get::<Option<String>,_>("photoKey").unwrap_or(None),
-            })
-        })
-        .collect();
+    let items_json = items
+        .iter()
+        .map(inspection_item_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok((StatusCode::CREATED, Json(json!({"inspection": {
-        "id": insp.try_get::<String,_>("id").unwrap_or_default(),
-        "roomId": insp.try_get::<String,_>("roomId").unwrap_or_default(),
-        "inspectorId": insp.try_get::<String,_>("inspectorId").unwrap_or_default(),
-        "status": insp.try_get::<String,_>("status").unwrap_or_default(),
-        "summaryNote": insp.try_get::<Option<String>,_>("summaryNote").unwrap_or(None),
-        "createdAt": insp.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "id": insp.try_get::<String, _>("id")?,
+        "roomId": insp.try_get::<String, _>("roomId")?,
+        "inspectorId": insp.try_get::<String, _>("inspectorId")?,
+        "status": insp.try_get::<String, _>("status")?,
+        "summaryNote": insp.try_get::<Option<String>, _>("summaryNote")?,
+        "createdAt": insp.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
         "items": items_json,
     }}))).into_response())
+}
+
+fn inspection_item_json(
+    it: &impl super::RowGet,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": it.get_str("id")?,
+        "inspectionId": it.get_str("inspectionId")?,
+        "unitId": it.get_str("unitId")?,
+        "condition": it.get_str("condition")?,
+        "remarks": it.get_opt_str("remarks")?,
+        "photoKey": it.get_opt_str("photoKey")?,
+    }))
 }
 
 async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<serde_json::Value>> {
@@ -399,23 +401,23 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
     )
     .fetch_all(&state.db)
     .await?;
-    let accessible_rooms: Vec<_> = rooms
-        .into_iter()
-        .filter(|r| {
-            let assigned_admin: Option<String> = r.try_get("assignedAdminId").ok().flatten();
-            let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
-            scope.can_inspect_room(
-                assigned_admin.as_deref(),
-                assigned_student.as_deref(),
-                true,
-                allow_open,
-            )
-        })
-        .collect();
+    let mut accessible_rooms = Vec::new();
+    for r in rooms {
+        let assigned_admin: Option<String> = r.try_get("assignedAdminId")?;
+        let assigned_student: Option<String> = r.try_get("assignedStudentId")?;
+        if scope.can_inspect_room(
+            assigned_admin.as_deref(),
+            assigned_student.as_deref(),
+            true,
+            allow_open,
+        ) {
+            accessible_rooms.push(r);
+        }
+    }
     let room_ids: Vec<String> = accessible_rooms
         .iter()
-        .filter_map(|r| r.try_get::<String, _>("id").ok())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut units_by_room: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !room_ids.is_empty() {
@@ -424,34 +426,34 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
             .fetch_all(&state.db)
             .await?
         {
-            let room_id: String = u.try_get("roomId").unwrap_or_default();
+            let room_id: String = u.try_get("roomId")?;
             units_by_room.entry(room_id).or_default().push(json!({
-                "id": u.try_get::<String,_>("id").unwrap_or_default(),
-                "unitCode": u.try_get::<String,_>("unitCode").unwrap_or_default(),
-                "condition": u.try_get::<String,_>("condition").unwrap_or_default(),
+                "id": u.try_get::<String, _>("id")?,
+                "unitCode": u.try_get::<String, _>("unitCode")?,
+                "condition": u.try_get::<String, _>("condition")?,
             }));
         }
     }
-    let out: Vec<serde_json::Value> = accessible_rooms
+    let out = accessible_rooms
         .into_iter()
         .map(|r| {
-            let rid: String = r.try_get("id").unwrap_or_default();
-            let assigned_admin: Option<String> = r.try_get("assignedAdminId").ok().flatten();
-            let assigned_student: Option<String> = r.try_get("assignedStudentId").ok().flatten();
+            let rid: String = r.try_get("id")?;
+            let assigned_admin: Option<String> = r.try_get("assignedAdminId")?;
+            let assigned_student: Option<String> = r.try_get("assignedStudentId")?;
             let is_assigned = scope.is_assigned_to_room(
                 assigned_admin.as_deref(),
                 assigned_student.as_deref(),
             );
             let units_json = units_by_room.remove(&rid).unwrap_or_default();
-            json!({
+            Ok::<_, sqlx::Error>(json!({
                 "id": rid,
-                "name": r.try_get::<String,_>("name").unwrap_or_default(),
-                "building": r.try_get::<String,_>("building").unwrap_or_default(),
+                "name": r.try_get::<String, _>("name")?,
+                "building": r.try_get::<String, _>("building")?,
                 "isAssigned": is_assigned,
                 "units": units_json,
-            })
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
         json!({"rooms": out, "allowOpenLabInspections": allow_open}),
     ))
@@ -498,11 +500,11 @@ async fn room_detail(
             "name": room.try_get::<String,_>("name")?,
             "building": room.try_get::<String,_>("building")?,
             "isAssigned": is_assigned,
-            "units": units.into_iter().map(|unit| json!({
-                "id": unit.try_get::<String,_>("id").unwrap_or_default(),
-                "unitCode": unit.try_get::<String,_>("unitCode").unwrap_or_default(),
-                "condition": unit.try_get::<String,_>("condition").unwrap_or_default(),
-            })).collect::<Vec<_>>(),
+            "units": units.into_iter().map(|unit| Ok::<_, sqlx::Error>(json!({
+                "id": unit.try_get::<String, _>("id")?,
+                "unitCode": unit.try_get::<String, _>("unitCode")?,
+                "condition": unit.try_get::<String, _>("condition")?,
+            }))).collect::<std::result::Result<Vec<_>, _>>()?,
         },
         "allowOpenLabInspections": allow_open,
     })))
@@ -532,8 +534,8 @@ async fn export(
     .await?;
     let meta = meta.ok_or(AppError::NotFound)?;
     let inspector_id: String = meta.try_get("inspectorId")?;
-    let assigned_admin: Option<String> = meta.try_get("assignedAdminId").ok();
-    let assigned_student: Option<String> = meta.try_get("assignedStudentId").ok();
+    let assigned_admin: Option<String> = meta.try_get("assignedAdminId")?;
+    let assigned_student: Option<String> = meta.try_get("assignedStudentId")?;
     let scope = auth.scope()?;
     let allowed = scope.can_view_inspection(
         &inspector_id,
@@ -565,24 +567,24 @@ async fn export(
     let item_count = rows.len();
 
     if format == "pdf" {
-        let pdf_rows: Vec<crate::pdf::InspectionSummaryRow> = rows
+        let pdf_rows = rows
             .iter()
-            .map(|row| crate::pdf::InspectionSummaryRow {
-                room: row.try_get("room").unwrap_or_default(),
-                unit_code: row.try_get("unitCode").unwrap_or_default(),
-                condition: row.try_get("condition").unwrap_or_default(),
-                remarks: row
-                    .try_get::<Option<String>, _>("remarks")
-                    .unwrap_or(None)
-                    .unwrap_or_default(),
-                photo_key: row.try_get::<Option<String>, _>("photoKey").unwrap_or(None),
-                inspected_at: row
-                    .try_get::<chrono::DateTime<Utc>, _>("inspectedAt")
-                    .map(|d| d.to_rfc3339())
-                    .unwrap_or_default(),
-                inspector: row.try_get("inspector").unwrap_or_default(),
+            .map(|row| {
+                Ok::<_, sqlx::Error>(crate::pdf::InspectionSummaryRow {
+                    room: row.try_get("room")?,
+                    unit_code: row.try_get("unitCode")?,
+                    condition: row.try_get("condition")?,
+                    remarks: row
+                        .try_get::<Option<String>, _>("remarks")?
+                        .unwrap_or_default(),
+                    photo_key: row.try_get::<Option<String>, _>("photoKey")?,
+                    inspected_at: row
+                        .try_get::<chrono::DateTime<Utc>, _>("inspectedAt")?
+                        .to_rfc3339(),
+                    inspector: row.try_get("inspector")?,
+                })
             })
-            .collect();
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         crate::audit::log_audit_failure(
             write_audit_log(
             &state,
@@ -611,20 +613,17 @@ async fn export(
     if !rows.is_empty() {
         csv.push_str("room,unitCode,condition,remarks,photoKey,inspectedAt,inspector\n");
         for row in &rows {
-            let room: String = row.try_get("room").unwrap_or_default();
-            let unit_code: String = row.try_get("unitCode").unwrap_or_default();
-            let condition: String = row.try_get("condition").unwrap_or_default();
+            let room: String = row.try_get("room")?;
+            let unit_code: String = row.try_get("unitCode")?;
+            let condition: String = row.try_get("condition")?;
             let remarks: String = row
-                .try_get::<Option<String>, _>("remarks")
-                .unwrap_or(None)
+                .try_get::<Option<String>, _>("remarks")?
                 .unwrap_or_default();
             let photo_key: String = row
-                .try_get::<Option<String>, _>("photoKey")
-                .unwrap_or(None)
+                .try_get::<Option<String>, _>("photoKey")?
                 .unwrap_or_default();
-            let inspected_at: chrono::DateTime<Utc> =
-                row.try_get("inspectedAt").unwrap_or_else(|_| Utc::now());
-            let inspector: String = row.try_get("inspector").unwrap_or_default();
+            let inspected_at: chrono::DateTime<Utc> = row.try_get("inspectedAt")?;
+            let inspector: String = row.try_get("inspector")?;
             csv.push_str(&format!(
                 "{},{},{},{},{},{},{}\n",
                 super::csv_cell(&room),
@@ -684,8 +683,8 @@ async fn detail(
     .ok_or(AppError::NotFound)?;
 
     let inspector_id: String = row.try_get("inspectorId")?;
-    let assigned_admin: Option<String> = row.try_get("assignedAdminId").ok();
-    let assigned_student: Option<String> = row.try_get("assignedStudentId").ok();
+    let assigned_admin: Option<String> = row.try_get("assignedAdminId")?;
+    let assigned_student: Option<String> = row.try_get("assignedStudentId")?;
 
     let scope = auth.scope()?;
     if !scope.can_view_inspection(
@@ -712,25 +711,25 @@ async fn detail(
     .fetch_all(&state.db)
     .await?;
 
-    let items_json: Vec<serde_json::Value> = items
+    let items_json = items
         .into_iter()
         .map(|it| {
-            let photo_key: Option<String> = it.try_get("photoKey").unwrap_or(None);
+            let photo_key: Option<String> = it.try_get("photoKey")?;
             let photo_url = photo_key.as_ref().map(|k| format!("/api/files/{k}"));
-            json!({
-                "id": it.try_get::<String, _>("id").unwrap_or_default(),
-                "unitId": it.try_get::<String, _>("unitId").unwrap_or_default(),
-                "unitCode": it.try_get::<String, _>("unitCode").unwrap_or_default(),
-                "condition": it.try_get::<String, _>("condition").unwrap_or_default(),
-                "remarks": it.try_get::<Option<String>, _>("remarks").unwrap_or(None),
+            Ok::<_, sqlx::Error>(json!({
+                "id": it.try_get::<String, _>("id")?,
+                "unitId": it.try_get::<String, _>("unitId")?,
+                "unitCode": it.try_get::<String, _>("unitCode")?,
+                "condition": it.try_get::<String, _>("condition")?,
+                "remarks": it.try_get::<Option<String>, _>("remarks")?,
                 "photoKey": photo_key,
                 "photoUrl": photo_url,
-            })
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    let reviewed_by_id: Option<String> = row.try_get("reviewedById").unwrap_or(None);
-    let reviewer_name: Option<String> = row.try_get("reviewerName").unwrap_or(None);
+    let reviewed_by_id: Option<String> = row.try_get("reviewedById")?;
+    let reviewer_name: Option<String> = row.try_get("reviewerName")?;
     let reviewed_by = reviewed_by_id.as_ref().map(|rid| {
         json!({
             "id": rid,
@@ -744,9 +743,9 @@ async fn detail(
             "roomId": row.try_get::<String, _>("roomId")?,
             "inspectorId": inspector_id,
             "status": row.try_get::<String, _>("status")?,
-            "summaryNote": row.try_get::<Option<String>, _>("summaryNote").unwrap_or(None),
+            "summaryNote": row.try_get::<Option<String>, _>("summaryNote")?,
             "reviewedById": reviewed_by_id,
-            "reviewedAt": row.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
+            "reviewedAt": row.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
             "createdAt": row.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
             "canReview": can_review,
             "room": {
@@ -780,7 +779,7 @@ async fn review(
     .await?
     .ok_or(AppError::NotFound)?;
     let status: String = insp.try_get("status")?;
-    let assigned_admin: Option<String> = insp.try_get("assignedAdminId").ok();
+    let assigned_admin: Option<String> = insp.try_get("assignedAdminId")?;
     if !scope.can_review_inspection(assigned_admin.as_deref()) {
         return Err(AppError::Forbidden);
     }
@@ -810,31 +809,22 @@ async fn review(
     );
     let updated = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await?;
-    let items_json: Vec<serde_json::Value> = items
-        .into_iter()
-        .map(|it| {
-            json!({
-                "id": it.try_get::<String,_>("id").unwrap_or_default(),
-                "inspectionId": it.try_get::<String,_>("inspectionId").unwrap_or_default(),
-                "unitId": it.try_get::<String,_>("unitId").unwrap_or_default(),
-                "condition": it.try_get::<String,_>("condition").unwrap_or_default(),
-                "remarks": it.try_get::<Option<String>,_>("remarks").unwrap_or(None),
-                "photoKey": it.try_get::<Option<String>,_>("photoKey").unwrap_or(None),
-            })
-        })
-        .collect();
+    let items_json = items
+        .iter()
+        .map(inspection_item_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let room_id: String = updated.try_get("roomId")?;
     let room = sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id=$1")
         .bind(&room_id).fetch_one(&state.db).await?;
     Ok(Json(json!({"inspection": {
-        "id": updated.try_get::<String,_>("id").unwrap_or_default(),
-        "roomId": updated.try_get::<String,_>("roomId").unwrap_or_default(),
-        "inspectorId": updated.try_get::<String,_>("inspectorId").unwrap_or_default(),
-        "status": updated.try_get::<String,_>("status").unwrap_or_default(),
-        "summaryNote": updated.try_get::<Option<String>,_>("summaryNote").unwrap_or(None),
-        "reviewedById": updated.try_get::<Option<String>,_>("reviewedById").unwrap_or(None),
-        "reviewedAt": updated.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": updated.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "id": updated.try_get::<String, _>("id")?,
+        "roomId": updated.try_get::<String, _>("roomId")?,
+        "inspectorId": updated.try_get::<String, _>("inspectorId")?,
+        "status": updated.try_get::<String, _>("status")?,
+        "summaryNote": updated.try_get::<Option<String>, _>("summaryNote")?,
+        "reviewedById": updated.try_get::<Option<String>, _>("reviewedById")?,
+        "reviewedAt": updated.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": updated.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
         "items": items_json,
         "room": {
             "id": room.try_get::<String,_>("id")?,

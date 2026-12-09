@@ -9,7 +9,6 @@ use crate::validation::is_valid_password_length;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -72,22 +71,29 @@ async fn get_profile(
     let row = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz FROM \"User\" WHERE id=$1")
         .bind(&auth.0.sub).fetch_optional(&state.db).await?
         .ok_or(AppError::NotFound)?;
-    let user = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "email": row.try_get::<String,_>("email").unwrap_or_default(),
-        "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-        "role": row.try_get::<String,_>("role").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-        "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
-        "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
-        "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "batchId": row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-        "requiredHours": row.try_get::<f64,_>("requiredHours").unwrap_or(100.0),
-        "mustChangePassword": auth.must_change_password(),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    });
+    let user = profile_row_json(&row, auth.must_change_password())?;
     Ok(Json(json!({"user": user})))
+}
+
+fn profile_row_json(
+    row: &impl super::RowGet,
+    must_change_password: bool,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "email": row.get_str("email")?,
+        "fullName": row.get_str("fullName")?,
+        "role": row.get_str("role")?,
+        "status": row.get_str("status")?,
+        "studentIdNo": row.get_opt_str("studentIdNo")?,
+        "program": row.get_opt_str("program")?,
+        "section": row.get_opt_str("section")?,
+        "phone": row.get_opt_str("phone")?,
+        "batchId": row.get_opt_str("batchId")?,
+        "requiredHours": row.get_f64("requiredHours")?,
+        "mustChangePassword": must_change_password,
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+    }))
 }
 
 async fn update_profile(
@@ -162,12 +168,12 @@ async fn update_profile(
             .fetch_one(&state.db)
             .await?;
     let user = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "email": row.try_get::<String,_>("email").unwrap_or_default(),
-        "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-        "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
-        "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
+        "id": row.try_get::<String, _>("id")?,
+        "email": row.try_get::<String, _>("email")?,
+        "fullName": row.try_get::<String, _>("fullName")?,
+        "phone": row.try_get::<Option<String>, _>("phone")?,
+        "program": row.try_get::<Option<String>, _>("program")?,
+        "section": row.try_get::<Option<String>, _>("section")?,
     });
     crate::audit::log_audit_failure(
         write_audit_log(

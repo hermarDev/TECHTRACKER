@@ -319,12 +319,11 @@ async fn reports(
                 .build()
                 .fetch_one(&state.db)
                 .await?
-                .try_get("c")
-                .unwrap_or(0);
+                .try_get("c")?;
             data_query.push(" ORDER BY a.\"createdAt\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?),
+                report_rows(data_query.build().fetch_all(&state.db).await?)?,
                 total,
             )
         }
@@ -343,12 +342,11 @@ async fn reports(
                 .build()
                 .fetch_one(&state.db)
                 .await?
-                .try_get("c")
-                .unwrap_or(0);
+                .try_get("c")?;
             data_query.push(" ORDER BY r.name ASC, u.\"unitCode\" ASC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?),
+                report_rows(data_query.build().fetch_all(&state.db).await?)?,
                 total,
             )
         }
@@ -405,12 +403,11 @@ async fn reports(
                 .build()
                 .fetch_one(&state.db)
                 .await?
-                .try_get("c")
-                .unwrap_or(0);
+                .try_get("c")?;
             data_query.push(" ORDER BY a.\"shiftDate\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?),
+                report_rows(data_query.build().fetch_all(&state.db).await?)?,
                 total,
             )
         }
@@ -447,12 +444,11 @@ async fn reports(
                 .build()
                 .fetch_one(&state.db)
                 .await?
-                .try_get("c")
-                .unwrap_or(0);
+                .try_get("c")?;
             data_query.push(" ORDER BY a.\"shiftDate\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?),
+                report_rows(data_query.build().fetch_all(&state.db).await?)?,
                 total,
             )
         }
@@ -556,12 +552,17 @@ async fn generate_operational_report_pdf_async(
     .map_err(|error| AppError::Internal(error.to_string()))
 }
 
-fn report_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Vec<String>> {
+fn report_rows(
+    rows: Vec<sqlx::postgres::PgRow>,
+) -> std::result::Result<Vec<Vec<String>>, sqlx::Error> {
     rows.into_iter()
         .map(|row| {
             ["batch", "section", "metric", "value", "label"]
                 .iter()
-                .map(|key| row.try_get::<String, _>(*key).unwrap_or_default())
+                .map(|key| {
+                    row.try_get::<Option<String>, _>(*key)
+                        .map(Option::unwrap_or_default)
+                })
                 .collect()
         })
         .collect()
@@ -628,8 +629,7 @@ async fn students_list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let rows = data_query
         .push(" ORDER BY u.\"fullName\" ASC LIMIT ")
         .push_bind(ps)
@@ -640,30 +640,14 @@ async fn students_list(
         .await?;
     let student_ids: Vec<String> = rows
         .iter()
-        .map(|r| r.try_get::<String, _>("id").unwrap_or_default())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let completed_map = crate::duty::pre_ojt_completed_map(&state.db, &student_ids).await?;
-    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut items: Vec<serde_json::Value> = Vec::with_capacity(rows.len());
     for r in rows {
-        let batch_id: Option<String> = r.try_get("batchId").unwrap_or(None);
-        let batch = batch_id.as_ref().map(|id| json!({"id": id, "name": r.try_get::<Option<String>,_>("batchName").unwrap_or(None), "section": r.try_get::<Option<String>,_>("batchSection").unwrap_or(None)}));
         let student_id: String = r.try_get("id")?;
-        let required_hours: f64 = r.try_get("requiredHours").unwrap_or(100.0);
         let completed = completed_map.get(&student_id).copied().unwrap_or(false);
-        items.push(json!({
-            "id": student_id,
-            "email": r.try_get::<String,_>("email").unwrap_or_default(),
-            "fullName": r.try_get::<String,_>("fullName").unwrap_or_default(),
-            "studentIdNo": r.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-            "program": r.try_get::<Option<String>,_>("program").unwrap_or(None),
-            "section": r.try_get::<Option<String>,_>("section").unwrap_or(None),
-            "status": r.try_get::<String,_>("status").unwrap_or_default(),
-            "batchId": batch_id,
-            "requiredHours": required_hours,
-            "preOjtCompleted": completed,
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "batch": batch,
-        }));
+        items.push(student_list_row_json(&r, completed)?);
     }
     Ok(Json(
         json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
@@ -833,23 +817,54 @@ async fn students_patch(
     ))
 }
 
+fn student_list_row_json(
+    r: &impl super::RowGet,
+    pre_ojt_completed: bool,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let batch_id = r.get_opt_str("batchId")?;
+    let batch = batch_id
+        .as_ref()
+        .map(|id| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": id,
+                "name": r.get_opt_str("batchName")?,
+                "section": r.get_opt_str("batchSection")?,
+            }))
+        })
+        .transpose()?;
+    Ok(json!({
+        "id": r.get_str("id")?,
+        "email": r.get_str("email")?,
+        "fullName": r.get_str("fullName")?,
+        "studentIdNo": r.get_opt_str("studentIdNo")?,
+        "program": r.get_opt_str("program")?,
+        "section": r.get_opt_str("section")?,
+        "status": r.get_str("status")?,
+        "batchId": batch_id,
+        "requiredHours": r.get_f64("requiredHours")?,
+        "preOjtCompleted": pre_ojt_completed,
+        "createdAt": r.get_dt("createdAt")?.to_rfc3339(),
+        "batch": batch,
+    }))
+}
+
 async fn student_json(db: &sqlx::PgPool, row: &sqlx::postgres::PgRow) -> Result<serde_json::Value> {
     let id: String = row.try_get("id")?;
-    let required_hours: f64 = row.try_get("requiredHours").unwrap_or(100.0);
+    let required_hours: f64 = row.try_get("requiredHours")?;
     let mut value = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "email": row.try_get::<String,_>("email").unwrap_or_default(),
-        "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-        "role": row.try_get::<String,_>("role").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-        "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
-        "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
-        "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "batchId": row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-        "requiredHours": row.try_get::<f64,_>("requiredHours").unwrap_or(100.0),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "id": id,
+        "email": row.try_get::<String, _>("email")?,
+        "fullName": row.try_get::<String, _>("fullName")?,
+        "role": row.try_get::<String, _>("role")?,
+        "status": row.try_get::<String, _>("status")?,
+        "studentIdNo": row.try_get::<Option<String>, _>("studentIdNo")?,
+        "program": row.try_get::<Option<String>, _>("program")?,
+        "section": row.try_get::<Option<String>, _>("section")?,
+        "phone": row.try_get::<Option<String>, _>("phone")?,
+        "batchId": row.try_get::<Option<String>, _>("batchId")?,
+        "requiredHours": required_hours,
+        "createdAt": row.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+        "updatedAt": row.try_get::<chrono::DateTime<Utc>, _>("updatedAt")?.to_rfc3339(),
     });
     value["preOjtCompleted"] =
         json!(crate::duty::is_pre_ojt_completed(db, &id, required_hours).await?);
@@ -915,8 +930,7 @@ async fn batches_list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let rows = data_query
         .push(" ORDER BY \"createdAt\" DESC LIMIT ")
         .push_bind(ps)
@@ -927,12 +941,12 @@ async fn batches_list(
         .await?;
     let batch_ids: Vec<String> = rows
         .iter()
-        .filter_map(|r| r.try_get::<String, _>("id").ok())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let coord_ids: Vec<String> = rows
         .iter()
-        .filter_map(|r| r.try_get::<String, _>("coordinatorId").ok())
-        .collect();
+        .map(|r| r.try_get::<String, _>("coordinatorId"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut coords_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
     if !coord_ids.is_empty() {
@@ -941,13 +955,13 @@ async fn batches_list(
             .fetch_all(&state.db)
             .await?
         {
-            let id: String = c.try_get("id").unwrap_or_default();
+            let id: String = c.try_get("id")?;
             coords_by_id.insert(
                 id.clone(),
                 json!({
                     "id": id,
-                    "fullName": c.try_get::<String,_>("fullName").unwrap_or_default(),
-                    "email": c.try_get::<String,_>("email").unwrap_or_default(),
+                    "fullName": c.try_get::<String, _>("fullName")?,
+                    "email": c.try_get::<String, _>("email")?,
                 }),
             );
         }
@@ -960,11 +974,11 @@ async fn batches_list(
             .fetch_all(&state.db)
             .await?
         {
-            let bid: String = s.try_get("batchId").unwrap_or_default();
+            let bid: String = s.try_get("batchId")?;
             students_by_batch.entry(bid).or_default().push(json!({
-                "id": s.try_get::<String,_>("id").unwrap_or_default(),
-                "studentIdNo": s.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-                "fullName": s.try_get::<String,_>("fullName").unwrap_or_default(),
+                "id": s.try_get::<String, _>("id")?,
+                "studentIdNo": s.try_get::<Option<String>, _>("studentIdNo")?,
+                "fullName": s.try_get::<String, _>("fullName")?,
             }));
         }
     }
@@ -976,12 +990,12 @@ async fn batches_list(
             .fetch_all(&state.db)
             .await?
         {
-            let batch_id: String = schedule.try_get("batchId").unwrap_or_default();
+            let batch_id: String = schedule.try_get("batchId")?;
             schedules_by_batch.entry(batch_id).or_default().push(json!({
-                "id": schedule.try_get::<String,_>("id").unwrap_or_default(),
-                "label": schedule.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": schedule.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": schedule.try_get::<String,_>("endTime").unwrap_or_default(),
+                "id": schedule.try_get::<String, _>("id")?,
+                "label": schedule.try_get::<String, _>("label")?,
+                "startTime": schedule.try_get::<String, _>("startTime")?,
+                "endTime": schedule.try_get::<String, _>("endTime")?,
             }));
         }
     }
@@ -993,13 +1007,13 @@ async fn batches_list(
         let students = students_by_batch.remove(&batch_id).unwrap_or_default();
         items.push(json!({
             "id": batch_id,
-            "name": r.try_get::<String,_>("name").unwrap_or_default(),
-            "section": r.try_get::<String,_>("section").unwrap_or_default(),
-            "academicYear": r.try_get::<String,_>("academicYear").unwrap_or_default(),
-            "isActive": r.try_get::<bool,_>("isActive").unwrap_or(true),
+            "name": r.try_get::<String, _>("name")?,
+            "section": r.try_get::<String, _>("section")?,
+            "academicYear": r.try_get::<String, _>("academicYear")?,
+            "isActive": r.try_get::<bool, _>("isActive")?,
             "coordinatorId": coordinator_id,
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "updatedAt": r.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+            "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+            "updatedAt": r.try_get::<chrono::DateTime<Utc>, _>("updatedAt")?.to_rfc3339(),
             "coordinator": coordinator,
             "students": students,
             "schedules": schedules_by_batch.remove(&batch_id).unwrap_or_default(),
@@ -1198,7 +1212,7 @@ async fn batches_create(
                 let existing_id = if let Some(existing) = existing.as_ref() {
                     let id: String = existing.try_get("id")?;
                     let role: String = existing.try_get("role")?;
-                    let coord: Option<String> = existing.try_get("coord").unwrap_or(None);
+                    let coord: Option<String> = existing.try_get("coord")?;
                     if role != "STUDENT" {
                         return Err(AppError::Forbidden);
                     }
@@ -1263,7 +1277,7 @@ async fn batches_create(
         let created = sqlx::query("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE id=$1").bind(&batch_id).fetch_one(&state.db).await?;
         return Ok((
             StatusCode::CREATED,
-            Json(json!({"batch": batch_json(&created)})),
+            Json(json!({"batch": batch_json(&created)?})),
         )
             .into_response());
     }
@@ -1310,22 +1324,22 @@ async fn batches_create(
     let created = sqlx::query("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"batch": batch_json(&created)})),
+        Json(json!({"batch": batch_json(&created)?})),
     )
         .into_response())
 }
 
-fn batch_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "name": row.try_get::<String,_>("name").unwrap_or_default(),
-        "section": row.try_get::<String,_>("section").unwrap_or_default(),
-        "academicYear": row.try_get::<String,_>("academicYear").unwrap_or_default(),
-        "isActive": row.try_get::<bool,_>("isActive").unwrap_or(true),
-        "coordinatorId": row.try_get::<String,_>("coordinatorId").unwrap_or_default(),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    })
+fn batch_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "name": row.get_str("name")?,
+        "section": row.get_str("section")?,
+        "academicYear": row.get_str("academicYear")?,
+        "isActive": row.get_bool("isActive")?,
+        "coordinatorId": row.get_str("coordinatorId")?,
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "updatedAt": row.get_dt("updatedAt")?.to_rfc3339(),
+    }))
 }
 
 async fn batches_patch(
@@ -1433,7 +1447,7 @@ async fn batches_patch(
     tx.commit().await?;
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "BATCH_UPDATED", "Batch", &id, json!({"name": b.name, "section": b.section, "academicYear": b.academic_year, "isActive": b.is_active})).await?;
     let updated = sqlx::query("SELECT id,name,section,\"academicYear\",\"isActive\",\"coordinatorId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"batch": batch_json(&updated)})))
+    Ok(Json(json!({"batch": batch_json(&updated)?})))
 }
 
 #[cfg(test)]
@@ -1473,6 +1487,50 @@ mod tests {
             Some("admin-1"),
             Some("admin-1"),
             "admin-1"
+        ));
+    }
+
+    #[test]
+    fn student_and_batch_mappers_preserve_nulls_and_error_on_bad_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use super::{batch_json, student_list_row_json};
+        use chrono::Utc;
+
+        let now = Utc::now();
+        let mut student = MockRow::from_pairs([
+            ("id", MockCol::Str("s1".into())),
+            ("email", MockCol::Str("s@example.com".into())),
+            ("fullName", MockCol::Str("Student".into())),
+            ("studentIdNo", MockCol::OptStr(None)),
+            ("program", MockCol::OptStr(None)),
+            ("section", MockCol::OptStr(None)),
+            ("status", MockCol::Str("ACTIVE".into())),
+            ("batchId", MockCol::OptStr(None)),
+            ("requiredHours", MockCol::F64(100.0)),
+            ("createdAt", MockCol::Dt(now)),
+        ]);
+        assert!(student_list_row_json(&student, true).unwrap()["batch"].is_null());
+        student.remove("requiredHours");
+        assert!(matches!(
+            student_list_row_json(&student, false),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "requiredHours"
+        ));
+
+        let mut batch = MockRow::from_pairs([
+            ("id", MockCol::Str("b1".into())),
+            ("name", MockCol::Str("Batch 1".into())),
+            ("section", MockCol::Str("A".into())),
+            ("academicYear", MockCol::Str("2026".into())),
+            ("isActive", MockCol::Bool(true)),
+            ("coordinatorId", MockCol::Str("c1".into())),
+            ("createdAt", MockCol::Dt(now)),
+            ("updatedAt", MockCol::Dt(now)),
+        ]);
+        assert_eq!(batch_json(&batch).unwrap()["isActive"], true);
+        batch.insert("isActive", MockCol::Str("yes".into()));
+        assert!(matches!(
+            batch_json(&batch),
+            Err(sqlx::Error::ColumnDecode { .. })
         ));
     }
 }

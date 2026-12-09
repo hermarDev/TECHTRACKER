@@ -5,9 +5,8 @@ use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{QueryBuilder, Row};
 
 #[derive(Deserialize, Default)]
@@ -60,29 +59,34 @@ async fn list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let unread: i64 = sqlx::query(
         "SELECT COUNT(*) as c FROM \"Notification\" WHERE \"userId\"=$1 AND \"isRead\"=false",
     )
     .bind(&auth.0.sub)
     .fetch_one(&state.db)
     .await?
-    .try_get("c")
-    .unwrap_or(0);
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| json!({
-        "id": r.try_get::<String,_>("id").unwrap_or_default(),
-        "userId": r.try_get::<String,_>("userId").unwrap_or_default(),
-        "type": r.try_get::<String,_>("type").unwrap_or_default(),
-        "title": r.try_get::<String,_>("title").unwrap_or_default(),
-        "body": r.try_get::<String,_>("body").unwrap_or_default(),
-        "link": r.try_get::<Option<String>,_>("link").unwrap_or(None),
-        "isRead": r.try_get::<bool,_>("isRead").unwrap_or(false),
-        "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    })).collect();
+    .try_get("c")?;
+    let items = rows
+        .iter()
+        .map(notification_row_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
         json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil(), "unread": unread}),
     ))
+}
+
+fn notification_row_json(r: &impl super::RowGet) -> std::result::Result<Value, sqlx::Error> {
+    Ok(json!({
+        "id": r.get_str("id")?,
+        "userId": r.get_str("userId")?,
+        "type": r.get_str("type")?,
+        "title": r.get_str("title")?,
+        "body": r.get_str("body")?,
+        "link": r.get_opt_str("link")?,
+        "isRead": r.get_bool("isRead")?,
+        "createdAt": r.get_dt("createdAt")?.to_rfc3339(),
+    }))
 }
 
 async fn mark_read(
@@ -141,4 +145,31 @@ async fn mark_read(
         "audit write after action",
     );
     Ok(Json(json!({"markedRead": marked})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::row_test_support::{MockCol, MockRow};
+    use super::notification_row_json;
+    use chrono::Utc;
+
+    #[test]
+    fn notification_row_json_preserves_null_link_and_errors_on_bad_columns() {
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("n1".into())),
+            ("userId", MockCol::Str("u1".into())),
+            ("type", MockCol::Str("INFO".into())),
+            ("title", MockCol::Str("Hello".into())),
+            ("body", MockCol::Str("World".into())),
+            ("link", MockCol::OptStr(None)),
+            ("isRead", MockCol::Bool(false)),
+            ("createdAt", MockCol::Dt(Utc::now())),
+        ]);
+        assert!(notification_row_json(&row).unwrap()["link"].is_null());
+        row.remove("isRead");
+        assert!(matches!(
+            notification_row_json(&row),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "isRead"
+        ));
+    }
 }
