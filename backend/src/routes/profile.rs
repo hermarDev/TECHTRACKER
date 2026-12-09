@@ -231,7 +231,7 @@ async fn change_password(
     let cookie = crate::routes::auth::cookie_str(
         &new_token,
         crate::auth::SESSION_MAX_AGE_SECONDS,
-        state.config.is_prod(),
+        crate::routes::auth::secure_cookie(&state.config),
     );
     write_audit_log(
         &state,
@@ -253,6 +253,8 @@ async fn change_password(
 #[cfg(test)]
 mod tests {
     use super::{can_update_student_details, normalize_ph_phone, ProfileUpdateInput};
+    use crate::auth::SESSION_MAX_AGE_SECONDS;
+    use crate::routes::auth::{cookie_str, secure_cookie};
     use crate::validation::is_valid_password_length;
 
     #[test]
@@ -312,5 +314,25 @@ mod tests {
             "ADMIN",
             &ordinary_profile_update
         ));
+    }
+
+    #[test]
+    fn password_change_cookie_secure_flag_matches_env_and_app_url() {
+        let config = |env: &str, app_url: &str| crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: app_url.into(),
+            env: env.into(),
+            mail: None,
+            storage_root: std::path::PathBuf::from(".storage"),
+        };
+        let cookie = |config: &crate::config::Config| {
+            cookie_str("token", SESSION_MAX_AGE_SECONDS, secure_cookie(config))
+        };
+
+        assert!(cookie(&config("development", "https://tracker.example.test")).contains("; Secure"));
+        assert!(!cookie(&config("development", "http://tracker.example.test")).contains("; Secure"));
+        assert!(cookie(&config("production", "http://tracker.example.test")).contains("; Secure"));
+        assert!(cookie(&config("production", "https://tracker.example.test")).contains("; Secure"));
     }
 }

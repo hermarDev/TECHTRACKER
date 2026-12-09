@@ -38,7 +38,7 @@ pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
     )
 }
 
-fn secure_cookie(config: &crate::config::Config) -> bool {
+pub(crate) fn secure_cookie(config: &crate::config::Config) -> bool {
     config.is_prod() || config.app_url.starts_with("https://")
 }
 
