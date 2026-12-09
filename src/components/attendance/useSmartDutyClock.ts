@@ -103,9 +103,12 @@ function manilaMinutes(serverTime: string) {
 
 export function isWithinSchedule(serverTime: string, schedule: Schedule) {
   const minute = manilaMinutes(serverTime);
-  const start = scheduleMinutes(schedule.startTime) - schedule.graceMinutes;
-  const end = scheduleMinutes(schedule.endTime) + schedule.graceMinutes;
-  return start <= minute && minute <= end;
+  const startMin = scheduleMinutes(schedule.startTime);
+  const endMin = scheduleMinutes(schedule.endTime);
+  const start = startMin - schedule.graceMinutes;
+  // Match backend evaluate_time_in_regularity: regular only before start + grace (or start + 1 when grace is 0).
+  const lateCutoff = schedule.graceMinutes > 0 ? startMin + schedule.graceMinutes : startMin + 1;
+  return start <= minute && minute < lateCutoff && minute <= endMin + schedule.graceMinutes;
 }
 
 async function reencodePhoto(file: File) {

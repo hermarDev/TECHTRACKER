@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { FloatingInput } from "@/components/shell/FloatingInput";
 import { PasswordInput } from "@/components/shell/PasswordInput";
-import { useDraftForm } from "@/hooks/useDraftForm";
 
 interface FormState {
   fullName: string;
@@ -21,26 +20,38 @@ interface FormState {
   confirmPassword: string;
 }
 
-const EMPTY_DETAILS = { fullName: "", email: "", studentIdNo: "", program: "", section: "" };
+const DRAFT_STORAGE_KEY = "techtracker-registration-draft";
+const EMPTY_FORM: FormState = {
+  fullName: "",
+  email: "",
+  studentIdNo: "",
+  program: "",
+  section: "",
+  password: "",
+  confirmPassword: "",
+};
 
 
 export default function RegisterPage() {
   const hydrated = React.useSyncExternalStore(() => () => {}, () => true, () => false);
-  const draft = useDraftForm("techtracker-registration-draft", EMPTY_DETAILS);
-  const [password, setPassword] = React.useState("");
-  const [confirmPassword, setConfirmPassword] = React.useState("");
-  const form: FormState = { ...draft.values, password, confirmPassword };
+  const [form, setForm] = React.useState<FormState>(EMPTY_FORM);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [registeredEmail, setRegisteredEmail] = React.useState<string | null>(null);
   const [emailError, setEmailError] = React.useState<string | null>(null);
 
+  // Clear any legacy draft left on shared lab workstations; never persist registration PII to localStorage.
+  React.useEffect(() => {
+    try {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore blocked localStorage
+    }
+  }, []);
 
   const update = (field: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
-    if (field === "password") setPassword(value);
-    else if (field === "confirmPassword") setConfirmPassword(value);
-    else draft.setValues({ [field]: value });
+    setForm((prev) => ({ ...prev, [field]: value }));
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -64,9 +75,7 @@ export default function RegisterPage() {
       }
 
       setRegisteredEmail(form.email.trim().toLowerCase());
-      draft.resetAll();
-      setPassword("");
-      setConfirmPassword("");
+      setForm(EMPTY_FORM);
       toast.success("Registration received. Check your email for the verification link.");
     } catch {
       const message = "Network error. Please check your connection and try again.";
