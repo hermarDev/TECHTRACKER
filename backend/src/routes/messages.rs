@@ -1,6 +1,7 @@
 use crate::audit::write_audit_log;
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::CONVERSATION_ACCESS_PREDICATE;
 use crate::state::AppState;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -65,18 +66,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/messages/:conversation_id", post(send_to_conv))
 }
 
-fn batch_conversation_access_predicate() -> &'static str {
-    "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=u.id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))"
-}
-
 async fn has_conversation_access(
     db: &sqlx::PgPool,
     conversation_id: &str,
     user_id: &str,
 ) -> Result<bool> {
     let query = format!(
-        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.id=$2 WHERE c.id=$1 AND {})",
-        batch_conversation_access_predicate()
+        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.id=$2 WHERE c.id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
     );
     Ok(sqlx::query_scalar(&query)
         .bind(conversation_id)
@@ -138,28 +134,23 @@ async fn list(
     }
     let page_size = page_size.min(50);
     let skip = page.saturating_sub(1).saturating_mul(page_size);
-    sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text,c.id,u.id,NOW() FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 AND u.role::text='STUDENT' AND u.\"batchId\"=c.\"batchId\" WHERE c.type::text='BATCH' ON CONFLICT DO NOTHING")
-        .bind(&auth.0.sub)
-        .execute(&state.db)
-        .await?;
     // conversations where user is member, paginated independently of the message window
-    let access_predicate = batch_conversation_access_predicate();
-    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {access_predicate}");
+    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE}");
     let total: i64 = sqlx::query(&total_query)
         .bind(&auth.0.sub)
         .fetch_one(&state.db)
         .await?
         .try_get("c")?;
-    let conv_query = format!("SELECT c.id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {access_predicate} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
+    let conv_query = format!("SELECT c.id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
     let convs = sqlx::query(&conv_query)
         .bind(&auth.0.sub)
         .bind(page_size)
         .bind(skip)
         .fetch_all(&state.db)
         .await?;
-    let conv_ids: Vec<String> = convs
+    let conv_ids: Vec<&str> = convs
         .iter()
-        .map(|c| c.try_get::<String, _>("id"))
+        .map(|c| c.try_get::<&str, _>("id"))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let batch_ids: Vec<String> = convs
         .iter()
@@ -171,9 +162,7 @@ async fn list(
 
     let mut members_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for m in sqlx::query("SELECT cm.id,cm.\"conversationId\",cm.\"userId\",cm.\"joinedAt\"::timestamptz,u.\"fullName\",u.email,u.role::text FROM \"ConversationMember\" cm JOIN \"User\" u ON cm.\"userId\"=u.id WHERE cm.\"conversationId\" = ANY($1)")
-        .bind(&conv_ids).fetch_all(&state.db).await?
-    {
+    for m in conversation_members(&state.db, &conv_ids).await? {
         let cid: String = m.try_get("conversationId")?;
         members_by_conv
             .entry(cid)
@@ -566,7 +555,7 @@ async fn insert_and_load_message(
         &mid,
         json!({"conversationId": conv_id}),
     ).await,
-        "audit write after action",
+        "send message",
     );
 
     let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1").bind(&mid).fetch_one(&state.db).await?;
@@ -616,6 +605,32 @@ fn conversation_member_json(
     Ok(member)
 }
 
+async fn conversation_members(
+    db: &sqlx::PgPool,
+    ids: &[&str],
+) -> Result<Vec<sqlx::postgres::PgRow>> {
+    // Derived members need stable response metadata even without a stored membership.
+    let query = format!(
+        r#"SELECT COALESCE(cm.id, c.id || ':' || u.id) AS id,
+                  c.id AS "conversationId", u.id AS "userId",
+                  COALESCE(cm."joinedAt", GREATEST(c."createdAt", u."createdAt"))::timestamptz AS "joinedAt",
+                  u."fullName", u.email, u.role::text
+           FROM "Conversation" c
+           JOIN LATERAL (
+               SELECT stored."userId" FROM "ConversationMember" stored
+               WHERE stored."conversationId" = c.id
+               UNION
+               SELECT student.id FROM "User" student
+               WHERE c.type::text = 'BATCH' AND student."batchId" = c."batchId"
+                 AND student.role::text = 'STUDENT'
+           ) candidate ON true
+           JOIN "User" u ON u.id = candidate."userId"
+           LEFT JOIN "ConversationMember" cm ON cm."conversationId" = c.id AND cm."userId" = u.id
+           WHERE c.id = ANY($1) AND {CONVERSATION_ACCESS_PREDICATE}"#
+    );
+    Ok(sqlx::query(&query).bind(ids).fetch_all(db).await?)
+}
+
 async fn conversation_with_members(
     state: &AppState,
     id: &str,
@@ -624,8 +639,7 @@ async fn conversation_with_members(
 ) -> Result<serde_json::Value> {
     let row = sqlx::query("SELECT id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
-    let members = sqlx::query("SELECT cm.id,cm.\"conversationId\",cm.\"userId\",cm.\"joinedAt\"::timestamptz,u.\"fullName\",u.email,u.role::text FROM \"ConversationMember\" cm JOIN \"User\" u ON u.id=cm.\"userId\" WHERE cm.\"conversationId\"=$1")
-        .bind(id).fetch_all(&state.db).await?;
+    let members = conversation_members(&state.db, &[id]).await?;
     let members = members
         .iter()
         .map(|m| conversation_member_json(m, include_member_users))
@@ -665,8 +679,7 @@ async fn conversation_with_members(
 #[cfg(test)]
 mod tests {
     use super::{
-        batch_conversation_access_predicate, direct_pair_key, direct_recipient_ids,
-        parse_message_cursor,
+        direct_pair_key, direct_recipient_ids, parse_message_cursor, CONVERSATION_ACCESS_PREDICATE,
     };
     use chrono::SecondsFormat;
 
@@ -712,7 +725,7 @@ mod tests {
 
     #[test]
     fn batch_chat_access_uses_the_students_current_batch() {
-        let predicate = batch_conversation_access_predicate();
+        let predicate = CONVERSATION_ACCESS_PREDICATE;
         assert!(predicate.contains("u.\"batchId\"=c.\"batchId\""));
         assert!(predicate.contains("u.role::text='STUDENT' AND c.type::text='BATCH'"));
         assert!(predicate.contains("ConversationMember"));

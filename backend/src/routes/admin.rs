@@ -1,3 +1,4 @@
+use crate::duty::COMPLETED_STUDENT_PREDICATE;
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -222,8 +223,6 @@ async fn batch_duty_progress(
         .fetch_all(db)
         .await
 }
-
-const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
 
 fn admin_can_assign_student(
     current_batch_coordinator: Option<&str>,
@@ -456,7 +455,7 @@ async fn reports(
 
     crate::audit::log_audit_failure(
         crate::audit::write_audit_log(&state, Some(&auth.0.sub), "REPORTS_VIEWED", "Report", kind.as_deref().unwrap_or("all"), json!({"type": kind, "filters": {"batchId": q.batch_id, "section": q.section, "program": q.program, "status": q.status, "dateFrom": q.date_from, "dateTo": q.date_to}})).await,
-        "audit write after action",
+        "view reports",
     );
     let safe_kind: String = kind
         .as_deref()
@@ -670,14 +669,14 @@ async fn students_patch(
         let row = sqlx::query("SELECT id,email,status::text,\"batchId\" FROM \"User\" WHERE id=$1 AND role::text='STUDENT'")
             .bind(student_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
         let batch_id: Option<String> = row.try_get("batchId")?;
-        if auth.0.role == "ADMIN" {
+        if let Some(coordinator_id) = scope.coordinator_id() {
             let batch_id = batch_id.as_deref().ok_or(AppError::Forbidden)?;
             let coordinator: String =
                 sqlx::query_scalar("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
                     .bind(batch_id)
                     .fetch_one(&state.db)
                     .await?;
-            if coordinator != auth.0.sub {
+            if coordinator != coordinator_id {
                 return Err(AppError::Forbidden);
             }
         }
@@ -703,22 +702,17 @@ async fn students_patch(
             .await?
             .ok_or(AppError::NotFound)?;
     let current_batch: Option<String> = current.try_get("batchId")?;
-    let current_batch_coordinator = if auth.0.role == "ADMIN" {
-        if let Some(batch_id) = current_batch.as_deref() {
-            Some(
-                sqlx::query_scalar::<_, String>(
-                    "SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE",
-                )
-                .bind(batch_id)
-                .fetch_optional(&mut *tx)
-                .await?,
+    let current_batch_coordinator =
+        if let (Some(_), Some(batch_id)) = (scope.coordinator_id(), current_batch.as_deref()) {
+            sqlx::query_scalar::<_, String>(
+                "SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1 FOR SHARE",
             )
+            .bind(batch_id)
+            .fetch_optional(&mut *tx)
+            .await?
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
     let status = body.get("status").and_then(serde_json::Value::as_str);
     if let Some(status) = status {
         if !["PENDING_VERIFICATION", "ACTIVE", "SUSPENDED", "DEACTIVATED"].contains(&status) {
@@ -728,9 +722,6 @@ async fn students_patch(
     let program = body.get("program").and_then(serde_json::Value::as_str);
     let section = body.get("section").and_then(serde_json::Value::as_str);
     let batch_id = body.get("batchId");
-    if batch_id.is_some_and(|value| !value.is_null() && !value.is_string()) {
-        return Err(AppError::BadRequest("Invalid batchId".into()));
-    }
     let target_batch_coordinator =
         if let Some(new_batch_id) = batch_id.and_then(serde_json::Value::as_str) {
             let target_coordinator: Option<String> =
@@ -741,20 +732,18 @@ async fn students_patch(
             let target_coordinator = target_coordinator.ok_or(AppError::NotFound)?;
             Some(target_coordinator)
         } else if batch_id.is_none() {
-            current_batch_coordinator.clone().flatten()
+            current_batch_coordinator.clone()
         } else {
             None
         };
-    if auth.0.role == "ADMIN"
-        && !admin_can_assign_student(
-            current_batch_coordinator
-                .as_ref()
-                .and_then(Option::as_deref),
+    if let Some(coordinator_id) = scope.coordinator_id() {
+        if !admin_can_assign_student(
+            current_batch_coordinator.as_deref(),
             target_batch_coordinator.as_deref(),
-            &auth.0.sub,
-        )
-    {
-        return Err(AppError::Forbidden);
+            coordinator_id,
+        ) {
+            return Err(AppError::Forbidden);
+        }
     }
     if status.is_none() && program.is_none() && section.is_none() && batch_id.is_none() {
         return Err(AppError::BadRequest(
@@ -783,12 +772,9 @@ async fn students_patch(
             separated.push("section=").push_bind_unseparated(section);
         }
         if let Some(batch_id) = batch_id {
-            separated.push("\"batchId\"=");
-            if batch_id.is_null() {
-                separated.push_unseparated("NULL");
-            } else {
-                separated.push_bind_unseparated(batch_id.as_str().unwrap_or_default());
-            }
+            separated
+                .push("\"batchId\"=")
+                .push_bind_unseparated(batch_id.as_str());
         }
         separated.push_unseparated(", \"updatedAt\"=NOW() WHERE id=");
     }

@@ -422,7 +422,7 @@ async fn login(
                 json!({"email": email, "failedLoginCount": failed_count}),
                 )
                 .await,
-                "audit write after action",
+                "lock account after failed sign-ins",
             );
             return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
         }
@@ -509,7 +509,7 @@ async fn login(
         json!({"email": email, "role": role}),
         )
         .await,
-        "audit write after action",
+        "sign in",
     );
 
     let resp = json!({
@@ -542,7 +542,7 @@ async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Respon
             json!({}),
             )
             .await,
-            "audit write after action",
+            "sign out",
         );
     }
     let cookie = cookie_str("", 0, secure_cookie(&state.config));
@@ -718,7 +718,7 @@ async fn reset_password(
         json!({"via": "RESET_TOKEN"}),
         )
         .await,
-        "audit write after action",
+        "reset password",
     );
     Ok(Json(json!({"message": "Password updated successfully. You can now sign in with your new password."})).into_response())
 }

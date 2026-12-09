@@ -90,7 +90,6 @@ async fn claim_pending_batch(
         WHERE "sentAt" IS NULL AND "attempts" < $1 AND id != ALL($3)
         ORDER BY "createdAt" ASC
         LIMIT $2
-        FOR UPDATE SKIP LOCKED
         "#,
     )
     .bind(OUTBOX_MAX_ATTEMPTS)
@@ -100,6 +99,7 @@ async fn claim_pending_batch(
     .await
 }
 
+// shortcut: single outbox worker with in-memory backoff; add nextAttemptAt column if running multiple backend replicas
 pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
     tokio::spawn(async move {
         let mut next_retry_at = HashMap::<String, Instant>::new();

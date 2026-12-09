@@ -510,6 +510,14 @@ async fn room_detail(
     })))
 }
 
+async fn generate_inspection_pdf_async(
+    rows: Vec<crate::pdf::InspectionSummaryRow>,
+) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || crate::pdf::generate_inspection_pdf(&rows))
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))
+}
+
 async fn export(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -587,17 +595,17 @@ async fn export(
             .collect::<std::result::Result<Vec<_>, _>>()?;
         crate::audit::log_audit_failure(
             write_audit_log(
-            &state,
-            Some(&auth.0.sub),
-            "INSPECTION_EXPORTED",
-            "Inspection",
-            &id,
-            json!({"format": "pdf", "itemCount": item_count}),
+                &state,
+                Some(&auth.0.sub),
+                "INSPECTION_EXPORTED",
+                "Inspection",
+                &id,
+                json!({"format": "pdf", "itemCount": item_count}),
             )
             .await,
-            "audit write after action",
+            "export inspection PDF",
         );
-        let pdf_bytes = crate::pdf::generate_inspection_pdf(&pdf_rows);
+        let pdf_bytes = generate_inspection_pdf_async(pdf_rows).await?;
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/pdf")
@@ -639,14 +647,15 @@ async fn export(
 
     crate::audit::log_audit_failure(
         write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        "INSPECTION_EXPORTED",
-        "Inspection",
-        &id,
-        json!({"format": "csv", "itemCount": item_count}),
-    ).await,
-        "audit write after action",
+            &state,
+            Some(&auth.0.sub),
+            "INSPECTION_EXPORTED",
+            "Inspection",
+            &id,
+            json!({"format": "csv", "itemCount": item_count}),
+        )
+        .await,
+        "export inspection CSV",
     );
 
     Response::builder()
@@ -797,15 +806,15 @@ async fn review(
     }
     crate::audit::log_audit_failure(
         write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        "INSPECTION_REVIEWED",
-        "Inspection",
-        &id,
-        json!({"status": "REVIEWED", "reviewedBy": auth.0.sub}),
+            &state,
+            Some(&auth.0.sub),
+            "INSPECTION_REVIEWED",
+            "Inspection",
+            &id,
+            json!({"status": "REVIEWED", "reviewedBy": auth.0.sub}),
         )
         .await,
-        "audit write after action",
+        "review inspection",
     );
     let updated = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
     let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await?;
@@ -837,4 +846,15 @@ async fn review(
             "createdAt": room.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339(),
         },
     }})))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn inspection_pdf_rendered_on_blocking_pool_has_pdf_header() {
+        let pdf = super::generate_inspection_pdf_async(Vec::new())
+            .await
+            .expect("inspection PDF should render");
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
 }

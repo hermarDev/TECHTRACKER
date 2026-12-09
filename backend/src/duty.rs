@@ -11,6 +11,8 @@ use uuid::Uuid;
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier punch. Take a fresh photo.";
 
+pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
+
 pub struct TimeInInput<'a> {
     pub student_id: &'a str,
     pub batch_id: &'a str,
@@ -286,22 +288,20 @@ pub async fn pre_ojt_completed_map(
     if student_ids.is_empty() {
         return Ok(result);
     }
-    let rows = sqlx::query(
+    let query = format!(
         "SELECT u.id, u.\"requiredHours\" AS required, \
          COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0) AS hours, \
-         EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED') AS pending \
+         {COMPLETED_STUDENT_PREDICATE} AS all_tasks_accepted \
          FROM \"User\" u LEFT JOIN \"AttendanceLog\" a ON a.\"studentId\"=u.id \
          WHERE u.id = ANY($1) GROUP BY u.id",
-    )
-    .bind(student_ids)
-    .fetch_all(db)
-    .await?;
+    );
+    let rows = sqlx::query(&query).bind(student_ids).fetch_all(db).await?;
     for row in rows {
         let id: String = row.try_get("id")?;
-        let required: f64 = row.try_get("required").unwrap_or(100.0);
-        let hours: f64 = row.try_get("hours").unwrap_or(0.0);
-        let pending: bool = row.try_get("pending").unwrap_or(false);
-        result.insert(id, hours >= required && !pending);
+        let required: f64 = row.try_get("required")?;
+        let hours: f64 = row.try_get("hours")?;
+        let all_tasks_accepted: bool = row.try_get("all_tasks_accepted")?;
+        result.insert(id, hours >= required && all_tasks_accepted);
     }
     Ok(result)
 }
@@ -460,7 +460,7 @@ pub async fn time_in(
         &record_id,
         json!({"action": "TIME_IN"}),
     ).await,
-        "audit write after action",
+        "record Time-In",
     );
 
     let row = attendance_row(db, &record_id).await?;
@@ -490,9 +490,9 @@ pub async fn time_out(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    let status: String = existing.try_get("status").unwrap_or_default();
+    let status: String = existing.try_get("status")?;
     require_pending_attendance(&status)?;
-    let time_out_existing: Option<DateTime<Utc>> = existing.try_get("timeOut").ok();
+    let time_out_existing = existing.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
     if time_out_existing.is_some() {
         return Err(AppError::Conflict(
             "This attendance record is already timed out.".into(),
@@ -501,10 +501,10 @@ pub async fn time_out(
     ensure_fresh_photo(&mut tx, input.photo_hash).await?;
     let time_in: DateTime<Utc> = existing.try_get("timeIn")?;
     let photo_in_key: String = existing.try_get("photoInKey")?;
-    let was_irregular: bool = existing.try_get("isIrregular").unwrap_or(false);
+    let was_irregular: bool = existing.try_get("isIrregular")?;
 
     let now = Utc::now();
-    let schedule_id: Option<String> = existing.try_get("scheduleId").unwrap_or(None);
+    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
     let schedule_window = if let Some(sid) = schedule_id {
         let sched = sqlx::query(
             "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE id=$1",
@@ -516,7 +516,7 @@ pub async fn time_out(
             Some((
                 sched.try_get::<String, _>("startTime")?,
                 sched.try_get::<String, _>("endTime")?,
-                sched.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+                sched.try_get::<i32, _>("graceMinutes")?,
             ))
         } else {
             None
@@ -600,7 +600,7 @@ pub async fn time_out(
             json!({"action": "TIME_OUT"}),
         )
         .await,
-        "audit write after action",
+        "record Time-Out",
     );
 
     let row = attendance_row(db, input.attendance_id).await?;
@@ -650,9 +650,9 @@ pub async fn review(
         return Err(AppError::NotFound);
     }
     let time_in: DateTime<Utc> = att.try_get("timeIn")?;
-    let time_out: Option<DateTime<Utc>> = att.try_get("timeOut").ok();
+    let time_out = att.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
     ensure_approval_has_time_out(status, &time_out)?;
-    let recorded_hours: f64 = att.try_get("recordedHours").unwrap_or(0.0);
+    let recorded_hours: f64 = att.try_get("recordedHours")?;
     let credited = if status == "APPROVED" {
         resolve_credited_hours(&rule, time_in, time_out, recorded_hours, false)
     } else {
@@ -753,7 +753,7 @@ async fn approve_clean_with_chunk_size(
             let id: String = row.try_get("id")?;
             let time_in: DateTime<Utc> = row.try_get("timeIn")?;
             let time_out: DateTime<Utc> = row.try_get("timeOut")?;
-            let recorded_hours: f64 = row.try_get("recordedHours").unwrap_or(0.0);
+            let recorded_hours: f64 = row.try_get("recordedHours")?;
             let credited =
                 resolve_credited_hours(rule, time_in, Some(time_out), recorded_hours, false);
             approved_ids.push(id);
@@ -832,17 +832,15 @@ pub async fn correct(
     .fetch_one(&mut *tx)
     .await?;
     let before_in: DateTime<Utc> = existing.try_get("timeIn")?;
-    let before_out: Option<DateTime<Utc>> = existing.try_get("timeOut").ok();
-    let status: String = existing.try_get("status").unwrap_or_default();
+    let before_out = existing.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
+    let status: String = existing.try_get("status")?;
     if status == "APPROVED" && time_out.is_none() {
         return Err(AppError::BadRequest(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let schedule_window = if let Some(schedule_id) = existing
-        .try_get::<Option<String>, _>("scheduleId")
-        .unwrap_or(None)
-    {
+    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
+    let schedule_window = if let Some(schedule_id) = schedule_id {
         let schedule = sqlx::query(
             "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE id=$1",
         )
@@ -853,7 +851,7 @@ pub async fn correct(
             Some((
                 schedule.try_get::<String, _>("startTime")?,
                 schedule.try_get::<String, _>("endTime")?,
-                schedule.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+                schedule.try_get::<i32, _>("graceMinutes")?,
             ))
         } else {
             None
@@ -922,7 +920,7 @@ pub async fn escalate(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
-    let status: String = attendance.try_get("status").unwrap_or_default();
+    let status: String = attendance.try_get("status")?;
     require_pending_attendance(&status)?;
     let has_open_escalation = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM \"EscalationCase\" WHERE \"sourceType\"='ATTENDANCE' AND \"sourceId\"=$1 AND status='OPEN')",

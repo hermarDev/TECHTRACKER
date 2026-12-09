@@ -2,6 +2,7 @@ use crate::audit;
 use crate::auth::{create_opaque_token, hash_password};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::Role;
 use crate::state::AppState;
 use crate::validation::is_valid_password_length;
 use axum::extract::{Multipart, State};
@@ -76,15 +77,14 @@ fn classify_import_row_error(error: &sqlx::Error) -> &'static str {
 
 async fn rollback_import_row(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    error: &sqlx::Error,
-) -> Result<&'static str> {
+) -> Result<()> {
     sqlx::query("ROLLBACK TO SAVEPOINT import_student_row")
         .execute(&mut **tx)
         .await?;
     sqlx::query("RELEASE SAVEPOINT import_student_row")
         .execute(&mut **tx)
         .await?;
-    Ok(classify_import_row_error(error))
+    Ok(())
 }
 
 fn hash_import_passwords(passwords: Vec<Option<String>>) -> Result<Vec<Option<String>>> {
@@ -246,9 +246,8 @@ pub async fn students_import(
     auth: AuthUser,
     mut multipart: Multipart,
 ) -> Result<Json<Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
@@ -301,7 +300,7 @@ pub async fn students_import(
     }
     let mime = mime.unwrap_or_default();
 
-    if auth.0.role == "ADMIN" && !preview_only && batch_id.is_none() {
+    if scope.role == Role::Admin && !preview_only && batch_id.is_none() {
         return Err(AppError::Forbidden);
     }
     if !preview_only {
@@ -312,7 +311,7 @@ pub async fn students_import(
                 .await?;
             let row = row.ok_or_else(|| AppError::BadRequest("Batch not found".into()))?;
             let coord: Option<String> = row.try_get("coordinatorId")?;
-            if auth.0.role == "ADMIN" && coord.as_deref() != Some(auth.0.sub.as_str()) {
+            if scope.role == Role::Admin && coord.as_deref() != Some(scope.user_id) {
                 return Err(AppError::Forbidden);
             }
         }
@@ -440,10 +439,10 @@ pub async fn students_import(
                     .bind(&eid)
                     .fetch_one(&mut *tx)
                     .await?;
-                    let role: String = target.try_get("role")?;
-                    let coord: Option<String> = target.try_get("coord").unwrap_or(None);
-                    if auth.0.role == "ADMIN"
-                        && (role != "STUDENT" || coord.as_deref() != Some(auth.0.sub.as_str()))
+                    let role = Role::parse(&target.try_get::<String, _>("role")?);
+                    let coord = target.try_get::<Option<String>, _>("coord")?;
+                    if scope.role == Role::Admin
+                        && (role != Some(Role::Student) || coord.as_deref() != Some(scope.user_id))
                     {
                         errors.push(RowError {
                             row: row.clone(),
@@ -511,7 +510,8 @@ pub async fn students_import(
         .execute(&mut *tx)
         .await;
         if let Err(error) = insert_result {
-            let message = rollback_import_row(&mut tx, &error).await?;
+            rollback_import_row(&mut tx).await?;
+            let message = classify_import_row_error(&error);
             errors.push(RowError {
                 row: row.clone(),
                 message: message.into(),
@@ -530,17 +530,10 @@ pub async fn students_import(
             )
             .await
             {
+                rollback_import_row(&mut tx).await?;
                 let message = match error {
-                    AppError::Db(db_error) => rollback_import_row(&mut tx, &db_error).await?,
-                    _ => {
-                        sqlx::query("ROLLBACK TO SAVEPOINT import_student_row")
-                            .execute(&mut *tx)
-                            .await?;
-                        sqlx::query("RELEASE SAVEPOINT import_student_row")
-                            .execute(&mut *tx)
-                            .await?;
-                        "Unable to queue account setup"
-                    }
+                    AppError::Db(db_error) => classify_import_row_error(&db_error),
+                    _ => "Unable to queue account setup",
                 };
                 errors.push(RowError {
                     row: row.clone(),
@@ -580,7 +573,7 @@ pub async fn students_import(
             "errors": errors.len()
         }),
     ).await,
-        "audit write after action",
+        "import students",
     );
 
     let errors_json: Vec<Value> = errors

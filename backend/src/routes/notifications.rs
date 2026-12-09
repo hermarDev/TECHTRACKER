@@ -112,7 +112,7 @@ async fn mark_read(
             "multiple",
             json!({"count": res.rows_affected()}),
         ).await,
-        "audit write after action",
+        "mark all notifications read",
     );
         return Ok(Json(json!({"markedRead": res.rows_affected()})));
     }
@@ -142,7 +142,7 @@ async fn mark_read(
         "multiple",
         json!({"count": marked}),
     ).await,
-        "audit write after action",
+        "mark selected notifications read",
     );
     Ok(Json(json!({"markedRead": marked})))
 }

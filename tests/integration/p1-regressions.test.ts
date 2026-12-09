@@ -718,6 +718,57 @@ describe("P1 F16 conversation pagination", () => {
   });
 });
 
+describe("batch chat membership", () => {
+  it("uses current students in list and send responses without writing on GET", async () => {
+    const current = await createVerifiedStudent("chat-current");
+    const former = await createVerifiedStudent("chat-former");
+    const coordinator = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const batch = await prisma.batch.create({
+      data: {
+        name: `P1 Batch Chat ${RUN}`,
+        section: `P1-CHAT-${RUN}`,
+        academicYear: "2026-2027",
+        coordinatorId: coordinator.id,
+      },
+    });
+    try {
+      await prisma.user.update({ where: { id: current.id }, data: { batchId: batch.id } });
+      const conversation = await prisma.conversation.create({
+        data: {
+          type: "BATCH",
+          batchId: batch.id,
+          members: { create: [{ userId: coordinator.id }, { userId: former.id }] },
+        },
+      });
+      const cookie = await login(current.email);
+      const list = await api("/api/messages", {}, cookie);
+      expect(list.status).toBe(200);
+      type Chat = { id: string; members: Array<{ userId: string }> };
+      const { conversations } = (await jsonOf(list)) as { conversations: Chat[] };
+      const memberIds = [current.id, coordinator.id].sort();
+      const listed = conversations.find(({ id }) => id === conversation.id);
+      expect(listed?.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+      expect(await prisma.conversationMember.count({
+        where: { conversationId: conversation.id, userId: current.id },
+      })).toBe(0);
+
+      const sent = await api("/api/messages", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: conversation.id, body: "Hello batch" }),
+      }, cookie);
+      expect(sent.status).toBe(201);
+      const response = (await jsonOf(sent)) as { conversation: Chat };
+      expect(response.conversation.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+    } finally {
+      await prisma.conversation.deleteMany({ where: { batchId: batch.id } });
+      await prisma.user.deleteMany({ where: { id: { in: [current.id, former.id] } } });
+      await prisma.batch.delete({ where: { id: batch.id } });
+    }
+  });
+});
+
 describe("C2 message-history cursor pagination", () => {
   it("pages a member's thread newest-first with stable cursors and a 50-message cap", async () => {
     const student = await createVerifiedStudent("msg-cursor");

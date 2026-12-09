@@ -184,7 +184,7 @@ async fn update_profile(
         &auth.0.sub,
         json!({"fullName": user.get("fullName"), "phone": user.get("phone")}),
     ).await,
-        "audit write after action",
+        "update profile",
     );
     Ok(Json(
         json!({"user": user, "message": "Profile updated successfully."}),
@@ -251,7 +251,7 @@ async fn change_password(
         &auth.0.sub,
         json!({"email": auth.0.email, "via": "PROFILE"}),
     ).await,
-        "audit write after action",
+        "change profile password",
     );
     let mut response = Json(json!({"message": "Password changed successfully."})).into_response();
     response
