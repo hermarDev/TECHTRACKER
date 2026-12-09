@@ -689,69 +689,115 @@ pub async fn review(
     attendance_row(db, attendance_id).await
 }
 
-pub async fn approve_clean(db: &PgPool, scope: &ActorScope<'_>) -> Result<usize> {
-    scope.require_staff()?;
-    let rule = credit_rounding_rule(db).await;
-    let mut tx = db.begin().await?;
+pub const APPROVE_CLEAN_CHUNK_SIZE: usize = 500;
+
+fn build_approve_clean_select_query(
+    scope: &ActorScope<'_>,
+    chunk_size: usize,
+) -> QueryBuilder<'static, sqlx::Postgres> {
+    let limit = i64::try_from(chunk_size.max(1)).unwrap_or(i64::MAX);
     let mut query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT a.id,a.\"timeIn\"::timestamptz,a.\"timeOut\"::timestamptz,a.\"recordedHours\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
     );
     scope.push_batch_scope(&mut query, "b");
-    let rows = query
-        .push(" ORDER BY a.id FOR UPDATE OF a")
-        .build()
-        .fetch_all(&mut *tx)
-        .await?;
+    query
+        .push(" ORDER BY a.id LIMIT ")
+        .push_bind(limit)
+        .push(" FOR UPDATE OF a");
+    query
+}
 
-    let mut approved_ids = Vec::with_capacity(rows.len());
-    let mut approved_credits = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: String = row.try_get("id")?;
-        let time_in: DateTime<Utc> = row.try_get("timeIn")?;
-        let time_out: DateTime<Utc> = row.try_get("timeOut")?;
-        let recorded_hours: f64 = row.try_get("recordedHours").unwrap_or(0.0);
-        let credited = resolve_credited_hours(&rule, time_in, Some(time_out), recorded_hours, false);
-        approved_ids.push(id);
-        approved_credits.push(credited);
+async fn run_approve_clean_chunks<F, Fut>(chunk_size: usize, mut process_chunk: F) -> Result<usize>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(usize, usize)>>,
+{
+    let limit = chunk_size.max(1);
+    let mut total_approved = 0usize;
+    loop {
+        let (fetched_count, updated_count) = process_chunk(limit).await?;
+        total_approved += updated_count;
+        if fetched_count < limit || updated_count == 0 {
+            break;
+        }
     }
+    Ok(total_approved)
+}
 
-    let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
-        "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedHours\"=approved.credited_hours,\"reviewerId\"=",
-    );
-    update_query
-        .push_bind(scope.user_id)
-        .push(",\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
-        .push_bind(&approved_ids)
-        .push("::text[],")
-        .push_bind(&approved_credits)
-        .push("::double precision[]) AS approved(id, credited_hours) WHERE a.id=ANY(")
-        .push_bind(&approved_ids)
-        .push(") AND a.id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
-    if let Some(coordinator_id) = scope.coordinator_id() {
+pub async fn approve_clean(db: &PgPool, scope: &ActorScope<'_>) -> Result<usize> {
+    approve_clean_with_chunk_size(db, scope, APPROVE_CLEAN_CHUNK_SIZE).await
+}
+
+async fn approve_clean_with_chunk_size(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    chunk_size: usize,
+) -> Result<usize> {
+    scope.require_staff()?;
+    let rule = credit_rounding_rule(db).await;
+    let rule = &rule;
+    run_approve_clean_chunks(chunk_size, |limit| async move {
+        let mut tx = db.begin().await?;
+        let mut query = build_approve_clean_select_query(scope, limit);
+        let rows = query.build().fetch_all(&mut *tx).await?;
+        let fetched_count = rows.len();
+        if fetched_count == 0 {
+            tx.rollback().await?;
+            return Ok((0, 0));
+        }
+
+        let mut approved_ids = Vec::with_capacity(fetched_count);
+        let mut approved_credits = Vec::with_capacity(fetched_count);
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let time_in: DateTime<Utc> = row.try_get("timeIn")?;
+            let time_out: DateTime<Utc> = row.try_get("timeOut")?;
+            let recorded_hours: f64 = row.try_get("recordedHours").unwrap_or(0.0);
+            let credited =
+                resolve_credited_hours(rule, time_in, Some(time_out), recorded_hours, false);
+            approved_ids.push(id);
+            approved_credits.push(credited);
+        }
+
+        let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
+            "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedHours\"=approved.credited_hours,\"reviewerId\"=",
+        );
         update_query
-            .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=")
-            .push_bind(coordinator_id)
-            .push(")");
-    }
-    let updated_rows = update_query
-        .push(" RETURNING a.id")
-        .build()
-        .fetch_all(&mut *tx)
-        .await?;
+            .push_bind(scope.user_id)
+            .push(",\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
+            .push_bind(&approved_ids)
+            .push("::text[],")
+            .push_bind(&approved_credits)
+            .push("::double precision[]) AS approved(id, credited_hours) WHERE a.id=ANY(")
+            .push_bind(&approved_ids)
+            .push(") AND a.id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
+        if let Some(coordinator_id) = scope.coordinator_id() {
+            update_query
+                .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=a.\"batchId\" AND b.\"coordinatorId\"=")
+                .push_bind(coordinator_id)
+                .push(")");
+        }
+        let updated_rows = update_query
+            .push(" RETURNING a.id")
+            .build()
+            .fetch_all(&mut *tx)
+            .await?;
 
-    let approved_count = updated_rows.len();
-    let operation_id = Uuid::new_v4().to_string();
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(scope.user_id),
-        "APPROVE_CLEAN_BATCH",
-        "AttendanceLogBatch",
-        &operation_id,
-        json!({"approvedCount": approved_count}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(approved_count)
+        let approved_count = updated_rows.len();
+        let operation_id = Uuid::new_v4().to_string();
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(scope.user_id),
+            "APPROVE_CLEAN_BATCH",
+            "AttendanceLogBatch",
+            &operation_id,
+            json!({"approvedCount": approved_count}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok((fetched_count, approved_count))
+    })
+    .await
 }
 
 pub async fn correct(
@@ -1183,5 +1229,89 @@ mod tests {
         let res2 = finish_evidence_tx(tx2, upload2, Ok(())).await;
         assert!(res2.is_err());
         assert!(!dir.0.join(&key2).exists());
+    }
+
+    #[test]
+    fn approve_clean_select_query_bounds_chunk_with_limit_and_scope() {
+        assert_eq!(APPROVE_CLEAN_CHUNK_SIZE, 500);
+
+        let admin_scope = ActorScope {
+            user_id: "coord-1",
+            role: crate::scope::Role::Admin,
+        };
+        let admin_qb = build_approve_clean_select_query(&admin_scope, APPROVE_CLEAN_CHUNK_SIZE);
+        let admin_sql = admin_qb.sql();
+        assert!(admin_sql.contains("b.\"coordinatorId\" = "));
+        assert!(admin_sql.contains(" ORDER BY a.id LIMIT "));
+        assert!(admin_sql.ends_with(" FOR UPDATE OF a"));
+
+        let super_scope = ActorScope {
+            user_id: "super-1",
+            role: crate::scope::Role::SuperAdmin,
+        };
+        let super_qb = build_approve_clean_select_query(&super_scope, 0);
+        let super_sql = super_qb.sql();
+        assert!(!super_sql.contains("coordinatorId"));
+        assert!(super_sql.contains(" ORDER BY a.id LIMIT "));
+        assert!(super_sql.ends_with(" FOR UPDATE OF a"));
+    }
+
+    #[tokio::test]
+    async fn approve_clean_chunk_loop_sums_counts_and_stops_on_short_or_empty_chunk() {
+        // 0 rows: single call, returns 0
+        let mut calls = Vec::new();
+        let total = run_approve_clean_chunks(500, |limit| {
+            calls.push(limit);
+            async { Ok((0, 0)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 0);
+        assert_eq!(calls, vec![500]);
+
+        // Partial trailing chunk: stops without extra empty call
+        let mut responses = std::collections::VecDeque::from([(3, 3), (2, 2)]);
+        let mut seen_limits = Vec::new();
+        let total = run_approve_clean_chunks(3, |limit| {
+            seen_limits.push(limit);
+            let next = responses.pop_front().unwrap();
+            async move { Ok(next) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 5);
+        assert_eq!(seen_limits, vec![3, 3]);
+        assert!(responses.is_empty());
+
+        // Exact multiple of chunk_size: runs trailing empty chunk and stops
+        let mut exact_responses = std::collections::VecDeque::from([(2, 2), (2, 2), (0, 0)]);
+        let mut exact_calls = 0usize;
+        let total = run_approve_clean_chunks(2, |_| {
+            exact_calls += 1;
+            let next = exact_responses.pop_front().unwrap();
+            async move { Ok(next) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 4);
+        assert_eq!(exact_calls, 3);
+
+        // Zero chunk_size is clamped to 1 and errors propagate immediately
+        let mut err_calls = 0usize;
+        let err = run_approve_clean_chunks(0, |limit| {
+            err_calls += 1;
+            assert_eq!(limit, 1);
+            async move {
+                if err_calls == 1 {
+                    Ok((1, 1))
+                } else {
+                    Err(AppError::Internal("chunk failed".into()))
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err_calls, 2);
+        assert!(matches!(err, AppError::Internal(_)));
     }
 }
