@@ -155,7 +155,7 @@ async fn register(
     let user_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     let insert = sqlx::query(
-        "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"preOjtCompleted\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,false,0,false)"
+        "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,0,false)"
     )
     .bind(&user_id).bind(&email).bind(&pw_hash).bind(&input.full_name)
     .bind(&input.student_id_no).bind(&input.program).bind(&input.section).bind(&hash_tok).bind(required_hours)

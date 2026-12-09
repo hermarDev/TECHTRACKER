@@ -493,11 +493,12 @@ async fn reports(
             .map_err(|e| AppError::Internal(e.to_string()));
     }
     if fmt == "pdf" {
-        let pdf_bytes = crate::pdf::generate_operational_report_pdf(
-            &format!("Operational Report — {}", kind.as_deref().unwrap_or("all")),
-            &["Batch", "Section", "Metric", "Value", "Label"],
-            &rows,
-        );
+        let pdf_bytes = generate_operational_report_pdf_async(
+            format!("Operational Report — {}", kind.as_deref().unwrap_or("all")),
+            vec!["Batch", "Section", "Metric", "Value", "Label"],
+            rows,
+        )
+        .await?;
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/pdf")
@@ -540,6 +541,18 @@ async fn reports(
     Ok(Json(response).into_response())
 }
 
+async fn generate_operational_report_pdf_async(
+    title: String,
+    headers: Vec<&'static str>,
+    rows: Vec<Vec<String>>,
+) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        crate::pdf::generate_operational_report_pdf(&title, &headers, &rows)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))
+}
+
 fn report_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Vec<String>> {
     rows.into_iter()
         .map(|row| {
@@ -563,7 +576,7 @@ async fn students_list(
         "SELECT COUNT(*) AS c FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT'",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT u.id,u.email,u.\"fullName\",u.\"studentIdNo\",u.program,u.section,u.status::text,u.\"batchId\",u.\"requiredHours\",u.\"preOjtCompleted\",u.\"createdAt\"::timestamptz,b.name AS \"batchName\",b.section AS \"batchSection\" FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT'",
+        "SELECT u.id,u.email,u.\"fullName\",u.\"studentIdNo\",u.program,u.section,u.status::text,u.\"batchId\",u.\"requiredHours\",u.\"createdAt\"::timestamptz,b.name AS \"batchName\",b.section AS \"batchSection\" FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT'",
     );
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
         let pattern = super::like_pattern(search);
@@ -684,7 +697,7 @@ async fn students_patch(
         sqlx::query("UPDATE \"User\" SET status='ACTIVE',\"verificationToken\"=NULL,\"verificationSentAt\"=NULL,\"updatedAt\"=NOW() WHERE id=$1")
             .bind(student_id).execute(&state.db).await?;
         crate::audit::write_audit_log(&state, Some(&auth.0.sub), "STUDENT_VERIFIED", "User", student_id, json!({"email": row.try_get::<String,_>("email")?, "previousStatus": row.try_get::<String,_>("status")?})).await?;
-        let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"preOjtCompleted\",\"preOjtCompletedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
+        let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
             .bind(student_id).fetch_one(&state.db).await?;
         return Ok(Json(
             json!({"student": student_json(&state.db, &student).await?}),
@@ -810,7 +823,7 @@ async fn students_patch(
             .bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"preOjtCompleted\",\"preOjtCompletedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
+    let student = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE id=$1")
         .bind(id).fetch_one(&state.db).await?;
     Ok(Json(
         json!({"student": student_json(&state.db, &student).await?}),
@@ -832,14 +845,33 @@ async fn student_json(db: &sqlx::PgPool, row: &sqlx::postgres::PgRow) -> Result<
         "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
         "batchId": row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
         "requiredHours": row.try_get::<f64,_>("requiredHours").unwrap_or(100.0),
-        "preOjtCompleted": row.try_get::<bool,_>("preOjtCompleted").unwrap_or(false),
-        "preOjtCompletedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("preOjtCompletedAt").ok().flatten().map(|d| d.to_rfc3339()),
         "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
         "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
     });
     value["preOjtCompleted"] =
         json!(crate::duty::is_pre_ojt_completed(db, &id, required_hours).await?);
     Ok(value)
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    #[tokio::test]
+    async fn operational_report_pdf_is_built_on_blocking_pool() {
+        let bytes = super::generate_operational_report_pdf_async(
+            "Operational Report".into(),
+            vec!["Batch", "Section", "Metric", "Value", "Label"],
+            vec![vec![
+                "A".into(),
+                "1".into(),
+                "Attendance".into(),
+                "8".into(),
+                "Approved".into(),
+            ]],
+        )
+        .await
+        .unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+    }
 }
 
 async fn batches_list(

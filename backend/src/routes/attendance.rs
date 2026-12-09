@@ -949,16 +949,17 @@ async fn accreditation_pdf(
         "accreditation-{}.pdf",
         sanitize_pdf_filename_component(student_id_no.as_deref().unwrap_or(&student_id))
     );
-    let pdf_bytes = crate::pdf::generate_accreditation_pdf(
-        &crate::pdf::AccreditationStudent {
+    let pdf_bytes = generate_accreditation_pdf_async(
+        crate::pdf::AccreditationStudent {
             full_name,
             student_id_no,
             program,
             section,
             required_hours,
         },
-        &log_list,
-    );
+        log_list,
+    )
+    .await?;
     let resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/pdf")
@@ -969,6 +970,15 @@ async fn accreditation_pdf(
         .body(Body::from(pdf_bytes))
         .map_err(|e| AppError::Internal(e.to_string()))?;
     Ok(resp)
+}
+
+async fn generate_accreditation_pdf_async(
+    student: crate::pdf::AccreditationStudent,
+    logs: Vec<crate::pdf::AccreditationLog>,
+) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || crate::pdf::generate_accreditation_pdf(&student, &logs))
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))
 }
 
 fn sanitize_pdf_filename_component(value: &str) -> String {
@@ -992,6 +1002,29 @@ mod tests {
         require_pending_attendance, resolve_credited_hours, schedule_capped_recorded_hours,
     };
     use crate::error::AppError;
+
+    #[tokio::test]
+    async fn accreditation_pdf_is_built_on_blocking_pool() {
+        let bytes = super::generate_accreditation_pdf_async(
+            crate::pdf::AccreditationStudent {
+                full_name: "Test Student".into(),
+                student_id_no: Some("ID-1".into()),
+                program: Some("BSIT".into()),
+                section: Some("4A".into()),
+                required_hours: 100.0,
+            },
+            vec![crate::pdf::AccreditationLog {
+                shift_date: "2026-12-01".into(),
+                time_in: "08:00".into(),
+                time_out: Some("17:00".into()),
+                credited_hours: 8.0,
+                is_irregular: false,
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+    }
 
     #[test]
     fn live_duty_scope_matches_today_prior_and_all_dates() {

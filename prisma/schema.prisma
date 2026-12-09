@@ -96,8 +96,6 @@ model User {
   batchId             String?
   batch               Batch?     @relation("BatchStudents", fields: [batchId], references: [id])
   requiredHours       Float      @default(100)
-  preOjtCompleted     Boolean    @default(false)
-  preOjtCompletedAt   DateTime?
   mustChangePassword  Boolean    @default(false)
   tokenVersion        Int        @default(0)
   createdAt           DateTime   @default(now())
