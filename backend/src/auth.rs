@@ -1,22 +1,23 @@
+use crate::audit::{log_audit_failure, queue_email_outbox_db, write_audit_log_db};
 use crate::config::Config;
 use crate::error::AppError;
 use bcrypt::{hash, verify};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use serde_json::json;
+use sqlx::{FromRow, PgPool, Row};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
 pub const SESSION_COOKIE_NAME: &str = "techtracker_session";
 pub const SESSION_MAX_AGE_SECONDS: i64 = 12 * 60 * 60;
-pub const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
-pub const LOCKOUT_DURATION_MS: i64 = 15 * 60 * 1000;
+const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
+const LOCKOUT_DURATION: Duration = Duration::minutes(15);
 pub const PASSWORD_HASH_COST: u32 = 12;
 pub const SESSION_ISSUER: &str = "techtracker";
 pub const SESSION_AUDIENCE: &str = "techtracker-web";
-pub const DUMMY_PASSWORD_HASH: &str =
-    "$2y$12$AD4qmcLLOT033CTB0yhn.OcaboePeFVYqUX2NBUvUUe0HlvKEU39u";
+const DUMMY_PASSWORD_HASH: &str = "$2y$12$AD4qmcLLOT033CTB0yhn.OcaboePeFVYqUX2NBUvUUe0HlvKEU39u";
 
 pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
     let expires = if max_age == 0 {
@@ -121,7 +122,7 @@ pub fn verify_password(plain: &str, hashed: &str) -> bool {
     verify(plain, hashed).unwrap_or(false)
 }
 
-pub fn password_hash_cost(hashed: &str) -> Option<u32> {
+fn password_hash_cost(hashed: &str) -> Option<u32> {
     let mut parts = hashed.split('$');
     if !parts.next()?.is_empty() || !matches!(parts.next()?, "2a" | "2b" | "2x" | "2y") {
         return None;
@@ -237,21 +238,221 @@ pub(crate) async fn authenticate_session(
     Ok((payload, must_change_password))
 }
 
-/// Returns (locked, minutes_remaining, effective_failed_count). An expired
-/// lockout resets the counter so one wrong password cannot immediately re-lock.
-pub fn evaluate_lockout(
-    failed: i32,
-    locked_until: Option<chrono::DateTime<Utc>>,
-    now: chrono::DateTime<Utc>,
-) -> (bool, i64, i32) {
-    if let Some(lu) = locked_until {
-        if lu > now {
-            let mins = ((lu - now).num_seconds() + 59) / 60;
-            return (true, mins, failed);
-        }
-        return (false, 0, 0);
+pub(crate) enum SignInOutcome {
+    Authenticated {
+        session: SessionPayload,
+        must_change_password: bool,
+        cookie: String,
+    },
+    InvalidCredentials,
+    Locked {
+        remaining_minutes: i64,
+    },
+    LockoutTriggered {
+        remaining_minutes: i64,
+    },
+    PendingVerification,
+    SuspendedOrDeactivated,
+}
+
+#[derive(FromRow)]
+#[sqlx(rename_all = "camelCase")]
+struct SignInAccount {
+    id: String,
+    password_hash: String,
+    full_name: String,
+    role: String,
+    status: String,
+    batch_id: Option<String>,
+    locked_until: Option<DateTime<Utc>>,
+    token_version: i32,
+    must_change_password: bool,
+}
+
+pub(crate) async fn sign_in(
+    db: &PgPool,
+    config: &Config,
+    email: &str,
+    password: String,
+    now: DateTime<Utc>,
+) -> Result<SignInOutcome, AppError> {
+    let account = sqlx::query_as::<_, SignInAccount>(
+        r#"SELECT user_id AS id, "passwordHash", "fullName", role::text, status::text,
+                  "batchId", "lockedUntil" AT TIME ZONE 'UTC' AS "lockedUntil",
+                  "tokenVersion", "mustChangePassword"
+           FROM "User" WHERE email = $1"#,
+    )
+    .bind(email)
+    .fetch_optional(db)
+    .await?;
+    let Some(account) = account else {
+        let _ = verify_password_async(password, DUMMY_PASSWORD_HASH.to_owned()).await;
+        return Ok(SignInOutcome::InvalidCredentials);
+    };
+
+    if let Some(remaining_minutes) = lockout_minutes(account.locked_until, now) {
+        return Ok(SignInOutcome::Locked { remaining_minutes });
     }
-    (false, 0, failed)
+
+    if !verify_password_async(password.clone(), account.password_hash.clone()).await {
+        return record_sign_in_failure(db, email, &account, now).await;
+    }
+
+    match account.status.as_str() {
+        "ACTIVE" => {}
+        "PENDING_VERIFICATION" => return Ok(SignInOutcome::PendingVerification),
+        _ => return Ok(SignInOutcome::SuspendedOrDeactivated),
+    }
+
+    if password_hash_cost(&account.password_hash).is_some_and(|cost| cost < PASSWORD_HASH_COST) {
+        let upgrade = async {
+            let hash = hash_password_async(password).await?;
+            sqlx::query(
+                r#"UPDATE "User" SET "passwordHash" = $1, "updatedAt" = NOW()
+                   WHERE user_id = $2 AND "tokenVersion" = $3"#,
+            )
+            .bind(hash)
+            .bind(&account.id)
+            .bind(account.token_version)
+            .execute(db)
+            .await?;
+            Ok::<_, AppError>(())
+        }
+        .await;
+        if let Err(error) = upgrade {
+            tracing::error!(user_id = %account.id, %error, "failed to rehash password after successful login");
+        }
+    }
+
+    let _ = sqlx::query(
+        r#"UPDATE "User" SET "failedLoginCount" = 0, "lockedUntil" = NULL
+           WHERE user_id = $1 AND "tokenVersion" = $2"#,
+    )
+    .bind(&account.id)
+    .bind(account.token_version)
+    .execute(db)
+    .await;
+
+    let session = SessionPayload {
+        sub: account.id,
+        email: email.to_owned(),
+        full_name: account.full_name,
+        role: account.role,
+        batch_id: account.batch_id,
+        token_version: account.token_version,
+    };
+    let token = sign_session_jwt(config, &session)?;
+    log_audit_failure(
+        write_audit_log_db(
+            db,
+            Some(&session.sub),
+            "AUTH_LOGIN",
+            "User",
+            &session.sub,
+            json!({"email": email, "role": session.role}),
+        )
+        .await,
+        "sign in",
+    );
+
+    Ok(SignInOutcome::Authenticated {
+        session,
+        must_change_password: account.must_change_password,
+        cookie: cookie_str(&token, SESSION_MAX_AGE_SECONDS, secure_cookie(config)),
+    })
+}
+
+async fn record_sign_in_failure(
+    db: &PgPool,
+    email: &str,
+    account: &SignInAccount,
+    now: DateTime<Utc>,
+) -> Result<SignInOutcome, AppError> {
+    // Recheck after bcrypt so concurrent failures cannot extend an active lock. An expired
+    // lockout resets the counter so one wrong password cannot immediately re-lock.
+    let failure = sqlx::query_as::<_, (i32, Option<DateTime<Utc>>)>(
+        r#"UPDATE "User"
+           SET "failedLoginCount" = CASE WHEN "lockedUntil" IS NOT NULL THEN 1
+                                        ELSE "failedLoginCount" + 1 END,
+               "lockedUntil" = CASE WHEN "lockedUntil" IS NULL AND "failedLoginCount" + 1 >= $1
+                                    THEN $2 ELSE NULL END
+           WHERE user_id = $3 AND "tokenVersion" = $4
+             AND ("lockedUntil" IS NULL OR "lockedUntil" <= $5)
+           RETURNING "failedLoginCount", "lockedUntil" AT TIME ZONE 'UTC'"#,
+    )
+    .bind(MAX_FAILED_LOGIN_ATTEMPTS)
+    .bind((now + LOCKOUT_DURATION).naive_utc())
+    .bind(&account.id)
+    .bind(account.token_version)
+    .bind(now.naive_utc())
+    .fetch_optional(db)
+    .await?;
+
+    if let Some((MAX_FAILED_LOGIN_ATTEMPTS, _)) = failure {
+        let _ = queue_email_outbox_db(
+            db,
+            email,
+            "TechTracker Security Alert — Account Locked",
+            "SECURITY_ALERT",
+            &format!("Security alert for {} ({}).", account.full_name, email),
+        )
+        .await;
+        log_audit_failure(
+            write_audit_log_db(
+                db,
+                Some(&account.id),
+                "AUTH_LOCKOUT_TRIGGERED",
+                "User",
+                &account.id,
+                json!({"email": email, "failedLoginCount": MAX_FAILED_LOGIN_ATTEMPTS}),
+            )
+            .await,
+            "lock account after failed sign-ins",
+        );
+        return Ok(SignInOutcome::LockoutTriggered {
+            remaining_minutes: LOCKOUT_DURATION.num_minutes(),
+        });
+    }
+
+    let locked_until = match failure {
+        Some((_, locked_until)) => locked_until,
+        None => sqlx::query_scalar(
+            r#"SELECT "lockedUntil" AT TIME ZONE 'UTC' FROM "User"
+               WHERE user_id = $1 AND "tokenVersion" = $2"#,
+        )
+        .bind(&account.id)
+        .bind(account.token_version)
+        .fetch_optional(db)
+        .await?
+        .flatten(),
+    };
+
+    Ok(match lockout_minutes(locked_until, now) {
+        Some(remaining_minutes) => SignInOutcome::Locked { remaining_minutes },
+        None => SignInOutcome::InvalidCredentials,
+    })
+}
+
+pub(crate) async fn sign_out(db: &PgPool, config: &Config, user_id: Option<&str>) -> String {
+    if let Some(user_id) = user_id {
+        let _ = sqlx::query(
+            r#"UPDATE "User" SET "tokenVersion" = "tokenVersion" + 1 WHERE user_id = $1"#,
+        )
+        .bind(user_id)
+        .execute(db)
+        .await;
+        log_audit_failure(
+            write_audit_log_db(db, Some(user_id), "LOGOUT", "User", user_id, json!({})).await,
+            "sign out",
+        );
+    }
+    cookie_str("", 0, secure_cookie(config))
+}
+
+fn lockout_minutes(locked_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<i64> {
+    locked_until
+        .filter(|&until| until > now)
+        .map(|until| ((until - now).num_seconds() + 59) / 60)
 }
 
 pub fn create_opaque_token() -> (String, String) {
@@ -282,6 +483,262 @@ mod tests {
             mail: None,
             storage_root: std::path::PathBuf::from(".storage"),
         }
+    }
+
+    const TEST_PASSWORD: &str = "CorrectHorse1";
+
+    async fn login_fixture(db: &PgPool) -> (String, String) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let email = format!("{id}@example.test");
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "passwordHash", "fullName", status, "updatedAt")
+               VALUES ($1, $2, $3, 'Test Student', 'ACTIVE', NOW())"#,
+        )
+        .bind(&id)
+        .bind(&email)
+        .bind(bcrypt::hash(TEST_PASSWORD, 4).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+        (id, email)
+    }
+
+    async fn remove_login_fixture(db: &PgPool, id: &str, email: &str) {
+        sqlx::query(r#"DELETE FROM "EmailOutbox" WHERE "toEmail" = $1"#)
+            .bind(email)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(r#"DELETE FROM "AuditLog" WHERE "entityId" = $1"#)
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = $1"#)
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn sign_in_upgrades_hash_and_sign_out_revokes_issued_session() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = Config {
+            app_url: "https://example.test".into(),
+            ..test_config()
+        };
+        let (id, email) = login_fixture(&db).await;
+        let now = Utc::now();
+        assert!(matches!(
+            sign_in(&db, &config, &email, "WrongHorse1".into(), now)
+                .await
+                .unwrap(),
+            SignInOutcome::InvalidCredentials
+        ));
+
+        let SignInOutcome::Authenticated {
+            session,
+            must_change_password,
+            cookie,
+        } = sign_in(&db, &config, &email, TEST_PASSWORD.into(), now)
+            .await
+            .unwrap()
+        else {
+            panic!("valid credentials should sign in");
+        };
+        assert_eq!(session.sub, id);
+        assert_eq!(session.email, email);
+        assert_eq!(session.full_name, "Test Student");
+        assert_eq!(session.role, "STUDENT");
+        assert_eq!(session.batch_id, None);
+        assert!(!must_change_password);
+        let (credential, attributes) = cookie.split_once(';').unwrap();
+        assert_eq!(
+            attributes,
+            " HttpOnly; Path=/; SameSite=Lax; Max-Age=43200; Secure"
+        );
+        let token = credential.strip_prefix("techtracker_session=").unwrap();
+        let (authenticated, _) = authenticate_session(&db, &config, token).await.unwrap();
+        assert_eq!(authenticated.sub, id);
+        assert_eq!(authenticated.token_version, 0);
+
+        let (hash, failures): (String, i32) = sqlx::query_as(
+            r#"SELECT "passwordHash", "failedLoginCount" FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(password_hash_cost(&hash), Some(12));
+        assert!(verify_password(TEST_PASSWORD, &hash));
+        assert_eq!(failures, 0);
+
+        let clear_cookie = sign_out(&db, &config, Some(&id)).await;
+        assert_eq!(clear_cookie, "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure");
+        assert!(matches!(
+            authenticate_session(&db, &config, token).await,
+            Err(AppError::Unauthorized)
+        ));
+        let version: i32 =
+            sqlx::query_scalar(r#"SELECT "tokenVersion" FROM "User" WHERE user_id = $1"#)
+                .bind(&id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(version, 1);
+        let actions: Vec<String> = sqlx::query_scalar(
+            r#"SELECT action FROM "AuditLog" WHERE "entityId" = $1 ORDER BY action"#,
+        )
+        .bind(&id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(actions, ["AUTH_LOGIN", "LOGOUT"]);
+        remove_login_fixture(&db, &id, &email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn sign_in_locks_after_five_failures_and_resets_after_expiry() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let config = test_config();
+        let (id, email) = login_fixture(&db).await;
+        let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+        for _ in 0..4 {
+            assert!(matches!(
+                sign_in(&db, &config, &email, "WrongHorse1".into(), now)
+                    .await
+                    .unwrap(),
+                SignInOutcome::InvalidCredentials
+            ));
+        }
+        let wrong_password = || sign_in(&db, &config, &email, "WrongHorse1".into(), now);
+        let (first, second) = tokio::join!(wrong_password(), wrong_password());
+        assert!(matches!(
+            (first.unwrap(), second.unwrap()),
+            (
+                SignInOutcome::LockoutTriggered {
+                    remaining_minutes: 15
+                },
+                SignInOutcome::Locked {
+                    remaining_minutes: 15
+                }
+            ) | (
+                SignInOutcome::Locked {
+                    remaining_minutes: 15
+                },
+                SignInOutcome::LockoutTriggered {
+                    remaining_minutes: 15
+                }
+            )
+        ));
+        assert!(matches!(
+            sign_in(
+                &db,
+                &config,
+                &email,
+                TEST_PASSWORD.into(),
+                now + Duration::minutes(8)
+            )
+            .await
+            .unwrap(),
+            SignInOutcome::Locked {
+                remaining_minutes: 7
+            }
+        ));
+
+        let categories: Vec<String> =
+            sqlx::query_scalar(r#"SELECT category FROM "EmailOutbox" WHERE "toEmail" = $1"#)
+                .bind(&email)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(categories, ["SECURITY_ALERT"]);
+        let audit: Vec<serde_json::Value> = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "entityId" = $1 AND action = 'AUTH_LOCKOUT_TRIGGERED'"#,
+        )
+        .bind(&id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit,
+            [serde_json::json!({"email": email, "failedLoginCount": 5})]
+        );
+        assert!(matches!(
+            sign_in(
+                &db,
+                &config,
+                &email,
+                "WrongHorse1".into(),
+                now + Duration::minutes(15)
+            )
+            .await
+            .unwrap(),
+            SignInOutcome::InvalidCredentials
+        ));
+        let (failures, unlocked): (i32, bool) = sqlx::query_as(
+            r#"SELECT "failedLoginCount", "lockedUntil" IS NULL FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((failures, unlocked), (1, true));
+        remove_login_fixture(&db, &id, &email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn sign_in_distinguishes_invalid_credentials_and_inactive_statuses() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = test_config();
+        let (id, email) = login_fixture(&db).await;
+        let now = Utc::now();
+        assert!(matches!(
+            sign_in(
+                &db,
+                &config,
+                &format!("unknown-{email}"),
+                TEST_PASSWORD.into(),
+                now
+            )
+            .await
+            .unwrap(),
+            SignInOutcome::InvalidCredentials
+        ));
+        for status in ["PENDING_VERIFICATION", "SUSPENDED", "DEACTIVATED"] {
+            sqlx::query(r#"UPDATE "User" SET status = $2::"UserStatus" WHERE user_id = $1"#)
+                .bind(&id)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+            assert!(matches!(
+                sign_in(&db, &config, &email, "WrongHorse1".into(), now)
+                    .await
+                    .unwrap(),
+                SignInOutcome::InvalidCredentials
+            ));
+            let outcome = sign_in(&db, &config, &email, TEST_PASSWORD.into(), now)
+                .await
+                .unwrap();
+            assert!(matches!(
+                (status, outcome),
+                ("PENDING_VERIFICATION", SignInOutcome::PendingVerification)
+                    | (
+                        "SUSPENDED" | "DEACTIVATED",
+                        SignInOutcome::SuspendedOrDeactivated
+                    )
+            ));
+        }
+        assert_eq!(
+            sign_out(&db, &config, None).await,
+            "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        remove_login_fixture(&db, &id, &email).await;
     }
 
     #[tokio::test]
@@ -396,22 +853,12 @@ mod tests {
     }
 
     #[test]
-    fn expired_lockout_resets_the_failure_counter() {
+    fn active_lockout_reports_minutes_until_expiry() {
         let now = Utc::now();
-        let expired = now - Duration::minutes(1);
-        let (locked, mins, failed) = evaluate_lockout(5, Some(expired), now);
-        assert!(!locked);
-        assert_eq!(mins, 0);
-        assert_eq!(failed, 0);
-    }
-
-    #[test]
-    fn active_lockout_keeps_the_counter_and_reports_minutes() {
-        let now = Utc::now();
-        let (locked, mins, failed) = evaluate_lockout(5, Some(now + Duration::minutes(5)), now);
-        assert!(locked);
-        assert!(mins >= 5);
-        assert_eq!(failed, 5);
+        let deadline = now + Duration::seconds(61);
+        assert_eq!(lockout_minutes(Some(deadline), now), Some(2));
+        assert_eq!(lockout_minutes(Some(deadline), deadline), None);
+        assert_eq!(lockout_minutes(None, now), None);
     }
 
     #[test]

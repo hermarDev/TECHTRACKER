@@ -1,11 +1,7 @@
-use crate::audit::{
-    queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
-};
+use crate::audit::{queue_email_outbox_tx, write_audit_log, write_audit_log_tx};
 use crate::auth::{
-    cookie_str, create_opaque_token, hash_password_async, hash_token, is_trusted_proxy,
-    password_hash_cost, secure_cookie, sign_session_jwt, verify_password_async, SessionPayload,
-    DUMMY_PASSWORD_HASH, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST,
-    SESSION_MAX_AGE_SECONDS,
+    create_opaque_token, hash_password_async, hash_token, is_trusted_proxy, sign_in, sign_out,
+    SignInOutcome,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -331,231 +327,63 @@ async fn login(
         }
     }
 
-    let row = match sqlx::query("SELECT user_id AS id,email,\"passwordHash\",\"fullName\",role::text,status::text,\"batchId\",\"failedLoginCount\",\"lockedUntil\"::timestamptz,\"tokenVersion\",\"mustChangePassword\" FROM \"User\" WHERE email=$1")
-        .bind(&email).fetch_optional(&state.db).await {
-        Ok(r) => r,
-        Err(e) => return AppError::Db(e).into_response(),
-    };
-    let row = match row {
-        Some(r) => r,
-        None => {
-            let _ = verify_password_async(password, DUMMY_PASSWORD_HASH.to_owned()).await;
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "Invalid email or password."})),
-            )
-                .into_response();
+    match sign_in(&state.db, &state.config, &email, password, Utc::now()).await {
+        Ok(SignInOutcome::Authenticated {
+            session,
+            must_change_password,
+            cookie,
+        }) => {
+            let body = json!({
+                "user": {"id": session.sub, "email": session.email, "fullName": session.full_name, "role": session.role, "status": "ACTIVE", "batchId": session.batch_id, "mustChangePassword": must_change_password},
+                "message": "Signed in successfully."
+            });
+            let mut response = (StatusCode::OK, Json(body)).into_response();
+            response.headers_mut().insert(SET_COOKIE, cookie.parse().unwrap());
+            response
         }
-    };
-
-    let (
-        user_id,
-        pw_hash,
-        full_name,
-        role,
-        status,
-        batch_id,
-        failed,
-        locked_until,
-        token_version,
-        must_change_password,
-    ) = match (|| -> Result<_> {
-        Ok((
-            row.try_get::<String, _>("id")?,
-            row.try_get::<String, _>("passwordHash")?,
-            row.try_get::<String, _>("fullName")?,
-            row.try_get::<String, _>("role")?,
-            row.try_get::<String, _>("status")?,
-            row.try_get::<Option<String>, _>("batchId")?,
-            row.try_get::<i32, _>("failedLoginCount")?,
-            row.try_get::<Option<chrono::DateTime<Utc>>, _>("lockedUntil")?,
-            row.try_get::<i32, _>("tokenVersion")?,
-            row.try_get::<bool, _>("mustChangePassword")?,
-        ))
-    })() {
-        Ok(values) => values,
-        Err(error) => return error.into_response(),
-    };
-
-    let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
-    if is_locked {
-        return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
-    }
-
-    if !verify_password_async(password.clone(), pw_hash.clone()).await {
-        let failure_row = match sqlx::query(
-            "UPDATE \"User\" SET \"failedLoginCount\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN 1 ELSE COALESCE(\"failedLoginCount\", 0) + 1 END, \"lockedUntil\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN NULL WHEN COALESCE(\"failedLoginCount\", 0) + 1 >= $1 THEN NOW() + ($2::double precision * INTERVAL '1 millisecond') ELSE NULL END WHERE user_id=$3 AND \"tokenVersion\"=$4 RETURNING \"failedLoginCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"",
-        )
-        .bind(MAX_FAILED_LOGIN_ATTEMPTS)
-        .bind(LOCKOUT_DURATION_MS)
-        .bind(&user_id)
-        .bind(token_version)
-        .fetch_optional(&state.db)
-        .await
-        {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"error": "Invalid email or password."})),
-                )
-                    .into_response();
-            }
-            Err(error) => return AppError::Db(error).into_response(),
-        };
-        let failed_count: i32 = match failure_row.try_get("failedLoginCount") {
-            Ok(value) => value,
-            Err(error) => return AppError::Db(error).into_response(),
-        };
-        let failure_locked_until: Option<chrono::DateTime<Utc>> =
-            match failure_row.try_get("lockedUntil") {
-                Ok(value) => value,
-                Err(error) => return AppError::Db(error).into_response(),
-            };
-        if failed_count == MAX_FAILED_LOGIN_ATTEMPTS {
-            let _ = queue_email_outbox(
-                &state,
-                &email,
-                "TechTracker Security Alert — Account Locked",
-                "SECURITY_ALERT",
-                &format!("Security alert for {} ({}).", full_name, email),
-            )
-            .await;
-            crate::audit::log_audit_failure(
-                write_audit_log(
-                &state,
-                Some(&user_id),
-                "AUTH_LOCKOUT_TRIGGERED",
-                "User",
-                &user_id,
-                json!({"email": email, "failedLoginCount": failed_count}),
-                )
-                .await,
-                "lock account after failed sign-ins",
-            );
-            return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
-        }
-        let (is_locked, mins, _) =
-            crate::auth::evaluate_lockout(failed_count, failure_locked_until, Utc::now());
-        if is_locked {
-            return (StatusCode::LOCKED, Json(json!({"error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", mins), "remainingMinutes": mins}))).into_response();
-        }
-        return (
+        Ok(SignInOutcome::InvalidCredentials) => (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "Invalid email or password."})),
         )
-            .into_response();
-    }
-
-    if status == "PENDING_VERIFICATION" {
-        return (StatusCode::FORBIDDEN, Json(json!({"error": "Verify your email address first. Check your inbox for the verification link."}))).into_response();
-    }
-    if status != "ACTIVE" {
-        return (
+            .into_response(),
+        Ok(SignInOutcome::Locked { remaining_minutes }) => (
+            StatusCode::LOCKED,
+            Json(json!({
+                "error": format!("Account is locked due to too many failed sign-in attempts. Try again in {} minute(s).", remaining_minutes),
+                "remainingMinutes": remaining_minutes,
+            })),
+        )
+            .into_response(),
+        Ok(SignInOutcome::LockoutTriggered { remaining_minutes }) => (
+            StatusCode::LOCKED,
+            Json(json!({
+                "error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.",
+                "remainingMinutes": remaining_minutes,
+                "remainingAttempts": 0,
+            })),
+        )
+            .into_response(),
+        Ok(SignInOutcome::PendingVerification) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "Verify your email address first. Check your inbox for the verification link."})),
+        )
+            .into_response(),
+        Ok(SignInOutcome::SuspendedOrDeactivated) => (
             StatusCode::FORBIDDEN,
             Json(json!({"error": "This account is suspended or deactivated. Contact your Admin."})),
         )
-            .into_response();
+            .into_response(),
+        Err(error) => error.into_response(),
     }
-
-    if password_hash_cost(&pw_hash).is_some_and(|cost| cost < PASSWORD_HASH_COST) {
-        match hash_password_async(password).await {
-            Ok(new_hash) => {
-                if let Err(error) = sqlx::query(
-                    "UPDATE \"User\" SET \"passwordHash\"=$1,\"updatedAt\"=NOW() WHERE user_id=$2 AND \"tokenVersion\"=$3",
-                )
-                .bind(new_hash)
-                .bind(&user_id)
-                .bind(token_version)
-                .execute(&state.db)
-                .await
-                {
-                    tracing::error!(user_id = %user_id, error = %error, "failed to rehash password after successful login");
-                }
-            }
-            Err(error) => {
-                tracing::error!(user_id = %user_id, error = %error, "failed to rehash password after successful login");
-            }
-        }
-    }
-
-    let _ =
-        sqlx::query("UPDATE \"User\" SET \"failedLoginCount\"=0, \"lockedUntil\"=NULL WHERE user_id=$1 AND \"tokenVersion\"=$2")
-            .bind(&user_id)
-            .bind(token_version)
-            .execute(&state.db)
-            .await;
-
-    let token = match sign_session_jwt(
-        &state.config,
-        &SessionPayload {
-            sub: user_id.clone(),
-            email: email.clone(),
-            full_name: full_name.clone(),
-            role: role.clone(),
-            batch_id: batch_id.clone(),
-            token_version,
-        },
-    ) {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!(user_id = %user_id, error = %e, "failed to sign session JWT");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "Internal server error"})),
-            )
-                .into_response();
-        }
-    };
-
-    crate::audit::log_audit_failure(
-        write_audit_log(
-        &state,
-        Some(&user_id),
-        "AUTH_LOGIN",
-        "User",
-        &user_id,
-        json!({"email": email, "role": role}),
-        )
-        .await,
-        "sign in",
-    );
-
-    let resp = json!({
-        "user": {"id": user_id, "email": email, "fullName": full_name, "role": role, "status": status, "batchId": batch_id, "mustChangePassword": must_change_password},
-        "message": "Signed in successfully."
-    });
-
-    let secure = secure_cookie(&state.config);
-    let cookie = cookie_str(&token, SESSION_MAX_AGE_SECONDS, secure);
-    let mut response = (StatusCode::OK, Json(resp)).into_response();
-    response
-        .headers_mut()
-        .insert(SET_COOKIE, cookie.parse().unwrap());
-    response
 }
 
 async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Response {
-    if let Some(auth) = auth {
-        let _ =
-            sqlx::query("UPDATE \"User\" SET \"tokenVersion\"=\"tokenVersion\"+1 WHERE user_id=$1")
-                .bind(&auth.0.sub)
-                .execute(&state.db)
-                .await;
-        crate::audit::log_audit_failure(
-            write_audit_log(
-            &state,
-            Some(&auth.0.sub),
-            "LOGOUT",
-            "User",
-            &auth.0.sub,
-            json!({}),
-            )
-            .await,
-            "sign out",
-        );
-    }
-    let cookie = cookie_str("", 0, secure_cookie(&state.config));
+    let cookie = sign_out(
+        &state.db,
+        &state.config,
+        auth.as_ref().map(|auth| auth.0.sub.as_str()),
+    )
+    .await;
     let mut response = (
         StatusCode::OK,
         Json(json!({"message": "Signed out successfully."})),
