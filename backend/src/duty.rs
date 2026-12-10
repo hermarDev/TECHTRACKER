@@ -17,7 +17,6 @@ pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskA
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
     "a.\"timeOut\" IS NULL AND a.status='PENDING' AND a.\"shiftDate\"::date=(NOW() AT TIME ZONE 'Asia/Manila')::date";
 
-#[allow(dead_code, reason = "Task domain consumer lands in #41")]
 pub async fn is_student_on_duty_today(db: &PgPool, student_id: &str) -> Result<bool> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM \"AttendanceLog\" a WHERE a.\"studentId\"=$1 AND {ACTIVE_DUTY_TODAY_SQL})"
