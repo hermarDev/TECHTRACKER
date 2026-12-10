@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${1-} == --include-ignored ]]; then
+  set -- -- "$@"
+fi
+
 if ! docker compose exec -T db pg_isready >/dev/null 2>&1; then
   docker compose up -d db
   for _ in $(seq 1 20); do
