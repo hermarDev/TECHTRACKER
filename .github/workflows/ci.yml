@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, chore/dev-runner-docker-bloat]
 
 jobs:
   frontend:
@@ -57,6 +57,7 @@ jobs:
           workspaces: backend
       - run: npm ci
       - run: npx prisma db push
+      - run: npm run db:post-push
       - run: cd backend && cargo clippy --all-targets -- -D warnings
       - run: cd backend && cargo test
 

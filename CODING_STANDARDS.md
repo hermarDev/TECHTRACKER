@@ -1,6 +1,6 @@
 # Coding Standards
 
-Read during code review. Tooling (`eslint`, `tsc`, `cargo clippy`, `cargo test`) enforces formatting, types, and lints; this file covers judgement calls and cross-file conventions.
+Read during code review. Tooling (`eslint`, `tsc`, `cargo clippy`, `cargo test`, `.githooks/pre-commit`) enforces formatting, types, lints, opacity tokens, sibling route imports, and raw `auth.0.role` checks; this file covers judgement calls and cross-file conventions.
 
 ## Backend (Rust)
 

@@ -16,12 +16,12 @@ Before modifying any frontend route, shared component, or backend contract:
 2. Read [UX_GUIDELINES.md](./UX_GUIDELINES.md) for mandatory attendance/evidence rules (no GPS, no facial recognition, EXIF stripping, 2–3 interactions), 44×44px mobile touch targets, 320–1920px zero-overflow requirements, and role layouts. Use canonical domain terms from [GLOSSARY.md](./GLOSSARY.md) in UI copy and docs.
 3. Reuse shared primitives documented in [docs/ux/contracts/SHARED_COMPONENTS.md](./docs/ux/contracts/SHARED_COMPONENTS.md) (`PageHeader`, `SectionCard`, `StatusBadge`, `EmptyState`, `KeyValue`, `ResponsiveTable`, `DataTableToolbar`, `DataTablePagination`, `StickyActionBar`, `ConfirmDialog`, `SmartDutyClock`, `AuditLogView`) instead of hand-rolling headers, tables, or empty states; document new `src/components/shell/` primitives there.
 4. Preserve additive API contracts in [docs/ux/contracts/API_CHANGES.md](./docs/ux/contracts/API_CHANGES.md) (document new routes there) and RBAC rules (coordinator batch/room isolation; `INTERNAL_STAFF_ONLY` remarks hidden from students).
-5. Run the verification checklist in `UX_GUIDELINES.md` (`lint`, `typecheck`, `npm test` for unit tests, `npm run build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, plus `npm run test:integration` and `npx playwright test --workers=1` when servers are running) before completing work.
+5. Run the verification checklist in `UX_GUIDELINES.md` (`lint`, `typecheck`, `npm test` for unit tests, `npm run build`, `npm run test:backend` for schema-synced `cargo test`, `cargo clippy --all-targets -- -D warnings`, plus `npm run test:integration` and `npx playwright test --workers=1` when servers are running) before completing work. `techtracker-backend` is a binary-only crate (never pass `--lib`). Place parallel worktrees under `.worktrees/` with a dedicated `CARGO_TARGET_DIR` per concurrent Rust worker.
 
 ## Second Brain
 
 - Before major work: run `big-brain search techtracker`.
-- After major work: publish a handoff via `big-brain handoff techtracker <file.json>`.
+- After major work: publish a handoff via `big-brain handoff techtracker <file.json>` (check `big-brain handoff --help` and existing `docs/audits/*handoff.json` for required schema fields).
 
 ## Agent skills
 
