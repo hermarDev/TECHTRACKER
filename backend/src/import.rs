@@ -46,6 +46,49 @@ pub(crate) async fn queue_student_setup(
 }
 
 pub const MAX_IMPORT_BYTES: usize = 5 * 1024 * 1024;
+const MAX_IMPORT_ROWS: usize = 1_000;
+const MAX_IMPORT_HASH_WORKERS: usize = 4;
+
+fn check_import_row_limit(row_count: usize) -> Result<()> {
+    if row_count >= MAX_IMPORT_ROWS {
+        Err(AppError::BadRequest(format!(
+            "Import exceeds maximum of {MAX_IMPORT_ROWS} rows"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn hash_import_passwords(passwords: Vec<Option<String>>) -> Result<Vec<Option<String>>> {
+    if passwords.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chunk_size = passwords.len().div_ceil(MAX_IMPORT_HASH_WORKERS);
+    let mut hashes = vec![None; passwords.len()];
+    std::thread::scope(|scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for (password_chunk, hash_chunk) in passwords
+            .chunks(chunk_size)
+            .zip(hashes.chunks_mut(chunk_size))
+        {
+            workers.push(scope.spawn(move || -> Result<()> {
+                for (password, hash_slot) in password_chunk.iter().zip(hash_chunk) {
+                    if let Some(password) = password {
+                        *hash_slot = Some(hash_password(password)?);
+                    }
+                }
+                Ok(())
+            }));
+        }
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| AppError::Internal("Password hashing worker panicked".into()))??;
+        }
+        Ok(())
+    })?;
+    Ok(hashes)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +150,7 @@ pub fn parse_csv_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
     let mut out = Vec::new();
     for rec in rdr.records() {
         let record = rec.map_err(|e| AppError::BadRequest(e.to_string()))?;
+        check_import_row_limit(out.len())?;
         let mut map = HashMap::new();
         for (i, h) in headers.iter().enumerate() {
             let v = record.get(i).unwrap_or("").to_string();
@@ -136,6 +180,7 @@ pub fn parse_xlsx_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
     };
     let mut out = Vec::new();
     for row in rows {
+        check_import_row_limit(out.len())?;
         let mut map = HashMap::new();
         for (i, h) in headers.iter().enumerate() {
             let v = row.get(i).map(|c| c.to_string()).unwrap_or_default();
@@ -204,9 +249,8 @@ pub async fn students_import(
     auth: AuthUser,
     mut multipart: Multipart,
 ) -> Result<Json<Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
@@ -260,14 +304,19 @@ pub async fn students_import(
     let mime = mime.unwrap_or_default();
 
     let scope = auth.scope()?;
-    if scope.technical_staff_id().is_some() && !preview_only {
-        let bid = batch_id.as_deref().ok_or(AppError::Forbidden)?;
-        let row = sqlx::query("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
-            .bind(bid)
-            .fetch_optional(&state.db)
-            .await?;
-        let coord: Option<String> = row.and_then(|r| r.try_get("technical_staff_id").ok());
-        scope.can_manage_batch(coord.as_deref())?;
+    if scope.technical_staff_id().is_some() && !preview_only && batch_id.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    if !preview_only {
+        if let Some(bid) = batch_id.as_deref() {
+            let row = sqlx::query("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
+                .bind(bid)
+                .fetch_optional(&state.db)
+                .await?;
+            let row = row.ok_or_else(|| AppError::BadRequest("Batch not found".into()))?;
+            let coord: Option<String> = row.try_get("technical_staff_id")?;
+            scope.can_manage_batch(coord.as_deref())?;
+        }
     }
 
     let mut rows = parse_file(&name, &mime, &bytes)?;
@@ -332,17 +381,9 @@ pub async fn students_import(
             password.map(str::to_string)
         })
         .collect();
-    let hashed_passwords = tokio::task::spawn_blocking(move || {
-        passwords
-            .into_iter()
-            .map(|opt| match opt {
-                Some(p) => hash_password(&p).map(Some),
-                None => Ok(None),
-            })
-            .collect::<Result<Vec<Option<String>>>>()
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))??;
+    let hashed_passwords = tokio::task::spawn_blocking(move || hash_import_passwords(passwords))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))??;
 
     let mut created: Vec<ImportRow> = Vec::new();
     let mut skipped: Vec<ImportRow> = Vec::new();
@@ -522,7 +563,8 @@ pub async fn students_import(
 
     tx.commit().await?;
 
-    audit::write_audit_log(
+    crate::audit::log_audit_failure(
+        audit::write_audit_log(
         &state,
         Some(&auth.0.sub),
         "STUDENTS_IMPORTED",
@@ -537,9 +579,9 @@ pub async fn students_import(
             "flagged": flagged.len(),
             "errors": errors.len()
         }),
-    )
-    .await
-    .ok();
+    ).await,
+        "import students",
+    );
 
     let errors_json: Vec<Value> = errors
         .iter()
@@ -633,6 +675,133 @@ mod tests {
         let rows = parse_csv_bytes(csv).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].email.as_deref(), Some("a@b.com"));
+    }
+
+    #[test]
+    fn csv_parser_enforces_row_cap() {
+        let csv = |count: usize| {
+            let mut contents = String::from("email,studentIdNo,fullName\n");
+            for row in 0..count {
+                contents.push_str(&format!("student{row}@example.com,{row},Student {row}\n"));
+            }
+            contents
+        };
+
+        assert_eq!(
+            parse_csv_bytes(csv(MAX_IMPORT_ROWS).as_bytes())
+                .unwrap()
+                .len(),
+            MAX_IMPORT_ROWS
+        );
+        let error = parse_csv_bytes(csv(MAX_IMPORT_ROWS + 1).as_bytes()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Import exceeds maximum of 1000 rows"));
+    }
+
+    #[test]
+    fn xlsx_parser_enforces_row_cap() {
+        let xlsx = |count: usize| minimal_xlsx(count);
+        assert_eq!(
+            parse_xlsx_bytes(&xlsx(MAX_IMPORT_ROWS)).unwrap().len(),
+            MAX_IMPORT_ROWS
+        );
+        let error = parse_xlsx_bytes(&xlsx(MAX_IMPORT_ROWS + 1)).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Import exceeds maximum of 1000 rows"));
+    }
+
+    fn minimal_xlsx(data_rows: usize) -> Vec<u8> {
+        let mut sheet = String::from(
+            r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
+        let mut append_row = |row_number: usize, values: [&str; 3]| {
+            sheet.push_str(&format!("<row r=\"{row_number}\">"));
+            for (column, value) in ["A", "B", "C"].into_iter().zip(values) {
+                sheet.push_str(&format!(
+                    "<c r=\"{column}{row_number}\" t=\"inlineStr\"><is><t>{value}</t></is></c>"
+                ));
+            }
+            sheet.push_str("</row>");
+        };
+        append_row(1, ["email", "studentIdNo", "fullName"]);
+        for row in 0..data_rows {
+            let row_number = row + 2;
+            let email = format!("student{row}@example.com");
+            let student_id = row.to_string();
+            let full_name = format!("Student {row}");
+            append_row(row_number, [&email, &student_id, &full_name]);
+        }
+        sheet.push_str("</sheetData></worksheet>");
+
+        let entries = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#.to_string()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string()),
+            ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_string()),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_string()),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ];
+        let entry_count = entries.len() as u16;
+        let mut zip = Vec::new();
+        let mut central = Vec::new();
+        for (name, contents) in entries {
+            let name = name.as_bytes();
+            let data = contents.as_bytes();
+            let crc = crc32(data);
+            let offset = zip.len() as u32;
+            zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            zip.extend_from_slice(&20u16.to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(&[0; 4]);
+            zip.extend_from_slice(&crc.to_le_bytes());
+            zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(name);
+            zip.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let central_offset = zip.len() as u32;
+        zip.extend_from_slice(&central);
+        zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&[0; 4]);
+        zip.extend_from_slice(&entry_count.to_le_bytes());
+        zip.extend_from_slice(&entry_count.to_le_bytes());
+        zip.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&central_offset.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
     }
 
     #[test]

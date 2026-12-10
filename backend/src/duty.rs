@@ -11,6 +11,8 @@ use uuid::Uuid;
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier punch. Take a fresh photo.";
 
+pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
+
 pub struct TimeInInput<'a> {
     pub student_id: &'a str,
     pub batch_id: &'a str,
@@ -527,16 +529,17 @@ pub async fn time_in(
     });
     finish_evidence_tx(tx, upload, insert).await?;
 
-    crate::audit::write_audit_log_db(
+    crate::audit::log_audit_failure(
+        crate::audit::write_audit_log_db(
         db,
         Some(input.student_id),
         "ATTENDANCE_TIME_IN",
         "AttendanceLog",
         &record_id,
         json!({"action": "TIME_IN"}),
-    )
-    .await
-    .ok();
+    ).await,
+        "record Time-In",
+    );
 
     let row = attendance_row(db, &record_id).await?;
     let confirmed_at: DateTime<Utc> = row.try_get("createdAt")?;
@@ -565,9 +568,9 @@ pub async fn time_out(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    let status: String = existing.try_get("status").unwrap_or_default();
+    let status: String = existing.try_get("status")?;
     require_pending_attendance(&status)?;
-    let time_out_existing: Option<DateTime<Utc>> = existing.try_get("timeOut").ok();
+    let time_out_existing = existing.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
     if time_out_existing.is_some() {
         return Err(AppError::Conflict(
             "This attendance record is already timed out.".into(),
@@ -576,10 +579,10 @@ pub async fn time_out(
     ensure_fresh_photo(&mut tx, input.photo_hash).await?;
     let time_in: DateTime<Utc> = existing.try_get("timeIn")?;
     let photo_in_key: String = existing.try_get("photoInKey")?;
-    let was_irregular: bool = existing.try_get("isIrregular").unwrap_or(false);
+    let was_irregular: bool = existing.try_get("isIrregular")?;
 
     let now = Utc::now();
-    let schedule_id: Option<String> = existing.try_get("scheduleId").unwrap_or(None);
+    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
     let schedule_window = if let Some(sid) = schedule_id {
         let sched = sqlx::query(
             "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE schedule_id=$1",
@@ -591,7 +594,7 @@ pub async fn time_out(
             Some((
                 sched.try_get::<String, _>("startTime")?,
                 sched.try_get::<String, _>("endTime")?,
-                sched.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+                sched.try_get::<i32, _>("graceMinutes")?,
             ))
         } else {
             None
@@ -670,16 +673,18 @@ pub async fn time_out(
     .await;
     finish_evidence_tx(tx, upload, op_res).await?;
 
-    crate::audit::write_audit_log_db(
-        db,
-        Some(input.student_id),
-        "ATTENDANCE_TIME_OUT",
-        "AttendanceLog",
-        input.attendance_id,
-        json!({"action": "TIME_OUT"}),
-    )
-    .await
-    .ok();
+    crate::audit::log_audit_failure(
+        crate::audit::write_audit_log_db(
+            db,
+            Some(input.student_id),
+            "ATTENDANCE_TIME_OUT",
+            "AttendanceLog",
+            input.attendance_id,
+            json!({"action": "TIME_OUT"}),
+        )
+        .await,
+        "record Time-Out",
+    );
 
     let row = attendance_row(db, input.attendance_id).await?;
     let confirmed_at: DateTime<Utc> = row.try_get("updatedAt")?;
@@ -728,7 +733,7 @@ pub async fn review(
         return Err(AppError::NotFound);
     }
     let time_in: DateTime<Utc> = att.try_get("timeIn")?;
-    let time_out: Option<DateTime<Utc>> = att.try_get("timeOut").ok();
+    let time_out = att.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
     ensure_approval_has_time_out(status, &time_out)?;
     let recorded_minutes: i32 = att.try_get("recordedMinutes").unwrap_or(0);
     let credited = if status == "APPROVED" {
@@ -763,77 +768,120 @@ pub async fn review(
         "AttendanceLog",
         attendance_id,
         json!({"remarks": remarks}),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
 
-pub async fn approve_clean(db: &PgPool, scope: &ActorScope<'_>) -> Result<usize> {
-    scope.require_staff()?;
-    let rule = credit_rounding_rule(db).await;
-    let mut tx = db.begin().await?;
+pub const APPROVE_CLEAN_CHUNK_SIZE: usize = 500;
+
+fn build_approve_clean_select_query(
+    scope: &ActorScope<'_>,
+    chunk_size: usize,
+) -> QueryBuilder<'static, sqlx::Postgres> {
+    let limit = i64::try_from(chunk_size.max(1)).unwrap_or(i64::MAX);
     let mut query = QueryBuilder::<sqlx::Postgres>::new(
         "SELECT a.attendance_log_id AS id,a.\"timeIn\"::timestamptz,a.\"timeOut\"::timestamptz,a.\"recordedMinutes\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
     );
     scope.push_batch_scope(&mut query, "b");
-    let rows = query
-        .push(" ORDER BY a.attendance_log_id FOR UPDATE OF a")
-        .build()
-        .fetch_all(&mut *tx)
-        .await?;
+    query
+        .push(" ORDER BY a.attendance_log_id LIMIT ")
+        .push_bind(limit)
+        .push(" FOR UPDATE OF a");
+    query
+}
 
-    let mut approved_ids = Vec::with_capacity(rows.len());
-    let mut approved_credits: Vec<i32> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: String = row.try_get("id")?;
-        let time_in: DateTime<Utc> = row.try_get("timeIn")?;
-        let time_out: DateTime<Utc> = row.try_get("timeOut")?;
-        let recorded_minutes: i32 = row.try_get("recordedMinutes").unwrap_or(0);
-        let credited =
-            resolve_credited_minutes(&rule, time_in, Some(time_out), recorded_minutes, false);
-        approved_ids.push(id);
-        approved_credits.push(credited);
+async fn run_approve_clean_chunks<F, Fut>(chunk_size: usize, mut process_chunk: F) -> Result<usize>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(usize, usize)>>,
+{
+    let limit = chunk_size.max(1);
+    let mut total_approved = 0usize;
+    loop {
+        let (fetched_count, updated_count) = process_chunk(limit).await?;
+        total_approved += updated_count;
+        if fetched_count < limit || updated_count == 0 {
+            break;
+        }
     }
+    Ok(total_approved)
+}
 
-    let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
-        "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedMinutes\"=approved.credited_minutes,\"reviewerId\"=",
-    );
-    update_query
-        .push_bind(scope.user_id)
-        .push(",\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
-        .push_bind(&approved_ids)
-        .push("::text[],")
-        .push_bind(&approved_credits)
-        .push("::integer[]) AS approved(id, credited_minutes) WHERE a.attendance_log_id=ANY(")
-        .push_bind(&approved_ids)
-        .push(") AND a.attendance_log_id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
-    if let Some(technical_staff_id) = scope.technical_staff_id() {
+pub async fn approve_clean(db: &PgPool, scope: &ActorScope<'_>) -> Result<usize> {
+    approve_clean_with_chunk_size(db, scope, APPROVE_CLEAN_CHUNK_SIZE).await
+}
+
+async fn approve_clean_with_chunk_size(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    chunk_size: usize,
+) -> Result<usize> {
+    scope.require_staff()?;
+    let rule = credit_rounding_rule(db).await;
+    let rule = &rule;
+    run_approve_clean_chunks(chunk_size, |limit| async move {
+        let mut tx = db.begin().await?;
+        let mut query = build_approve_clean_select_query(scope, limit);
+        let rows = query.build().fetch_all(&mut *tx).await?;
+        let fetched_count = rows.len();
+        if fetched_count == 0 {
+            tx.rollback().await?;
+            return Ok((0, 0));
+        }
+
+        let mut approved_ids = Vec::with_capacity(fetched_count);
+        let mut approved_credits: Vec<i32> = Vec::with_capacity(fetched_count);
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let time_in: DateTime<Utc> = row.try_get("timeIn")?;
+            let time_out: DateTime<Utc> = row.try_get("timeOut")?;
+            let recorded_minutes: i32 = row.try_get("recordedMinutes").unwrap_or(0);
+            let credited =
+                resolve_credited_minutes(rule, time_in, Some(time_out), recorded_minutes, false);
+            approved_ids.push(id);
+            approved_credits.push(credited);
+        }
+
+        let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
+            "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedMinutes\"=approved.credited_minutes,\"reviewerId\"=",
+        );
         update_query
-            .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=a.\"batchId\" AND b.technical_staff_id=")
-            .push_bind(technical_staff_id)
-            .push(")");
-    }
-    let updated_rows = update_query
-        .push(" RETURNING a.attendance_log_id AS id")
-        .build()
-        .fetch_all(&mut *tx)
-        .await?;
+            .push_bind(scope.user_id)
+            .push(",\"reviewerRemarks\"='Batch-approved: clean scheduled shift',\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
+            .push_bind(&approved_ids)
+            .push("::text[],")
+            .push_bind(&approved_credits)
+            .push("::integer[]) AS approved(id, credited_minutes) WHERE a.attendance_log_id=ANY(")
+            .push_bind(&approved_ids)
+            .push(") AND a.attendance_log_id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
+        if let Some(technical_staff_id) = scope.technical_staff_id() {
+            update_query
+                .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=a.\"batchId\" AND b.technical_staff_id=")
+                .push_bind(technical_staff_id)
+                .push(")");
+        }
+        let updated_rows = update_query
+            .push(" RETURNING a.attendance_log_id AS id")
+            .build()
+            .fetch_all(&mut *tx)
+            .await?;
 
-    let approved_count = updated_rows.len();
-    let operation_id = Uuid::new_v4().to_string();
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(scope.user_id),
-        "APPROVE_CLEAN_BATCH",
-        "AttendanceLogBatch",
-        &operation_id,
-        json!({"approvedCount": approved_count}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(approved_count)
+        let approved_count = updated_rows.len();
+        let operation_id = Uuid::new_v4().to_string();
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(scope.user_id),
+            "APPROVE_CLEAN_BATCH",
+            "AttendanceLogBatch",
+            &operation_id,
+            json!({"approvedCount": approved_count}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok((fetched_count, approved_count))
+    })
+    .await
 }
 
 pub async fn correct(
@@ -867,17 +915,15 @@ pub async fn correct(
     .fetch_one(&mut *tx)
     .await?;
     let before_in: DateTime<Utc> = existing.try_get("timeIn")?;
-    let before_out: Option<DateTime<Utc>> = existing.try_get("timeOut").ok();
-    let status: String = existing.try_get("status").unwrap_or_default();
+    let before_out = existing.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
+    let status: String = existing.try_get("status")?;
     if status == "APPROVED" && time_out.is_none() {
         return Err(AppError::BadRequest(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let schedule_window = if let Some(schedule_id) = existing
-        .try_get::<Option<String>, _>("scheduleId")
-        .unwrap_or(None)
-    {
+    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
+    let schedule_window = if let Some(schedule_id) = schedule_id {
         let schedule = sqlx::query(
             "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE schedule_id=$1",
         )
@@ -888,7 +934,7 @@ pub async fn correct(
             Some((
                 schedule.try_get::<String, _>("startTime")?,
                 schedule.try_get::<String, _>("endTime")?,
-                schedule.try_get::<i32, _>("graceMinutes").unwrap_or(0),
+                schedule.try_get::<i32, _>("graceMinutes")?,
             ))
         } else {
             None
@@ -931,9 +977,7 @@ pub async fn correct(
             "after": {"timeIn": time_in.to_rfc3339(), "timeOut": time_out.map(|d| d.to_rfc3339())},
             "reason": reason.trim()
         }),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -961,7 +1005,7 @@ pub async fn escalate(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    let status: String = attendance.try_get("status").unwrap_or_default();
+    let status: String = attendance.try_get("status")?;
     require_pending_attendance(&status)?;
     let has_open_escalation = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM \"EscalationCase\" WHERE \"sourceType\"='ATTENDANCE' AND \"sourceId\"=$1 AND status='OPEN')",
@@ -1003,9 +1047,7 @@ pub async fn escalate(
         "AttendanceLog",
         attendance_id,
         json!({"escalationId": eid, "studentId": student_id}),
-    )
-    .await
-    .ok();
+    ).await?;
     tx.commit().await?;
     Ok(sqlx::query(
         "SELECT escalation_case_id AS id,\"sourceType\"::text,\"sourceId\",\"raisedById\",\"studentId\",summary,\"policyDetails\",status::text,\"rulingNote\",\"ruledById\",\"ruledAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"EscalationCase\" WHERE escalation_case_id=$1",
@@ -1094,6 +1136,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn time_in_and_time_out_transitions_work_at_duty_seam() {
         let pool = test_pool(2).await;
         let (storage, _dir) = temp_storage("punch");
@@ -1181,6 +1224,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn review_approve_clean_correct_escalate_and_pre_ojt_work_at_duty_seam() {
         let pool = test_pool(2).await;
         let tag = Uuid::new_v4().to_string();
@@ -1337,6 +1381,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn orphan_evidence_is_cleaned_up_on_tx_failure() {
         let pool = test_pool(2).await;
         let (storage, dir) = temp_storage("orphan");
@@ -1376,5 +1421,89 @@ pub(crate) mod tests {
         let res2 = finish_evidence_tx(tx2, upload2, Ok(())).await;
         assert!(res2.is_err());
         assert!(!dir.0.join(&key2).exists());
+    }
+
+    #[test]
+    fn approve_clean_select_query_bounds_chunk_with_limit_and_scope() {
+        assert_eq!(APPROVE_CLEAN_CHUNK_SIZE, 500);
+
+        let admin_scope = ActorScope {
+            user_id: "coord-1",
+            role: crate::scope::Role::Admin,
+        };
+        let admin_qb = build_approve_clean_select_query(&admin_scope, APPROVE_CLEAN_CHUNK_SIZE);
+        let admin_sql = admin_qb.sql();
+        assert!(admin_sql.contains("b.technical_staff_id = "));
+        assert!(admin_sql.contains(" ORDER BY a.attendance_log_id LIMIT "));
+        assert!(admin_sql.ends_with(" FOR UPDATE OF a"));
+
+        let super_scope = ActorScope {
+            user_id: "super-1",
+            role: crate::scope::Role::SuperAdmin,
+        };
+        let super_qb = build_approve_clean_select_query(&super_scope, 0);
+        let super_sql = super_qb.sql();
+        assert!(!super_sql.contains("technical_staff_id"));
+        assert!(super_sql.contains(" ORDER BY a.attendance_log_id LIMIT "));
+        assert!(super_sql.ends_with(" FOR UPDATE OF a"));
+    }
+
+    #[tokio::test]
+    async fn approve_clean_chunk_loop_sums_counts_and_stops_on_short_or_empty_chunk() {
+        // 0 rows: single call, returns 0
+        let mut calls = Vec::new();
+        let total = run_approve_clean_chunks(500, |limit| {
+            calls.push(limit);
+            async { Ok((0, 0)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 0);
+        assert_eq!(calls, vec![500]);
+
+        // Partial trailing chunk: stops without extra empty call
+        let mut responses = std::collections::VecDeque::from([(3, 3), (2, 2)]);
+        let mut seen_limits = Vec::new();
+        let total = run_approve_clean_chunks(3, |limit| {
+            seen_limits.push(limit);
+            let next = responses.pop_front().unwrap();
+            async move { Ok(next) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 5);
+        assert_eq!(seen_limits, vec![3, 3]);
+        assert!(responses.is_empty());
+
+        // Exact multiple of chunk_size: runs trailing empty chunk and stops
+        let mut exact_responses = std::collections::VecDeque::from([(2, 2), (2, 2), (0, 0)]);
+        let mut exact_calls = 0usize;
+        let total = run_approve_clean_chunks(2, |_| {
+            exact_calls += 1;
+            let next = exact_responses.pop_front().unwrap();
+            async move { Ok(next) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, 4);
+        assert_eq!(exact_calls, 3);
+
+        // Zero chunk_size is clamped to 1 and errors propagate immediately
+        let mut err_calls = 0usize;
+        let err = run_approve_clean_chunks(0, |limit| {
+            err_calls += 1;
+            assert_eq!(limit, 1);
+            async move {
+                if err_calls == 1 {
+                    Ok((1, 1))
+                } else {
+                    Err(AppError::Internal("chunk failed".into()))
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err_calls, 2);
+        assert!(matches!(err, AppError::Internal(_)));
     }
 }

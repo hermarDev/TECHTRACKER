@@ -107,10 +107,26 @@ async fn overview(
     auth.scope()?.require_superadmin()?;
     let users = sqlx::query("SELECT role::text AS role, COUNT(user_id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
         .fetch_all(&state.db).await?;
-    let users_by_role: Vec<serde_json::Value> = users.into_iter().map(|r| json!({"role": r.try_get::<String,_>("role").unwrap_or_default(), "_count": {"id": r.try_get::<i64,_>("count").unwrap_or(0)}})).collect();
+    let users_by_role = users
+        .into_iter()
+        .map(|r| {
+            Ok::<_, sqlx::Error>(json!({
+                "role": r.try_get::<String, _>("role")?,
+                "_count": {"id": r.try_get::<i64, _>("count")?}
+            }))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let escalations = sqlx::query("SELECT status::text AS status, COUNT(escalation_case_id)::bigint AS count FROM \"EscalationCase\" GROUP BY status ORDER BY status")
         .fetch_all(&state.db).await?;
-    let escalations_by_status: Vec<serde_json::Value> = escalations.into_iter().map(|r| json!({"status": r.try_get::<String,_>("status").unwrap_or_default(), "_count": {"id": r.try_get::<i64,_>("count").unwrap_or(0)}})).collect();
+    let escalations_by_status = escalations
+        .into_iter()
+        .map(|r| {
+            Ok::<_, sqlx::Error>(json!({
+                "status": r.try_get::<String, _>("status")?,
+                "_count": {"id": r.try_get::<i64, _>("count")?}
+            }))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let (batch_count, active_batch_count): (i64, i64) =
         sqlx::query_as("SELECT COUNT(*), COUNT(*) FILTER (WHERE \"isActive\") FROM \"Batch\"")
             .fetch_one(&state.db)
@@ -155,8 +171,16 @@ async fn overview(
         "personalUnreadNotifications": personal_unread_notifications,
         "priorDayOpenCount": prior_day_open_count,
         "dailyActivity": daily_activity,
-        "inspectionOutcomes": {"functioning": inspection_outcomes.try_get::<i64,_>("functioning").unwrap_or(0), "maintenance": inspection_outcomes.try_get::<i64,_>("maintenance").unwrap_or(0), "repair": inspection_outcomes.try_get::<i64,_>("repair").unwrap_or(0)},
-        "taskCompletion": {"done": task_completion.try_get::<i64,_>("done").unwrap_or(0), "inProgress": task_completion.try_get::<i64,_>("inProgress").unwrap_or(0), "pending": task_completion.try_get::<i64,_>("pending").unwrap_or(0)},
+        "inspectionOutcomes": {
+            "functioning": inspection_outcomes.try_get::<i64, _>("functioning")?,
+            "maintenance": inspection_outcomes.try_get::<i64, _>("maintenance")?,
+            "repair": inspection_outcomes.try_get::<i64, _>("repair")?
+        },
+        "taskCompletion": {
+            "done": task_completion.try_get::<i64, _>("done")?,
+            "inProgress": task_completion.try_get::<i64, _>("inProgress")?,
+            "pending": task_completion.try_get::<i64, _>("pending")?
+        },
     })))
 }
 
@@ -266,8 +290,8 @@ async fn rooms_list(
     };
     let room_ids: Vec<String> = rows
         .iter()
-        .filter_map(|r| r.try_get::<String, _>("id").ok())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut units_by_room: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !room_ids.is_empty() {
@@ -276,15 +300,15 @@ async fn rooms_list(
             .fetch_all(&state.db)
             .await?
         {
-            let room_id: String = u.try_get("roomId").unwrap_or_default();
-            units_by_room.entry(room_id).or_default().push(unit_json(&u));
+            let room_id: String = u.try_get("roomId")?;
+            units_by_room.entry(room_id).or_default().push(unit_json(&u)?);
         }
     }
     let mut rooms = Vec::with_capacity(rows.len());
     for row in rows {
         let room_id: String = row.try_get("id")?;
         let units = units_by_room.remove(&room_id).unwrap_or_default();
-        rooms.push(room_json(&row, units));
+        rooms.push(room_json(&row, units)?);
     }
     Ok(Json(if let Some(total) = total {
         json!({
@@ -430,8 +454,7 @@ async fn esc_list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let rows = data_query
         .push(" ORDER BY e.\"createdAt\" DESC LIMIT ")
         .push_bind(ps)
@@ -440,7 +463,10 @@ async fn esc_list(
         .build()
         .fetch_all(&state.db)
         .await?;
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| escalation_json(&r)).collect();
+    let items = rows
+        .iter()
+        .map(|r| escalation_json(r, true))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
         json!({"data": items, "total": total, "page": page, "pageSize": ps, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
     ))
@@ -576,42 +602,117 @@ async fn esc_patch(
     tx.commit().await?;
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "ESCALATION_RULED", "EscalationCase", escalation_id, json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id})).await?;
     let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"escalation": escalation_json(&updated)})))
+    Ok(Json(json!({"escalation": escalation_json(&updated, false)?})))
 }
 
-fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    let student_id: String = row.try_get("studentId").unwrap_or_default();
-    let raised_id: String = row.try_get("raisedById").unwrap_or_default();
-    let ruled_id: Option<String> = row.try_get("ruledById").unwrap_or(None);
-    let ruled_by = ruled_id.as_ref().map(|id| json!({"id": id, "fullName": row.try_get::<Option<String>,_>("ruledName").unwrap_or(None), "role": row.try_get::<Option<String>,_>("ruledRole").unwrap_or(None)}));
-    json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "sourceType": row.try_get::<String,_>("sourceType").unwrap_or_default(),
-        "sourceId": row.try_get::<String,_>("sourceId").unwrap_or_default(),
+fn escalation_json(
+    row: &impl super::RowGet,
+    include_context: bool,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let student_id = row.get_str("studentId")?;
+    let raised_id = row.get_str("raisedById")?;
+    let ruled_id = row.get_opt_str("ruledById")?;
+    let ruled_by = ruled_id
+        .as_ref()
+        .map(|id| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": id,
+                "fullName": row.get_opt_str("ruledName")?,
+                "role": row.get_opt_str("ruledRole")?,
+            }))
+        })
+        .transpose()?;
+    let (time_in, time_out, photo_in_key, photo_out_key, coordinator_remarks, task_title) =
+        if include_context {
+            (
+                row.get_opt_dt("timeIn")?.map(|d| d.to_rfc3339()),
+                row.get_opt_dt("timeOut")?.map(|d| d.to_rfc3339()),
+                row.get_opt_str("photoInKey")?,
+                row.get_opt_str("photoOutKey")?,
+                row.get_opt_str("coordinatorRemarks")?,
+                row.get_opt_str("taskTitle")?,
+            )
+        } else {
+            (None, None, None, None, None, None)
+        };
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "sourceType": row.get_str("sourceType")?,
+        "sourceId": row.get_str("sourceId")?,
         "raisedById": raised_id,
-        "raisedBy": {"id": raised_id, "fullName": row.try_get::<Option<String>,_>("raisedName").unwrap_or(None), "role": row.try_get::<Option<String>,_>("raisedRole").unwrap_or(None)},
+        "raisedBy": {
+            "id": raised_id,
+            "fullName": row.get_opt_str("raisedName")?,
+            "role": row.get_opt_str("raisedRole")?,
+        },
         "studentId": student_id,
-        "student": {"id": student_id, "fullName": row.try_get::<String,_>("studentName").unwrap_or_default(), "email": row.try_get::<String,_>("studentEmail").unwrap_or_default(), "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None)},
-        "summary": row.try_get::<String,_>("summary").unwrap_or_default(),
-        "policyDetails": row.try_get::<String,_>("policyDetails").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "rulingNote": row.try_get::<Option<String>,_>("rulingNote").unwrap_or(None),
+        "student": {
+            "id": student_id,
+            "fullName": row.get_str("studentName")?,
+            "email": row.get_str("studentEmail")?,
+            "studentIdNo": row.get_opt_str("studentIdNo")?,
+        },
+        "summary": row.get_str("summary")?,
+        "policyDetails": row.get_str("policyDetails")?,
+        "status": row.get_str("status")?,
+        "rulingNote": row.get_opt_str("rulingNote")?,
         "ruledById": ruled_id,
         "ruledBy": ruled_by,
-        "ruledAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("ruledAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "timeIn": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeIn").ok().flatten().map(|d| d.to_rfc3339()),
-        "timeOut": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
-        "photoInKey": row.try_get::<Option<String>,_>("photoInKey").unwrap_or(None),
-        "photoOutKey": row.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
-        "coordinatorRemarks": row.try_get::<Option<String>,_>("coordinatorRemarks").unwrap_or(None),
-        "taskTitle": row.try_get::<Option<String>,_>("taskTitle").unwrap_or(None),
-    })
+        "ruledAt": row.get_opt_dt("ruledAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "timeIn": time_in,
+        "timeOut": time_out,
+        "photoInKey": photo_in_key,
+        "photoOutKey": photo_out_key,
+        "coordinatorRemarks": coordinator_remarks,
+        "taskTitle": task_title,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{escalation_notification_link, overview};
+    use super::{escalation_json, escalation_notification_link, overview};
+
+    #[test]
+    fn escalation_json_errors_on_missing_or_mismatched_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use chrono::Utc;
+
+        let now = Utc::now();
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("e1".into())),
+            ("sourceType", MockCol::Str("ATTENDANCE".into())),
+            ("sourceId", MockCol::Str("att1".into())),
+            ("raisedById", MockCol::Str("adm1".into())),
+            ("raisedName", MockCol::OptStr(Some("Coord".into()))),
+            ("raisedRole", MockCol::OptStr(Some("ADMIN".into()))),
+            ("studentId", MockCol::Str("s1".into())),
+            ("studentName", MockCol::Str("Student".into())),
+            ("studentEmail", MockCol::Str("s@example.com".into())),
+            ("studentIdNo", MockCol::OptStr(None)),
+            ("summary", MockCol::Str("Late".into())),
+            ("policyDetails", MockCol::Str("Policy".into())),
+            ("status", MockCol::Str("OPEN".into())),
+            ("rulingNote", MockCol::OptStr(None)),
+            ("ruledById", MockCol::OptStr(None)),
+            ("ruledAt", MockCol::OptDt(None)),
+            ("createdAt", MockCol::Dt(now)),
+        ]);
+        let mapped = escalation_json(&row, false).expect("base escalation row should map");
+        assert!(mapped["ruledBy"].is_null());
+        assert!(mapped["timeIn"].is_null());
+
+        assert!(matches!(
+            escalation_json(&row, true),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "timeIn"
+        ));
+
+        row.insert("status", MockCol::Bool(false));
+        assert!(matches!(
+            escalation_json(&row, false),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+    }
 
     #[tokio::test]
     async fn overview_counts_only_pending_shifts_without_time_out() {
@@ -730,8 +831,7 @@ async fn admins_list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let rows = data_query
         .push(" ORDER BY u.\"fullName\" ASC LIMIT ")
         .push_bind(ps)
@@ -740,16 +840,21 @@ async fn admins_list(
         .build()
         .fetch_all(&state.db)
         .await?;
-    let data: Vec<serde_json::Value> = rows.into_iter().map(|r| json!({
-        "id": r.try_get::<String,_>("id").unwrap_or_default(),
-        "fullName": r.try_get::<String,_>("fullName").unwrap_or_default(),
-        "email": r.try_get::<String,_>("email").unwrap_or_default(),
-        "phone": r.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "status": r.try_get::<String,_>("status").unwrap_or_default(),
-        "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "coordinatedBatches": r.try_get::<i64,_>("coordinatedBatches").unwrap_or(0),
-        "assignedRooms": r.try_get::<i64,_>("assignedRooms").unwrap_or(0),
-    })).collect();
+    let data = rows
+        .into_iter()
+        .map(|r| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "fullName": r.try_get::<String, _>("fullName")?,
+                "email": r.try_get::<String, _>("email")?,
+                "phone": r.try_get::<Option<String>, _>("phone")?,
+                "status": r.try_get::<String, _>("status")?,
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+                "coordinatedBatches": r.try_get::<i64, _>("coordinatedBatches")?,
+                "assignedRooms": r.try_get::<i64, _>("assignedRooms")?,
+            }))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
         json!({"data": data, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
     ))
@@ -801,7 +906,7 @@ async fn admins_create(
     }
     let id = Uuid::new_v4().to_string();
     let hash = crate::auth::hash_password_async(b.password).await?;
-    sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
+    sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,0,true)")
         .bind(&id).bind(&email).bind(&hash).bind(b.full_name.trim()).bind(b.phone.as_deref()).bind(b.program.as_deref()).bind(b.section.as_deref()).execute(&state.db).await?;
     crate::audit::write_audit_log(
         &state,

@@ -21,6 +21,8 @@ impl Role {
     }
 }
 
+pub(crate) const CONVERSATION_ACCESS_PREDICATE: &str = "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=u.user_id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))";
+
 /// Deep authorization and Technical Staff Scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.
 #[derive(Clone, Debug)]
@@ -396,13 +398,14 @@ impl<'a> ActorScope<'a> {
             if rest.split('/').next() == Some(self.user_id) {
                 return Ok(true);
             }
-            let in_message = sqlx::query(
-                "SELECT 1 FROM \"Message\" m JOIN \"ConversationMember\" cm ON cm.\"conversationId\"=m.\"conversationId\" WHERE m.\"attachmentKey\"=$1 AND cm.\"userId\"=$2 LIMIT 1",
-            )
-            .bind(key)
-            .bind(self.user_id)
-            .fetch_optional(&mut *conn)
-            .await?;
+            let query = format!(
+                "SELECT 1 FROM \"Message\" m JOIN \"Conversation\" c ON c.conversation_id=m.\"conversationId\" JOIN \"User\" u ON u.user_id=$2 WHERE m.\"attachmentKey\"=$1 AND {CONVERSATION_ACCESS_PREDICATE} LIMIT 1"
+            );
+            let in_message = sqlx::query(&query)
+                .bind(key)
+                .bind(self.user_id)
+                .fetch_optional(&mut *conn)
+                .await?;
             if in_message.is_some() {
                 return Ok(true);
             }

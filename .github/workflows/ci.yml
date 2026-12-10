@@ -45,6 +45,12 @@ jobs:
       DATABASE_URL: postgresql://techtracker:techtracker_ci@127.0.0.1:5432/techtracker?schema=public
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check Rust coding standards
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/check-rust-standards.sh "$BASE_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -59,7 +65,7 @@ jobs:
       - run: npx prisma db push
       - run: npm run db:post-push
       - run: cd backend && cargo clippy --all-targets -- -D warnings
-      - run: cd backend && cargo test
+      - run: cd backend && cargo test -- --include-ignored
 
   integration:
     runs-on: ubuntu-latest

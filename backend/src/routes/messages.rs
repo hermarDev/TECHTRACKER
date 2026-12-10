@@ -1,6 +1,7 @@
 use crate::audit::write_audit_log;
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::CONVERSATION_ACCESS_PREDICATE;
 use crate::state::AppState;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -65,6 +66,21 @@ pub fn router() -> Router<AppState> {
         .route("/api/messages/:conversation_id", post(send_to_conv))
 }
 
+async fn has_conversation_access(
+    db: &sqlx::PgPool,
+    conversation_id: &str,
+    user_id: &str,
+) -> Result<bool> {
+    let query = format!(
+        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$2 WHERE c.conversation_id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
+    );
+    Ok(sqlx::query_scalar(&query)
+        .bind(conversation_id)
+        .bind(user_id)
+        .fetch_one(db)
+        .await?)
+}
+
 async fn contacts(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -81,14 +97,14 @@ async fn contacts(
     let contacts = rows
         .iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<String, _>("id").unwrap_or_default(),
-                "fullName": row.try_get::<String, _>("fullName").unwrap_or_default(),
-                "email": row.try_get::<String, _>("email").unwrap_or_default(),
-                "role": row.try_get::<String, _>("role").unwrap_or_default(),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "fullName": row.try_get::<String, _>("fullName")?,
+                "email": row.try_get::<String, _>("email")?,
+                "role": row.try_get::<String, _>("role")?,
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "contacts": contacts })))
 }
 
@@ -119,58 +135,56 @@ async fn list(
     let page_size = page_size.min(50);
     let skip = page.saturating_sub(1).saturating_mul(page_size);
     // conversations where user is member, paginated independently of the message window
-    let total: i64 = sqlx::query("SELECT COUNT(*) AS c FROM \"Conversation\" WHERE conversation_id IN (SELECT \"conversationId\" FROM \"ConversationMember\" WHERE \"userId\"=$1)")
+    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE}");
+    let total: i64 = sqlx::query(&total_query)
         .bind(&auth.0.sub)
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
-    let convs = sqlx::query("SELECT conversation_id AS id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE conversation_id IN (SELECT \"conversationId\" FROM \"ConversationMember\" WHERE \"userId\"=$1) ORDER BY \"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3")
-        .bind(&auth.0.sub).bind(page_size).bind(skip).fetch_all(&state.db).await?;
-    let conv_ids: Vec<String> = convs
+        .try_get("c")?;
+    let conv_query = format!("SELECT c.conversation_id AS id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
+    let convs = sqlx::query(&conv_query)
+        .bind(&auth.0.sub)
+        .bind(page_size)
+        .bind(skip)
+        .fetch_all(&state.db)
+        .await?;
+    let conv_ids: Vec<&str> = convs
         .iter()
-        .map(|c| c.try_get::<String, _>("id").unwrap_or_default())
-        .collect();
+        .map(|c| c.try_get::<&str, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let batch_ids: Vec<String> = convs
         .iter()
-        .filter_map(|c| c.try_get::<Option<String>, _>("batchId").ok().flatten())
+        .map(|c| c.try_get::<Option<String>, _>("batchId"))
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
         .collect();
 
     let mut members_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for m in sqlx::query("SELECT cm.conversation_member_id AS id,cm.\"conversationId\",cm.\"userId\",cm.\"joinedAt\"::timestamptz,u.\"fullName\",u.email,u.role::text FROM \"ConversationMember\" cm JOIN \"User\" u ON cm.\"userId\"=u.user_id WHERE cm.\"conversationId\" = ANY($1)")
-        .bind(&conv_ids).fetch_all(&state.db).await?
-    {
-        let cid: String = m.try_get("conversationId").unwrap_or_default();
-        members_by_conv.entry(cid).or_default().push(json!({
-            "id": m.try_get::<String,_>("id").unwrap_or_default(),
-            "conversationId": m.try_get::<String,_>("conversationId").unwrap_or_default(),
-            "userId": m.try_get::<String,_>("userId").unwrap_or_default(),
-            "joinedAt": m.try_get::<chrono::DateTime<Utc>,_>("joinedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "user": {
-                "id": m.try_get::<String,_>("userId").unwrap_or_default(),
-                "fullName": m.try_get::<String,_>("fullName").unwrap_or_default(),
-                "email": m.try_get::<String,_>("email").unwrap_or_default(),
-                "role": m.try_get::<String,_>("role").unwrap_or_default(),
-            }
-        }));
+    for m in conversation_members(&state.db, &conv_ids).await? {
+        let cid: String = m.try_get("conversationId")?;
+        members_by_conv
+            .entry(cid)
+            .or_default()
+            .push(conversation_member_json(&m, true)?);
     }
     let mut messages_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for m in sqlx::query("SELECT message_id AS id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn <= 50 ORDER BY \"conversationId\", \"createdAt\" DESC")
         .bind(&conv_ids).fetch_all(&state.db).await?
     {
-        let cid: String = m.try_get("conversationId").unwrap_or_default();
+        let cid: String = m.try_get("conversationId")?;
         messages_by_conv.entry(cid).or_default().push(json!({
-            "id": m.try_get::<String,_>("id").unwrap_or_default(),
-            "conversationId": m.try_get::<String,_>("conversationId").unwrap_or_default(),
-            "senderId": m.try_get::<String,_>("senderId").unwrap_or_default(),
-            "body": m.try_get::<String,_>("body").unwrap_or_default(),
-            "attachmentKey": m.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
-            "attachmentName": m.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
-            "attachmentMime": m.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
-            "attachmentSize": m.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
-            "createdAt": m.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+            "id": m.try_get::<String, _>("id")?,
+            "conversationId": m.try_get::<String, _>("conversationId")?,
+            "senderId": m.try_get::<String, _>("senderId")?,
+            "body": m.try_get::<String, _>("body")?,
+            "attachmentKey": m.try_get::<Option<String>, _>("attachmentKey")?,
+            "attachmentName": m.try_get::<Option<String>, _>("attachmentName")?,
+            "attachmentMime": m.try_get::<Option<String>, _>("attachmentMime")?,
+            "attachmentSize": m.try_get::<Option<i32>, _>("attachmentSize")?,
+            "createdAt": m.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
         }));
     }
     let mut batches_by_id: std::collections::HashMap<String, serde_json::Value> =
@@ -181,13 +195,13 @@ async fn list(
             .fetch_all(&state.db)
             .await?
     {
-        let id: String = b.try_get("id").unwrap_or_default();
+        let id: String = b.try_get("id")?;
         batches_by_id.insert(
             id.clone(),
             json!({
                 "id": id,
-                "name": b.try_get::<String,_>("name").unwrap_or_default(),
-                "section": b.try_get::<String,_>("section").unwrap_or_default(),
+                "name": b.try_get::<String, _>("name")?,
+                "section": b.try_get::<String, _>("section")?,
             }),
         );
     }
@@ -197,17 +211,17 @@ async fn list(
         let cid: String = c.try_get("id")?;
         let members_json = members_by_conv.get(&cid).cloned().unwrap_or_default();
         let msgs_json = messages_by_conv.get(&cid).cloned().unwrap_or_default();
-        let batch_id: Option<String> = c.try_get("batchId").ok();
+        let batch_id: Option<String> = c.try_get("batchId")?;
         let batch_json = batch_id
             .as_ref()
             .and_then(|bid| batches_by_id.get(bid).cloned());
         out.push(json!({
             "id": cid,
-            "title": c.try_get::<Option<String>,_>("title").unwrap_or(None),
-            "type": c.try_get::<String,_>("type").unwrap_or_default(),
+            "title": c.try_get::<Option<String>, _>("title")?,
+            "type": c.try_get::<String, _>("type")?,
             "batchId": batch_id,
-            "createdAt": c.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "updatedAt": c.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+            "createdAt": c.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+            "updatedAt": c.try_get::<chrono::DateTime<Utc>, _>("updatedAt")?.to_rfc3339(),
             "members": members_json,
             "messages": msgs_json,
             "batch": batch_json,
@@ -248,14 +262,7 @@ async fn list_history(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let is_member: i64 = sqlx::query("SELECT COUNT(*) AS c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-        .bind(conversation_id)
-        .bind(user_id)
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")
-        .unwrap_or(0);
-    if is_member == 0 {
+    if !has_conversation_access(&state.db, conversation_id, user_id).await? {
         return Err(AppError::Forbidden);
     }
 
@@ -299,38 +306,19 @@ async fn list_history(
         .collect::<Vec<_>>();
     let items = rows
         .iter()
-        .map(|message| {
-            let sender_id = message
-                .try_get::<String, _>("senderId")
-                .unwrap_or_default();
-            json!({
-                "id": message.try_get::<String,_>("id").unwrap_or_default(),
-                "conversationId": message.try_get::<String,_>("conversationId").unwrap_or_default(),
-                "senderId": sender_id,
-                "body": message.try_get::<String,_>("body").unwrap_or_default(),
-                "attachmentKey": message.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
-                "attachmentName": message.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
-                "attachmentMime": message.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
-                "attachmentSize": message.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
-                "createdAt": message.try_get::<DateTime<Utc>,_>("createdAt").map(|date| date.to_rfc3339()).unwrap_or_default(),
-                "sender": {
-                    "id": sender_id,
-                    "fullName": message.try_get::<String,_>("senderFullName").unwrap_or_default(),
-                    "email": message.try_get::<String,_>("senderEmail").unwrap_or_default(),
-                },
-            })
-        })
-        .collect::<Vec<_>>();
+        .map(message_with_sender_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     let next_cursor = if has_more {
-        rows.last().map(|message| {
-            let created_at = message
-                .try_get::<DateTime<Utc>, _>("createdAt")
-                .map(|date| date.to_rfc3339_opts(SecondsFormat::Micros, true))
-                .unwrap_or_default();
-            let id = message.try_get::<String, _>("id").unwrap_or_default();
-            format!("{created_at}~{id}")
-        })
+        rows.last()
+            .map(|message| {
+                let created_at = message
+                    .try_get::<DateTime<Utc>, _>("createdAt")?
+                    .to_rfc3339_opts(SecondsFormat::Micros, true);
+                let id = message.try_get::<String, _>("id")?;
+                Ok::<_, sqlx::Error>(format!("{created_at}~{id}"))
+            })
+            .transpose()?
     } else {
         None
     };
@@ -406,9 +394,7 @@ async fn create_or_send(
         .ok_or_else(|| AppError::NotFound)?;
         let _ = conv;
         // membership check
-        let is_member: i64 = sqlx::query("SELECT COUNT(*) as c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-            .bind(cid).bind(&auth.0.sub).fetch_one(&state.db).await?.try_get("c").unwrap_or(0);
-        if is_member == 0 {
+        if !has_conversation_access(&state.db, cid, &auth.0.sub).await? {
             return Err(AppError::Forbidden);
         }
         // create message
@@ -528,9 +514,7 @@ async fn send_to_conv(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let is_member: i64 = sqlx::query("SELECT COUNT(*) as c FROM \"ConversationMember\" WHERE \"conversationId\"=$1 AND \"userId\"=$2")
-        .bind(&conv_id).bind(&auth.0.sub).fetch_one(&state.db).await?.try_get("c").unwrap_or(0);
-    if is_member == 0 {
+    if !has_conversation_access(&state.db, &conv_id, &auth.0.sub).await? {
         return Err(AppError::Forbidden);
     }
     let msg_json = insert_and_load_message(&state, &conv_id, &auth.0.sub, &b, None).await?;
@@ -568,30 +552,89 @@ async fn insert_and_load_message(
     if let Some(tx) = tx {
         tx.commit().await?;
     }
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         state,
         Some(sender_id),
         "MESSAGE_SENT",
         "Message",
         &mid,
         json!({"conversationId": conv_id}),
-    )
-    .await
-    .ok();
+    ).await,
+        "send message",
+    );
 
     let msg = sqlx::query("SELECT m.message_id AS id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.user_id=m.\"senderId\" WHERE m.message_id=$1").bind(&mid).fetch_one(&state.db).await?;
+    Ok(message_with_sender_json(&msg)?)
+}
+
+fn message_with_sender_json(
+    message: &impl super::RowGet,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let sender_id = message.get_str("senderId")?;
     Ok(json!({
-        "id": msg.try_get::<String,_>("id").unwrap_or_default(),
-        "conversationId": msg.try_get::<String,_>("conversationId").unwrap_or_default(),
-        "senderId": msg.try_get::<String,_>("senderId").unwrap_or_default(),
-        "body": msg.try_get::<String,_>("body").unwrap_or_default(),
-        "attachmentKey": msg.try_get::<Option<String>,_>("attachmentKey").unwrap_or(None),
-        "attachmentName": msg.try_get::<Option<String>,_>("attachmentName").unwrap_or(None),
-        "attachmentMime": msg.try_get::<Option<String>,_>("attachmentMime").unwrap_or(None),
-        "attachmentSize": msg.try_get::<Option<i32>,_>("attachmentSize").unwrap_or(None),
-        "createdAt": msg.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "sender": {"id": msg.try_get::<String,_>("senderId").unwrap_or_default(), "fullName": msg.try_get::<String,_>("senderFullName").unwrap_or_default(), "email": msg.try_get::<String,_>("senderEmail").unwrap_or_default()},
+        "id": message.get_str("id")?,
+        "conversationId": message.get_str("conversationId")?,
+        "senderId": sender_id,
+        "body": message.get_str("body")?,
+        "attachmentKey": message.get_opt_str("attachmentKey")?,
+        "attachmentName": message.get_opt_str("attachmentName")?,
+        "attachmentMime": message.get_opt_str("attachmentMime")?,
+        "attachmentSize": message.get_opt_i32("attachmentSize")?,
+        "createdAt": message.get_dt("createdAt")?.to_rfc3339(),
+        "sender": {
+            "id": sender_id,
+            "fullName": message.get_str("senderFullName")?,
+            "email": message.get_str("senderEmail")?,
+        },
     }))
+}
+
+fn conversation_member_json(
+    m: &impl super::RowGet,
+    include_user: bool,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let mut member = json!({
+        "id": m.get_str("id")?,
+        "conversationId": m.get_str("conversationId")?,
+        "userId": m.get_str("userId")?,
+        "joinedAt": m.get_dt("joinedAt")?.to_rfc3339(),
+    });
+    if include_user {
+        member["user"] = json!({
+            "id": m.get_str("userId")?,
+            "fullName": m.get_str("fullName")?,
+            "email": m.get_str("email")?,
+            "role": m.get_str("role")?,
+        });
+    }
+    Ok(member)
+}
+
+async fn conversation_members(
+    db: &sqlx::PgPool,
+    ids: &[&str],
+) -> Result<Vec<sqlx::postgres::PgRow>> {
+    // Derived members need stable response metadata even without a stored membership.
+    let query = format!(
+        r#"SELECT COALESCE(cm.conversation_member_id, c.conversation_id || ':' || u.user_id) AS id,
+                  c.conversation_id AS "conversationId", u.user_id AS "userId",
+                  COALESCE(cm."joinedAt", GREATEST(c."createdAt", u."createdAt"))::timestamptz AS "joinedAt",
+                  u."fullName", u.email, u.role::text
+           FROM "Conversation" c
+           JOIN LATERAL (
+               SELECT stored."userId" FROM "ConversationMember" stored
+               WHERE stored."conversationId" = c.conversation_id
+               UNION
+               SELECT student.user_id FROM "User" student
+               WHERE c.type::text = 'BATCH' AND student."batchId" = c."batchId"
+                 AND student.role::text = 'STUDENT'
+           ) candidate ON true
+           JOIN "User" u ON u.user_id = candidate."userId"
+           LEFT JOIN "ConversationMember" cm ON cm."conversationId" = c.conversation_id AND cm."userId" = u.user_id
+           WHERE c.conversation_id = ANY($1) AND {CONVERSATION_ACCESS_PREDICATE}"#
+    );
+    Ok(sqlx::query(&query).bind(ids).fetch_all(db).await?)
 }
 
 async fn conversation_with_members(
@@ -602,34 +645,35 @@ async fn conversation_with_members(
 ) -> Result<serde_json::Value> {
     let row = sqlx::query("SELECT conversation_id AS id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE conversation_id=$1")
         .bind(id).fetch_one(&state.db).await?;
-    let members = sqlx::query("SELECT cm.conversation_member_id AS id,cm.\"conversationId\",cm.\"userId\",cm.\"joinedAt\"::timestamptz,u.\"fullName\",u.email,u.role::text FROM \"ConversationMember\" cm JOIN \"User\" u ON u.user_id=cm.\"userId\" WHERE cm.\"conversationId\"=$1")
-        .bind(id).fetch_all(&state.db).await?;
-    let members: Vec<serde_json::Value> = members.into_iter().map(|m| {
-        let mut member = json!({
-            "id": m.try_get::<String,_>("id").unwrap_or_default(),
-            "conversationId": m.try_get::<String,_>("conversationId").unwrap_or_default(),
-            "userId": m.try_get::<String,_>("userId").unwrap_or_default(),
-            "joinedAt": m.try_get::<chrono::DateTime<Utc>,_>("joinedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        });
-        if include_member_users {
-            member["user"] = json!({"id": m.try_get::<String,_>("userId").unwrap_or_default(), "fullName": m.try_get::<String,_>("fullName").unwrap_or_default(), "email": m.try_get::<String,_>("email").unwrap_or_default(), "role": m.try_get::<String,_>("role").unwrap_or_default()});
-        }
-        member
-    }).collect();
-    let batch_id: Option<String> = row.try_get("batchId").unwrap_or(None);
+    let members = conversation_members(&state.db, &[id]).await?;
+    let members = members
+        .iter()
+        .map(|m| conversation_member_json(m, include_member_users))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let batch_id: Option<String> = row.try_get("batchId")?;
     let mut conversation = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "title": row.try_get::<Option<String>,_>("title").unwrap_or(None),
-        "type": row.try_get::<String,_>("type").unwrap_or_default(),
+        "id": row.try_get::<String, _>("id")?,
+        "title": row.try_get::<Option<String>, _>("title")?,
+        "type": row.try_get::<String, _>("type")?,
         "batchId": batch_id,
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "createdAt": row.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+        "updatedAt": row.try_get::<chrono::DateTime<Utc>, _>("updatedAt")?.to_rfc3339(),
         "members": members,
     });
     if include_batch {
         let batch = if let Some(batch_id) = batch_id {
-            sqlx::query("SELECT batch_id AS id,name,section FROM \"Batch\" WHERE batch_id=$1").bind(batch_id).fetch_optional(&state.db).await?
-                .map(|b| json!({"id": b.try_get::<String,_>("id").unwrap_or_default(), "name": b.try_get::<String,_>("name").unwrap_or_default(), "section": b.try_get::<String,_>("section").unwrap_or_default()}))
+            sqlx::query("SELECT batch_id AS id,name,section FROM \"Batch\" WHERE batch_id=$1")
+                .bind(batch_id)
+                .fetch_optional(&state.db)
+                .await?
+                .map(|b| {
+                    Ok::<_, sqlx::Error>(json!({
+                        "id": b.try_get::<String, _>("id")?,
+                        "name": b.try_get::<String, _>("name")?,
+                        "section": b.try_get::<String, _>("section")?,
+                    }))
+                })
+                .transpose()?
         } else {
             None
         };
@@ -641,7 +685,7 @@ async fn conversation_with_members(
 #[cfg(test)]
 mod tests {
     use super::{
-        direct_pair_key, direct_recipient_ids, parse_message_cursor,
+        direct_pair_key, direct_recipient_ids, parse_message_cursor, CONVERSATION_ACCESS_PREDICATE,
     };
     use chrono::SecondsFormat;
 
@@ -683,5 +727,42 @@ mod tests {
         assert!(parse_message_cursor("message-123").is_err());
         assert!(parse_message_cursor("not-a-time~message-123").is_err());
         assert!(parse_message_cursor("2026-11-29T03:04:05Z~").is_err());
+    }
+
+    #[test]
+    fn batch_chat_access_uses_the_students_current_batch() {
+        let predicate = CONVERSATION_ACCESS_PREDICATE;
+        assert!(predicate.contains("u.\"batchId\"=c.\"batchId\""));
+        assert!(predicate.contains("u.role::text='STUDENT' AND c.type::text='BATCH'"));
+        assert!(predicate.contains("ConversationMember"));
+        assert!(predicate.contains("u.role::text<>'STUDENT' OR c.type::text<>'BATCH'"));
+    }
+
+    #[test]
+    fn message_with_sender_json_preserves_null_attachment_and_errors_on_bad_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use super::message_with_sender_json;
+        use chrono::Utc;
+
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("m1".into())),
+            ("conversationId", MockCol::Str("c1".into())),
+            ("senderId", MockCol::Str("u1".into())),
+            ("body", MockCol::Str("hi".into())),
+            ("attachmentKey", MockCol::OptStr(None)),
+            ("attachmentName", MockCol::OptStr(None)),
+            ("attachmentMime", MockCol::OptStr(None)),
+            ("attachmentSize", MockCol::OptI32(None)),
+            ("createdAt", MockCol::Dt(Utc::now())),
+            ("senderFullName", MockCol::Str("Alice".into())),
+            ("senderEmail", MockCol::Str("a@example.com".into())),
+        ]);
+        let mapped = message_with_sender_json(&row).expect("valid message row should map");
+        assert!(mapped["attachmentSize"].is_null());
+        row.remove("attachmentSize");
+        assert!(matches!(
+            message_with_sender_json(&row),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "attachmentSize"
+        ));
     }
 }

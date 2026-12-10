@@ -2,7 +2,7 @@ use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{read_field_capped, AllowedMedia, EvidenceStorage, MAX_UPLOAD_BYTES};
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
@@ -48,6 +48,7 @@ const TASK_STATUSES: [&str; 5] = [
 ];
 
 const MAX_TASK_ATTACHMENTS: usize = 5;
+const TASK_UPLOAD_BODY_LIMIT_BYTES: usize = 27 * 1024 * 1024;
 
 fn ensure_task_attachment_capacity(uploads: &[(Vec<u8>, &'static str)]) -> Result<()> {
     if uploads.len() >= MAX_TASK_ATTACHMENTS {
@@ -83,11 +84,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/config/task-options", patch(options_patch))
         .route("/api/tasks", get(list).post(create))
         .route("/api/tasks/batchmates", get(batchmates))
-        .route("/api/tasks/self", post(create_self))
+        .route(
+            "/api/tasks/self",
+            post(create_self).layer(DefaultBodyLimit::max(TASK_UPLOAD_BODY_LIMIT_BYTES)),
+        )
         .route("/api/tasks/:id", get(get_one))
         .route("/api/tasks/:id/confirm", post(confirm_self_task))
         .route("/api/tasks/:id/start", post(start))
-        .route("/api/tasks/:id/submit", post(submit))
+        .route(
+            "/api/tasks/:id/submit",
+            post(submit).layer(DefaultBodyLimit::max(TASK_UPLOAD_BODY_LIMIT_BYTES)),
+        )
         .route("/api/tasks/:id/review", post(review))
 }
 
@@ -207,14 +214,14 @@ async fn batchmates(
     let batchmates = rows
         .into_iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<String,_>("id").unwrap_or_default(),
-                "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-                "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-                "onDuty": row.try_get::<bool,_>("onDuty").unwrap_or(false),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "fullName": row.try_get::<String, _>("fullName")?,
+                "studentIdNo": row.try_get::<Option<String>, _>("studentIdNo")?,
+                "onDuty": row.try_get::<bool, _>("onDuty")?,
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(json!({"batchmates": batchmates})))
 }
 
@@ -391,7 +398,7 @@ async fn create_self(
         for row in rows {
             teammate_duty.insert(
                 row.try_get::<String, _>("id")?,
-                row.try_get::<bool, _>("onDuty").unwrap_or(false),
+                row.try_get::<bool, _>("onDuty")?,
             );
         }
         if config.require_active_shift_for_unassigned
@@ -491,36 +498,13 @@ async fn create_self(
         .bind(&task_id).fetch_one(&state.db).await?;
     let assignment_rows = sqlx::query("SELECT ta.task_assignment_id AS id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz,u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON u.user_id=ta.\"studentId\" WHERE ta.\"taskId\"=$1 ORDER BY ta.\"createdAt\" ASC")
         .bind(&task_id).fetch_all(&state.db).await?;
-    let assignments = assignment_rows.into_iter().map(|row| json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "taskId": row.try_get::<String,_>("taskId").unwrap_or_default(),
-        "studentId": row.try_get::<String,_>("studentId").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "startedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("startedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "acceptedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("acceptedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "student": {"id": row.try_get::<String,_>("studentId").unwrap_or_default(), "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(), "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None)},
-    })).collect::<Vec<_>>();
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({"task": {
-            "id": task.try_get::<String,_>("id")?,
-            "title": task.try_get::<String,_>("title")?,
-            "instructions": task.try_get::<String,_>("instructions")?,
-            "category": task.try_get::<String,_>("category")?,
-            "origin": task.try_get::<String,_>("origin")?,
-            "targetLab": task.try_get::<Option<String>,_>("targetLab")?,
-            "targetUnits": task.try_get::<Option<String>,_>("targetUnits")?,
-            "deadline": task.try_get::<chrono::DateTime<Utc>,_>("deadline")?.to_rfc3339(),
-            "batchId": task.try_get::<Option<String>,_>("batchId")?,
-            "createdById": task.try_get::<String,_>("createdById")?,
-            "createdAt": task.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339(),
-            "updatedAt": task.try_get::<chrono::DateTime<Utc>,_>("updatedAt")?.to_rfc3339(),
-            "assignments": assignments,
-        }})),
-    )
-        .into_response())
+    let assignments = assignment_rows
+        .iter()
+        .map(assignment_with_student_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut task_json = task_row_json(&task)?;
+    task_json["assignments"] = json!(assignments);
+    Ok((StatusCode::CREATED, Json(json!({"task": task_json}))).into_response())
 }
 
 async fn confirm_self_task(
@@ -626,7 +610,7 @@ async fn confirm_self_task(
     tx.commit().await?;
     let assignment = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1")
         .bind(&assignment_id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"assignment": assignment_json(&assignment)})).into_response())
+    Ok(Json(json!({"assignment": assignment_json(&assignment)?})).into_response())
 }
 
 async fn list(
@@ -701,8 +685,7 @@ async fn list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
 
     let rows = data_query
         .push(" ORDER BY t.\"createdAt\" DESC LIMIT ")
@@ -715,8 +698,8 @@ async fn list(
 
     let task_ids: Vec<String> = rows
         .iter()
-        .filter_map(|r| r.try_get::<String, _>("id").ok())
-        .collect();
+        .map(|r| r.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut assigns_by_task: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !task_ids.is_empty() {
@@ -728,22 +711,11 @@ async fn list(
                 .bind(&task_ids).fetch_all(&state.db).await?
         };
         for a in assigns {
-            let tid: String = a.try_get("taskId").unwrap_or_default();
-            assigns_by_task.entry(tid.clone()).or_default().push(json!({
-                "id": a.try_get::<String,_>("id").unwrap_or_default(),
-                "taskId": tid,
-                "studentId": a.try_get::<String,_>("studentId").unwrap_or_default(),
-                "status": a.try_get::<String,_>("status").unwrap_or_default(),
-                "startedAt": a.try_get::<Option<chrono::DateTime<Utc>>,_>("startedAt").ok().flatten().map(|d| d.to_rfc3339()),
-                "acceptedAt": a.try_get::<Option<chrono::DateTime<Utc>>,_>("acceptedAt").ok().flatten().map(|d| d.to_rfc3339()),
-                "createdAt": a.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-                "updatedAt": a.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-                "student": {
-                    "id": a.try_get::<String,_>("studentId").unwrap_or_default(),
-                    "fullName": a.try_get::<String,_>("fullName").unwrap_or_default(),
-                    "studentIdNo": a.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-                }
-            }));
+            let tid: String = a.try_get("taskId")?;
+            assigns_by_task
+                .entry(tid)
+                .or_default()
+                .push(assignment_with_student_json(&a)?);
         }
     }
 
@@ -751,22 +723,9 @@ async fn list(
     for r in rows {
         let task_id: String = r.try_get("id")?;
         let assignments = assigns_by_task.remove(&task_id).unwrap_or_default();
-
-        items.push(json!({
-            "id": task_id,
-            "title": r.try_get::<String,_>("title").unwrap_or_default(),
-            "instructions": r.try_get::<String,_>("instructions").unwrap_or_default(),
-            "category": r.try_get::<String,_>("category").unwrap_or_default(),
-            "origin": r.try_get::<String,_>("origin").unwrap_or_else(|_| "ASSIGNED".into()),
-            "targetLab": r.try_get::<Option<String>,_>("targetLab").unwrap_or(None),
-            "targetUnits": r.try_get::<Option<String>,_>("targetUnits").unwrap_or(None),
-            "deadline": r.try_get::<chrono::DateTime<Utc>,_>("deadline").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "batchId": r.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-            "createdById": r.try_get::<String,_>("createdById").unwrap_or_default(),
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "updatedAt": r.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "assignments": assignments,
-        }));
+        let mut item = task_row_json(&r)?;
+        item["assignments"] = json!(assignments);
+        items.push(item);
     }
 
     Ok(Json(
@@ -850,20 +809,7 @@ async fn create(
 
     let task_row = sqlx::query("SELECT task_id AS id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE task_id=$1")
         .bind(&task_id).fetch_one(&state.db).await?;
-    let task = json!({
-        "id": task_row.try_get::<String,_>("id").unwrap_or_default(),
-        "title": task_row.try_get::<String,_>("title").unwrap_or_default(),
-        "instructions": task_row.try_get::<String,_>("instructions").unwrap_or_default(),
-        "category": task_row.try_get::<String,_>("category").unwrap_or_default(),
-        "origin": task_row.try_get::<String,_>("origin").unwrap_or_else(|_| "ASSIGNED".into()),
-        "targetLab": task_row.try_get::<Option<String>,_>("targetLab").unwrap_or(None),
-        "targetUnits": task_row.try_get::<Option<String>,_>("targetUnits").unwrap_or(None),
-        "deadline": task_row.try_get::<chrono::DateTime<Utc>,_>("deadline").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "batchId": task_row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-        "createdById": task_row.try_get::<String,_>("createdById").unwrap_or_default(),
-        "createdAt": task_row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": task_row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    });
+    let task = task_row_json(&task_row)?;
     Ok((StatusCode::CREATED, Json(json!({"task": task}))).into_response())
 }
 
@@ -877,8 +823,8 @@ async fn get_one(
         .bind(&id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
     let created_by: String = task.try_get("createdById")?;
     if scope.role == crate::scope::Role::Admin {
-        let origin: String = task.try_get("origin").unwrap_or_default();
-        let batch_id: Option<String> = task.try_get("batchId").unwrap_or(None);
+        let origin: String = task.try_get("origin")?;
+        let batch_id: Option<String> = task.try_get("batchId")?;
         let mut conn = state.db.acquire().await?;
         if !scope
             .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
@@ -900,8 +846,8 @@ async fn get_one(
 
     let assignment_ids: Vec<String> = assigns
         .iter()
-        .filter_map(|a| a.try_get::<String, _>("id").ok())
-        .collect();
+        .map(|a| a.try_get::<String, _>("id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut remarks_by_assign: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     let mut subs_by_assign: std::collections::HashMap<String, Vec<serde_json::Value>> =
@@ -914,76 +860,47 @@ async fn get_one(
         }
         query.push(" ORDER BY tr.\"createdAt\"::timestamptz ASC");
         for rm in query.build().fetch_all(&state.db).await? {
-            let aid: String = rm.try_get("assignmentId").unwrap_or_default();
+            let aid: String = rm.try_get("assignmentId")?;
+            let author_id: String = rm.try_get("authorId")?;
             remarks_by_assign.entry(aid.clone()).or_default().push(json!({
-                "id": rm.try_get::<String,_>("id").unwrap_or_default(),
+                "id": rm.try_get::<String, _>("id")?,
                 "assignmentId": aid,
-                "authorId": rm.try_get::<String,_>("authorId").unwrap_or_default(),
+                "authorId": author_id,
                 "author": {
-                    "id": rm.try_get::<String,_>("authorId").unwrap_or_default(),
-                    "fullName": rm.try_get::<Option<String>,_>("authorFullName").ok().flatten().unwrap_or_else(|| "Technical Staff".to_string()),
+                    "id": author_id,
+                    "fullName": rm.try_get::<Option<String>, _>("authorFullName")?.unwrap_or_else(|| "Technical Staff".to_string()),
                 },
-                "visibility": rm.try_get::<String,_>("visibility").unwrap_or_default(),
-                "body": rm.try_get::<String,_>("body").unwrap_or_default(),
-                "createdAt": rm.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+                "visibility": rm.try_get::<String, _>("visibility")?,
+                "body": rm.try_get::<String, _>("body")?,
+                "createdAt": rm.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
             }));
         }
         for s in sqlx::query("SELECT task_submission_id AS id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE \"assignmentId\" = ANY($1) ORDER BY version DESC")
             .bind(&assignment_ids).fetch_all(&state.db).await?
         {
-            let aid: String = s.try_get("assignmentId").unwrap_or_default();
+            let aid: String = s.try_get("assignmentId")?;
             subs_by_assign.entry(aid.clone()).or_default().push(json!({
-                "id": s.try_get::<String,_>("id").unwrap_or_default(),
+                "id": s.try_get::<String, _>("id")?,
                 "assignmentId": aid,
-                "version": s.try_get::<i32,_>("version").unwrap_or(0),
-                "summary": s.try_get::<String,_>("summary").unwrap_or_default(),
-                "attachmentKeys": s.try_get::<serde_json::Value,_>("attachmentKeys").unwrap_or(json!([])),
-                "submittedAt": s.try_get::<chrono::DateTime<Utc>,_>("submittedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+                "version": s.try_get::<i32, _>("version")?,
+                "summary": s.try_get::<String, _>("summary")?,
+                "attachmentKeys": s.try_get::<serde_json::Value, _>("attachmentKeys")?,
+                "submittedAt": s.try_get::<chrono::DateTime<Utc>, _>("submittedAt")?.to_rfc3339(),
             }));
         }
     }
 
-    let mut assignments = Vec::new();
+    let mut assignments = Vec::with_capacity(assigns.len());
     for a in assigns {
         let aid: String = a.try_get("id")?;
-        let student_id: String = a.try_get("studentId")?;
-        let remarks_json = remarks_by_assign.remove(&aid).unwrap_or_default();
-        let subs_json = subs_by_assign.remove(&aid).unwrap_or_default();
-
-        assignments.push(json!({
-            "id": aid,
-            "taskId": a.try_get::<String,_>("taskId").unwrap_or_default(),
-            "studentId": student_id,
-            "status": a.try_get::<String,_>("status").unwrap_or_default(),
-            "startedAt": a.try_get::<Option<chrono::DateTime<Utc>>,_>("startedAt").ok().flatten().map(|d| d.to_rfc3339()),
-            "acceptedAt": a.try_get::<Option<chrono::DateTime<Utc>>,_>("acceptedAt").ok().flatten().map(|d| d.to_rfc3339()),
-            "createdAt": a.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "updatedAt": a.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "student": {
-                "id": student_id,
-                "fullName": a.try_get::<String,_>("fullName").unwrap_or_default(),
-                "studentIdNo": a.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-            },
-            "submissions": subs_json,
-            "remarks": remarks_json,
-        }));
+        let mut assignment = assignment_with_student_json(&a)?;
+        assignment["submissions"] = json!(subs_by_assign.remove(&aid).unwrap_or_default());
+        assignment["remarks"] = json!(remarks_by_assign.remove(&aid).unwrap_or_default());
+        assignments.push(assignment);
     }
 
-    let task_json = json!({
-        "id": task.try_get::<String,_>("id").unwrap_or_default(),
-        "title": task.try_get::<String,_>("title").unwrap_or_default(),
-        "instructions": task.try_get::<String,_>("instructions").unwrap_or_default(),
-        "category": task.try_get::<String,_>("category").unwrap_or_default(),
-        "origin": task.try_get::<String,_>("origin").unwrap_or_else(|_| "ASSIGNED".into()),
-        "targetLab": task.try_get::<Option<String>,_>("targetLab").unwrap_or(None),
-        "targetUnits": task.try_get::<Option<String>,_>("targetUnits").unwrap_or(None),
-        "deadline": task.try_get::<chrono::DateTime<Utc>,_>("deadline").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "batchId": task.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-        "createdById": task.try_get::<String,_>("createdById").unwrap_or_default(),
-        "createdAt": task.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": task.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "assignments": assignments,
-    });
+    let mut task_json = task_row_json(&task)?;
+    task_json["assignments"] = json!(assignments);
     Ok(Json(json!({"task": task_json})))
 }
 
@@ -1042,20 +959,51 @@ async fn start(
     }
     let updated = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1")
         .bind(&aid).fetch_one(&state.db).await?;
-    Ok(Json(json!({"assignment": assignment_json(&updated)})).into_response())
+    Ok(Json(json!({"assignment": assignment_json(&updated)?})).into_response())
 }
 
-fn assignment_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "taskId": row.try_get::<String,_>("taskId").unwrap_or_default(),
-        "studentId": row.try_get::<String,_>("studentId").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "startedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("startedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "acceptedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("acceptedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    })
+fn task_row_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "title": row.get_str("title")?,
+        "instructions": row.get_str("instructions")?,
+        "category": row.get_str("category")?,
+        "origin": row.get_str("origin")?,
+        "targetLab": row.get_opt_str("targetLab")?,
+        "targetUnits": row.get_opt_str("targetUnits")?,
+        "deadline": row.get_dt("deadline")?.to_rfc3339(),
+        "batchId": row.get_opt_str("batchId")?,
+        "createdById": row.get_str("createdById")?,
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "updatedAt": row.get_dt("updatedAt")?.to_rfc3339(),
+    }))
+}
+
+fn assignment_json(
+    row: &impl super::RowGet,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "taskId": row.get_str("taskId")?,
+        "studentId": row.get_str("studentId")?,
+        "status": row.get_str("status")?,
+        "startedAt": row.get_opt_dt("startedAt")?.map(|d| d.to_rfc3339()),
+        "acceptedAt": row.get_opt_dt("acceptedAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "updatedAt": row.get_dt("updatedAt")?.to_rfc3339(),
+    }))
+}
+
+fn assignment_with_student_json(
+    row: &impl super::RowGet,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let mut item = assignment_json(row)?;
+    item["student"] = json!({
+        "id": row.get_str("studentId")?,
+        "fullName": row.get_str("fullName")?,
+        "studentIdNo": row.get_opt_str("studentIdNo")?,
+    });
+    Ok(item)
 }
 
 async fn submit(
@@ -1164,9 +1112,7 @@ async fn submit(
             "TaskAssignment",
             &aid,
             json!({"submissionId": sid, "version": new_v}),
-        )
-        .await
-        .ok();
+        ).await?;
         Ok(())
     }
     .await;
@@ -1246,8 +1192,8 @@ async fn review(
             .await?
             .ok_or(AppError::NotFound)?;
     let created_by: String = task.try_get("createdById")?;
-    let batch_id: Option<String> = task.try_get("batchId").unwrap_or(None);
-    let origin: String = task.try_get("origin").unwrap_or_default();
+    let batch_id: Option<String> = task.try_get("batchId")?;
+    let origin: String = task.try_get("origin")?;
     let mut conn = state.db.acquire().await?;
     if !scope
         .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
@@ -1318,9 +1264,7 @@ async fn review(
         "TaskAssignment",
         &aid,
         json!({"status": new_status}),
-    )
-    .await
-    .ok();
+    ).await?;
     let student_body = review_notification_body(b.student_visible_remark.as_deref());
     let notification_title = if new_status == "ACCEPTED" {
         "Task accepted"
@@ -1331,13 +1275,24 @@ async fn review(
         .bind(Uuid::new_v4().to_string()).bind(&student_id).bind(notification_title).bind(student_body).bind(format!("/tasks/{id}")).execute(&mut *tx).await?;
     tx.commit().await?;
     let updated = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1").bind(&aid).fetch_one(&state.db).await?;
-    Ok(Json(json!({"assignment": assignment_json(&updated)})))
+    Ok(Json(json!({"assignment": assignment_json(&updated)?})))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS};
+    use super::{
+        ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS,
+        TASK_UPLOAD_BODY_LIMIT_BYTES,
+    };
     use crate::error::AppError;
+    use crate::storage::MAX_UPLOAD_BYTES;
+
+    #[test]
+    fn task_upload_body_limit_covers_five_max_attachments() {
+        let max_combined_files = MAX_TASK_ATTACHMENTS * MAX_UPLOAD_BYTES;
+        assert!(TASK_UPLOAD_BODY_LIMIT_BYTES > max_combined_files);
+        assert_eq!(TASK_UPLOAD_BODY_LIMIT_BYTES, 27 * 1024 * 1024);
+    }
 
     #[test]
     fn task_upload_allows_five_attachments_and_rejects_the_sixth() {
@@ -1366,5 +1321,59 @@ mod tests {
             review_notification_body(Some("  Please clarify.  ")),
             "Please clarify."
         );
+    }
+
+    #[test]
+    fn task_and_assignment_mappers_preserve_nulls_and_error_on_bad_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use super::{assignment_json, task_row_json};
+        use chrono::Utc;
+
+        let now = Utc::now();
+        let mut task = MockRow::from_pairs([
+            ("id", MockCol::Str("t1".into())),
+            ("title", MockCol::Str("Inspect".into())),
+            ("instructions", MockCol::Str("Check PCs".into())),
+            ("category", MockCol::Str("MAINTENANCE".into())),
+            ("origin", MockCol::Str("SELF_REPORTED".into())),
+            ("targetLab", MockCol::OptStr(None)),
+            ("targetUnits", MockCol::OptStr(None)),
+            ("deadline", MockCol::Dt(now)),
+            ("batchId", MockCol::OptStr(None)),
+            ("createdById", MockCol::Str("u1".into())),
+            ("createdAt", MockCol::Dt(now)),
+            ("updatedAt", MockCol::Dt(now)),
+        ]);
+        let mapped = task_row_json(&task).expect("valid task row should map");
+        assert_eq!(mapped["origin"], "SELF_REPORTED");
+        assert!(mapped["targetLab"].is_null());
+
+        task.insert("origin", MockCol::Bool(true));
+        assert!(matches!(
+            task_row_json(&task),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+        task.remove("origin");
+        assert!(matches!(
+            task_row_json(&task),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "origin"
+        ));
+
+        let mut assign = MockRow::from_pairs([
+            ("id", MockCol::Str("a1".into())),
+            ("taskId", MockCol::Str("t1".into())),
+            ("studentId", MockCol::Str("s1".into())),
+            ("status", MockCol::Str("IN_PROGRESS".into())),
+            ("startedAt", MockCol::OptDt(None)),
+            ("acceptedAt", MockCol::OptDt(None)),
+            ("createdAt", MockCol::Dt(now)),
+            ("updatedAt", MockCol::Dt(now)),
+        ]);
+        assert_eq!(assignment_json(&assign).unwrap()["status"], "IN_PROGRESS");
+        assign.remove("status");
+        assert!(matches!(
+            assignment_json(&assign),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "status"
+        ));
     }
 }

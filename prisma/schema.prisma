@@ -96,8 +96,6 @@ model User {
   batchId             String?
   batch               Batch?     @relation("BatchStudents", fields: [batchId], references: [id])
   requiredHours       Float      @default(100)
-  preOjtCompleted     Boolean    @default(false)
-  preOjtCompletedAt   DateTime?
   mustChangePassword  Boolean    @default(false)
   tokenVersion        Int        @default(0)
   createdAt           DateTime   @default(now())
@@ -122,6 +120,8 @@ model User {
   escalationsRaised   EscalationCase[]     @relation("EscalationRaisedBy")
   escalationsStudent  EscalationCase[]     @relation("EscalationStudent")
   escalationsRuled    EscalationCase[]     @relation("EscalationRuledBy")
+
+  @@index([batchId])
 }
 
 model PasswordResetToken {
@@ -240,6 +240,7 @@ model TaskAssignment {
   remarks     TaskRemark[]
 
   @@unique([taskId, studentId])
+  @@index([studentId, status])
 }
 
 model TaskSubmission {

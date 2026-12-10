@@ -175,12 +175,11 @@ afterAll(async () => {
 });
 
 describe("P1 F10 live Pre-OJT completion", () => {
-  it("ignores a stale cached flag until hours and tasks actually qualify", async () => {
+  it("has no cached completion columns and derives the API field from live data", async () => {
+    const schema = await fs.readFile(new URL("../../prisma/schema.prisma", import.meta.url), "utf8");
+    expect(schema).not.toMatch(/^\s*preOjtCompleted\s/m);
+    expect(schema).not.toMatch(/^\s*preOjtCompletedAt\s/m);
     const student = await createVerifiedStudent("preojt");
-    await prisma.user.update({
-      where: { id: student.id },
-      data: { preOjtCompleted: true, preOjtCompletedAt: new Date() },
-    });
     const cookie = await login(student.email);
     const me = await api("/api/auth/me", {}, cookie);
     expect(((await jsonOf(me)).user as Record<string, unknown>).preOjtCompleted).toBe(false);
@@ -716,6 +715,57 @@ describe("P1 F16 conversation pagination", () => {
     const second = await api("/api/messages?page=2&pageSize=5", {}, cookie);
     const secondBody = await jsonOf(second);
     expect((secondBody.conversations as unknown[]).length).toBe(2);
+  });
+});
+
+describe("batch chat membership", () => {
+  it("uses current students in list and send responses without writing on GET", async () => {
+    const current = await createVerifiedStudent("chat-current");
+    const former = await createVerifiedStudent("chat-former");
+    const coordinator = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const batch = await prisma.batch.create({
+      data: {
+        name: `P1 Batch Chat ${RUN}`,
+        section: `P1-CHAT-${RUN}`,
+        academicYear: "2026-2027",
+        technicalStaffId: coordinator.id,
+      },
+    });
+    try {
+      await prisma.user.update({ where: { id: current.id }, data: { batchId: batch.id } });
+      const conversation = await prisma.conversation.create({
+        data: {
+          type: "BATCH",
+          batchId: batch.id,
+          members: { create: [{ userId: coordinator.id }, { userId: former.id }] },
+        },
+      });
+      const cookie = await login(current.email);
+      const list = await api("/api/messages", {}, cookie);
+      expect(list.status).toBe(200);
+      type Chat = { id: string; members: Array<{ userId: string }> };
+      const { conversations } = (await jsonOf(list)) as { conversations: Chat[] };
+      const memberIds = [current.id, coordinator.id].sort();
+      const listed = conversations.find(({ id }) => id === conversation.id);
+      expect(listed?.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+      expect(await prisma.conversationMember.count({
+        where: { conversationId: conversation.id, userId: current.id },
+      })).toBe(0);
+
+      const sent = await api("/api/messages", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: conversation.id, body: "Hello batch" }),
+      }, cookie);
+      expect(sent.status).toBe(201);
+      const response = (await jsonOf(sent)) as { conversation: Chat };
+      expect(response.conversation.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+    } finally {
+      await prisma.conversation.deleteMany({ where: { batchId: batch.id } });
+      await prisma.user.deleteMany({ where: { id: { in: [current.id, former.id] } } });
+      await prisma.batch.delete({ where: { id: batch.id } });
+    }
   });
 });
 

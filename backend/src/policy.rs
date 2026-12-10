@@ -292,6 +292,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires local Postgres"]
     async fn load_conn_bootstraps_and_reads_singleton_policy() {
         let _ = dotenvy::from_filename("../.env");
         let _ = dotenvy::dotenv();

@@ -170,10 +170,7 @@ async function main() {
 
   const student3 = await prisma.user.upsert({
     where: { email: "joan.inting@student.aclc.edu.ph" },
-    update: {
-      preOjtCompleted: true,
-      preOjtCompletedAt: new Date("2026-11-14T17:00:00Z"),
-    },
+    update: {},
     create: {
       email: "joan.inting@student.aclc.edu.ph",
       passwordHash: demoPassHash,
@@ -185,8 +182,6 @@ async function main() {
       section: "BSIT-4B",
       batchId: batchB.id,
       requiredHours: 100,
-      preOjtCompleted: true,
-      preOjtCompletedAt: new Date("2026-11-14T17:00:00Z"),
     },
   });
 

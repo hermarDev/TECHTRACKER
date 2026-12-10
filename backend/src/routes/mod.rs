@@ -32,6 +32,50 @@ use sqlx::{
     PgPool, Postgres, QueryBuilder, Row,
 };
 
+pub(crate) trait RowGet {
+    fn get_str(&self, col: &str) -> std::result::Result<String, sqlx::Error>;
+    fn get_opt_str(&self, col: &str) -> std::result::Result<Option<String>, sqlx::Error>;
+    fn get_bool(&self, col: &str) -> std::result::Result<bool, sqlx::Error>;
+    fn get_opt_i32(&self, col: &str) -> std::result::Result<Option<i32>, sqlx::Error>;
+    fn get_f64(&self, col: &str) -> std::result::Result<f64, sqlx::Error>;
+    fn get_dt(&self, col: &str) -> std::result::Result<chrono::DateTime<Utc>, sqlx::Error>;
+    fn get_opt_dt(
+        &self,
+        col: &str,
+    ) -> std::result::Result<Option<chrono::DateTime<Utc>>, sqlx::Error>;
+    fn get_json(&self, col: &str) -> std::result::Result<Value, sqlx::Error>;
+}
+
+impl RowGet for PgRow {
+    fn get_str(&self, col: &str) -> std::result::Result<String, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_opt_str(&self, col: &str) -> std::result::Result<Option<String>, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_bool(&self, col: &str) -> std::result::Result<bool, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_opt_i32(&self, col: &str) -> std::result::Result<Option<i32>, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_f64(&self, col: &str) -> std::result::Result<f64, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_dt(&self, col: &str) -> std::result::Result<chrono::DateTime<Utc>, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_opt_dt(
+        &self,
+        col: &str,
+    ) -> std::result::Result<Option<chrono::DateTime<Utc>>, sqlx::Error> {
+        self.try_get(col)
+    }
+    fn get_json(&self, col: &str) -> std::result::Result<Value, sqlx::Error> {
+        self.try_get(col)
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
@@ -193,8 +237,7 @@ impl<'a> TwinQuery<'a> {
             .build()
             .fetch_one(db)
             .await?
-            .try_get("c")
-            .unwrap_or(0);
+            .try_get("c")?;
         self.data
             .push(" ")
             .push(order_by)
@@ -229,38 +272,18 @@ pub(crate) async fn query_audit_logs(
     let (total, rows) = twin
         .fetch_page(db, "ORDER BY a.\"createdAt\" DESC", page_size, skip)
         .await?;
-    let data: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let actor_id: Option<String> = row.try_get("actorId").unwrap_or(None);
-            let actor = actor_id.as_ref().map(|id| {
-                json!({
-                    "id": id,
-                    "fullName": row.try_get::<Option<String>,_>("actorFullName").unwrap_or(None),
-                    "email": row.try_get::<Option<String>,_>("actorEmail").unwrap_or(None),
-                    "role": row.try_get::<Option<String>,_>("actorRole").unwrap_or(None),
-                })
-            });
-            json!({
-                "id": row.try_get::<String,_>("id").unwrap_or_default(),
-                "actorId": actor_id,
-                "actor": actor,
-                "action": row.try_get::<String,_>("action").unwrap_or_default(),
-                "entityType": row.try_get::<String,_>("entityType").unwrap_or_default(),
-                "entityId": row.try_get::<String,_>("entityId").unwrap_or_default(),
-                "details": row.try_get::<Value,_>("details").unwrap_or(json!({})),
-                "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|date| date.to_rfc3339()).unwrap_or_default(),
-            })
-        })
-        .collect();
+    let data = rows
+        .iter()
+        .map(audit_log_row_json)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let entity_types = types_query
         .push(" ORDER BY a.\"entityType\" ASC")
         .build()
         .fetch_all(db)
         .await?
         .into_iter()
-        .filter_map(|row| row.try_get::<String, _>("entityType").ok())
-        .collect::<Vec<_>>();
+        .map(|row| row.try_get::<String, _>("entityType"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(json!({
         "data": data,
         "page": page,
@@ -268,6 +291,31 @@ pub(crate) async fn query_audit_logs(
         "total": total,
         "totalPages": (total as f64 / page_size as f64).ceil() as i64,
         "entityTypes": entity_types,
+    }))
+}
+
+pub(crate) fn audit_log_row_json(row: &impl RowGet) -> std::result::Result<Value, sqlx::Error> {
+    let actor_id = row.get_opt_str("actorId")?;
+    let actor = actor_id
+        .as_ref()
+        .map(|id| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": id,
+                "fullName": row.get_opt_str("actorFullName")?,
+                "email": row.get_opt_str("actorEmail")?,
+                "role": row.get_opt_str("actorRole")?,
+            }))
+        })
+        .transpose()?;
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "actorId": actor_id,
+        "actor": actor,
+        "action": row.get_str("action")?,
+        "entityType": row.get_str("entityType")?,
+        "entityId": row.get_str("entityId")?,
+        "details": row.get_json("details")?,
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
     }))
 }
 
@@ -350,12 +398,166 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
 }
 
 #[cfg(test)]
+pub(crate) mod row_test_support {
+    use super::RowGet;
+    use chrono::{DateTime, Utc};
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    #[derive(Clone)]
+    pub(crate) enum MockCol {
+        Str(String),
+        OptStr(Option<String>),
+        Bool(bool),
+        OptI32(Option<i32>),
+        F64(f64),
+        Dt(DateTime<Utc>),
+        OptDt(Option<DateTime<Utc>>),
+        Json(Value),
+    }
+
+    pub(crate) struct MockRow {
+        cols: HashMap<&'static str, MockCol>,
+    }
+
+    impl MockRow {
+        pub(crate) fn from_pairs(pairs: impl IntoIterator<Item = (&'static str, MockCol)>) -> Self {
+            Self {
+                cols: pairs.into_iter().collect(),
+            }
+        }
+
+        pub(crate) fn remove(&mut self, col: &str) {
+            self.cols.remove(col);
+        }
+
+        pub(crate) fn insert(&mut self, col: &'static str, val: MockCol) {
+            self.cols.insert(col, val);
+        }
+
+        fn missing(col: &str) -> sqlx::Error {
+            sqlx::Error::ColumnNotFound(col.to_string())
+        }
+
+        fn mismatch(col: &str) -> sqlx::Error {
+            sqlx::Error::ColumnDecode {
+                index: col.to_string(),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "mock type mismatch",
+                )),
+            }
+        }
+    }
+
+    impl RowGet for MockRow {
+        fn get_str(&self, col: &str) -> std::result::Result<String, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::Str(v)) => Ok(v.clone()),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_opt_str(&self, col: &str) -> std::result::Result<Option<String>, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::OptStr(v)) => Ok(v.clone()),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_bool(&self, col: &str) -> std::result::Result<bool, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::Bool(v)) => Ok(*v),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_opt_i32(&self, col: &str) -> std::result::Result<Option<i32>, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::OptI32(v)) => Ok(*v),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_f64(&self, col: &str) -> std::result::Result<f64, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::F64(v)) => Ok(*v),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_dt(&self, col: &str) -> std::result::Result<DateTime<Utc>, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::Dt(v)) => Ok(*v),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_opt_dt(
+            &self,
+            col: &str,
+        ) -> std::result::Result<Option<DateTime<Utc>>, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::OptDt(v)) => Ok(*v),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+
+        fn get_json(&self, col: &str) -> std::result::Result<Value, sqlx::Error> {
+            match self.cols.get(col) {
+                Some(MockCol::Json(v)) => Ok(v.clone()),
+                Some(_) => Err(Self::mismatch(col)),
+                None => Err(Self::missing(col)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::row_test_support::{MockCol, MockRow};
     use super::{
-        csv_cell, csv_sql_cell, like_pattern, pg_text_expr, push_audit_filters, push_audit_scope,
-        push_bound_audit_value, push_copy_audit_value, AppError, AuditFilters, AuditQuery,
-        QueryBuilder,
+        audit_log_row_json, csv_cell, csv_sql_cell, json, like_pattern, pg_text_expr,
+        push_audit_filters, push_audit_scope, push_bound_audit_value, push_copy_audit_value,
+        AppError, AuditFilters, AuditQuery, QueryBuilder, Utc,
     };
+
+    #[test]
+    fn audit_log_row_json_preserves_null_actor_and_errors_on_bad_columns() {
+        let now = Utc::now();
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("a1".into())),
+            ("actorId", MockCol::OptStr(None)),
+            ("action", MockCol::Str("LOGIN".into())),
+            ("entityType", MockCol::Str("User".into())),
+            ("entityId", MockCol::Str("u1".into())),
+            ("details", MockCol::Json(json!({"ok": true}))),
+            ("createdAt", MockCol::Dt(now)),
+        ]);
+        let mapped = audit_log_row_json(&row).expect("valid row should map");
+        assert!(mapped["actorId"].is_null());
+        assert!(mapped["actor"].is_null());
+        assert_eq!(mapped["action"], "LOGIN");
+
+        row.insert("details", MockCol::Str("not-json".into()));
+        assert!(matches!(
+            audit_log_row_json(&row),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+
+        row.remove("action");
+        assert!(matches!(
+            audit_log_row_json(&row),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "action"
+        ));
+    }
 
     #[test]
     fn search_patterns_treat_wildcards_as_literal_text() {
