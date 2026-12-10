@@ -525,7 +525,10 @@ pub(crate) async fn set_temporary_password(
         .fetch_optional(db)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !matches!(role.as_str(), "ADMIN" | "STUDENT") {
+    if !matches!(
+        crate::scope::Role::parse(&role),
+        Some(crate::scope::Role::Admin | crate::scope::Role::Student)
+    ) {
         return Err(AppError::Forbidden);
     }
 
