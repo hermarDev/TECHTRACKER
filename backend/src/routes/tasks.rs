@@ -1,9 +1,11 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
-use crate::storage::{read_field_capped, AllowedMedia, EvidenceStorage, MAX_UPLOAD_BYTES};
-use crate::tasks::{self, PreparedAttachment, TasksQuery, MAX_TASK_ATTACHMENTS};
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use crate::storage::{
+    read_field_capped, AllowedMedia, EvidenceStorage, PreparedUpload, MAX_UPLOAD_BYTES,
+};
+use crate::tasks::{self, TasksQuery, MAX_TASK_ATTACHMENTS};
+use axum::extract::{multipart::Field, DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -18,6 +20,30 @@ struct TaskTemplateInput {
 }
 
 const TASK_UPLOAD_BODY_LIMIT_BYTES: usize = 27 * 1024 * 1024;
+
+async fn collect_multipart_evidence(
+    field: &mut Field<'_>,
+    uploads: &mut Vec<PreparedUpload>,
+    too_many_attachments: &mut bool,
+) -> Result<()> {
+    if uploads.len() == MAX_TASK_ATTACHMENTS {
+        *too_many_attachments = true;
+        // Drain the rest of the body before rejecting so the client
+        // receives the 400 instead of a broken pipe.
+        let _ = read_field_capped(field, MAX_UPLOAD_BYTES)
+            .await
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        return Ok(());
+    }
+    let prepared = EvidenceStorage::prepare_multipart_upload(
+        field,
+        AllowedMedia::ImageOrPdf,
+        "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
+    )
+    .await?;
+    uploads.push(prepared);
+    Ok(())
+}
 
 #[derive(Deserialize)]
 struct SelfTaskConfirmInput {
@@ -237,22 +263,8 @@ async fn create_self(
                 if field.file_name().is_none() {
                     return Err(AppError::BadRequest("Attachment file is required.".into()));
                 }
-                if uploads.len() == MAX_TASK_ATTACHMENTS {
-                    too_many_attachments = true;
-                    // Drain the rest of the body before rejecting so the client
-                    // receives the 400 instead of a broken pipe.
-                    let _ = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                        .await
-                        .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                    continue;
-                }
-                let prepared = EvidenceStorage::prepare_multipart_upload(
-                    &mut field,
-                    AllowedMedia::ImageOrPdf,
-                    "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
-                )
-                .await?;
-                uploads.push(prepared);
+                collect_multipart_evidence(&mut field, &mut uploads, &mut too_many_attachments)
+                    .await?;
             }
             _ => {}
         }
@@ -350,7 +362,7 @@ async fn submit(
     // Preserve authorization and state errors before reading the multipart body.
     tasks::submittable_assignment(&state.db, &scope, &id).await?;
     let mut summary: Option<String> = None;
-    let mut uploads: Vec<PreparedAttachment> = Vec::new();
+    let mut uploads: Vec<PreparedUpload> = Vec::new();
     let mut too_many_attachments = false;
     while let Some(mut field) = multipart
         .next_field()
@@ -361,20 +373,7 @@ async fn submit(
         if name == "summary" {
             summary = field.text().await.ok();
         } else if name == "attachments" {
-            if uploads.len() == MAX_TASK_ATTACHMENTS {
-                too_many_attachments = true;
-                let _ = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
-                    .await
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                continue;
-            }
-            let prepared = EvidenceStorage::prepare_multipart_upload(
-                &mut field,
-                AllowedMedia::ImageOrPdf,
-                "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
-            )
-            .await?;
-            uploads.push(prepared);
+            collect_multipart_evidence(&mut field, &mut uploads, &mut too_many_attachments).await?;
         }
     }
     tasks::validate_attachment_count(uploads.len() + usize::from(too_many_attachments))?;

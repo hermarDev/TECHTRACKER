@@ -2,8 +2,7 @@ use crate::duty::{self, ACTIVE_DUTY_TODAY_SQL};
 use crate::error::{AppError, Result};
 use crate::policy::SystemPolicy;
 use crate::scope::{ActorScope, Role};
-use crate::storage::EvidenceStorage;
-pub use crate::storage::PreparedUpload as PreparedAttachment;
+use crate::storage::{EvidenceStorage, PreparedUpload, UploadGuard};
 use crate::validation::{like_pattern, normalize_pagination};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -548,6 +547,24 @@ pub struct SelfTaskInput {
     pub teammate_ids: Vec<String>,
 }
 
+async fn save_task_evidence(
+    storage: &EvidenceStorage,
+    uploads: Vec<PreparedUpload>,
+) -> Result<(Vec<String>, UploadGuard)> {
+    let items = uploads
+        .into_iter()
+        .map(|upload| {
+            (
+                format!("tasks/{}{}", Uuid::new_v4(), upload.ext),
+                upload.bytes,
+            )
+        })
+        .collect::<Vec<_>>();
+    let keys = items.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let guard = storage.save_batch(&items).await?;
+    Ok((keys, guard))
+}
+
 pub async fn create_self(
     db: &PgPool,
     storage: &EvidenceStorage,
@@ -555,7 +572,7 @@ pub async fn create_self(
     batch_id: Option<&str>,
     full_name: &str,
     input: SelfTaskInput,
-    uploads: Vec<PreparedAttachment>,
+    uploads: Vec<PreparedUpload>,
 ) -> Result<TaskListItem> {
     scope.require_student()?;
     validate_attachment_count(uploads.len())?;
@@ -669,20 +686,7 @@ pub async fn create_self(
     }
 
     let task_id = Uuid::new_v4().to_string();
-    let attachment_items = uploads
-        .into_iter()
-        .map(|attachment| {
-            (
-                format!("tasks/{}{}", Uuid::new_v4(), attachment.ext),
-                attachment.bytes,
-            )
-        })
-        .collect::<Vec<_>>();
-    let attachment_keys = attachment_items
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect::<Vec<_>>();
-    let upload = storage.save_batch(&attachment_items).await?;
+    let (attachment_keys, upload) = save_task_evidence(storage, uploads).await?;
 
     let create_result: Result<()> = async {
         sqlx::query("INSERT INTO \"Task\" (task_id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline,\"batchId\",\"createdById\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,'UNASSIGNED',$5,$6,NOW(),$7,$8,NOW(),NOW())")
@@ -939,7 +943,7 @@ pub async fn submit(
     scope: &ActorScope<'_>,
     id: &str,
     summary: Option<String>,
-    uploads: Vec<PreparedAttachment>,
+    uploads: Vec<PreparedUpload>,
 ) -> Result<TaskSubmissionRecord> {
     let aid = submittable_assignment(db, scope, id).await?;
     validate_attachment_count(uploads.len())?;
@@ -949,17 +953,7 @@ pub async fn submit(
             "Completion summary is required.".into(),
         ));
     }
-    let items = uploads
-        .into_iter()
-        .map(|attachment| {
-            (
-                format!("tasks/{}{}", Uuid::new_v4(), attachment.ext),
-                attachment.bytes,
-            )
-        })
-        .collect::<Vec<_>>();
-    let keys = items.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
-    let upload = storage.save_batch(&items).await?;
+    let (keys, upload) = save_task_evidence(storage, uploads).await?;
     let keys_val = serde_json::json!(&keys);
     let sid = Uuid::new_v4().to_string();
     let mut tx = match db.begin().await {
@@ -1340,7 +1334,7 @@ mod tests {
             storage: &EvidenceStorage,
             category: &str,
             teammates: &[&str],
-            uploads: Vec<PreparedAttachment>,
+            uploads: Vec<PreparedUpload>,
         ) -> Result<TaskListItem> {
             create_self(
                 &self.db,
@@ -1804,7 +1798,7 @@ mod tests {
         }
     }
 
-    fn pdf_attachment() -> PreparedAttachment {
+    fn pdf_attachment() -> PreparedUpload {
         EvidenceStorage::prepare_bytes(
             b"%PDF-1.4\n".to_vec(),
             crate::storage::AllowedMedia::ImageOrPdf,
