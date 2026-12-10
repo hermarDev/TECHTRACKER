@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{FromRow, PgPool, Row};
+use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -38,6 +38,15 @@ pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
         expires,
         if secure { "; Secure" } else { "" }
     )
+}
+
+fn issue_session_cookie(config: &Config, session: &SessionPayload) -> Result<String, AppError> {
+    let token = sign_session_jwt(config, session)?;
+    Ok(cookie_str(
+        &token,
+        SESSION_MAX_AGE_SECONDS,
+        secure_cookie(config),
+    ))
 }
 
 pub(crate) fn secure_cookie(config: &Config) -> bool {
@@ -347,7 +356,7 @@ pub(crate) async fn sign_in(
         batch_id: account.batch_id,
         token_version: account.token_version,
     };
-    let token = sign_session_jwt(config, &session)?;
+    let cookie = issue_session_cookie(config, &session)?;
     log_audit_failure(
         write_audit_log_db(
             db,
@@ -364,7 +373,7 @@ pub(crate) async fn sign_in(
     Ok(SignInOutcome::Authenticated {
         session,
         must_change_password: account.must_change_password,
-        cookie: cookie_str(&token, SESSION_MAX_AGE_SECONDS, secure_cookie(config)),
+        cookie,
     })
 }
 
@@ -453,6 +462,117 @@ pub(crate) async fn sign_out(db: &PgPool, config: &Config, user_id: Option<&str>
         );
     }
     cookie_str("", 0, secure_cookie(config))
+}
+
+pub(crate) async fn change_password(
+    db: &PgPool,
+    config: &Config,
+    session: &SessionPayload,
+    current_password: String,
+    new_password: String,
+) -> Result<String, AppError> {
+    let hash = sqlx::query_scalar(r#"SELECT "passwordHash" FROM "User" WHERE user_id = $1"#)
+        .bind(&session.sub)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !verify_password_async(current_password, hash).await {
+        return Err(AppError::BadRequest(
+            "Current password is incorrect.".into(),
+        ));
+    }
+    let new_hash = hash_password_async(new_password).await?;
+    // Guard the update against credential changes that committed while bcrypt was running.
+    let token_version = sqlx::query_scalar(
+        r#"UPDATE "User"
+           SET "passwordHash" = $1, "mustChangePassword" = false,
+               "tokenVersion" = "tokenVersion" + 1, "updatedAt" = NOW()
+           WHERE user_id = $2 AND "tokenVersion" = $3 RETURNING "tokenVersion""#,
+    )
+    .bind(new_hash)
+    .bind(&session.sub)
+    .bind(session.token_version)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+
+    let mut refreshed_session = session.clone();
+    refreshed_session.token_version = token_version;
+    let cookie = issue_session_cookie(config, &refreshed_session)?;
+    log_audit_failure(
+        write_audit_log_db(
+            db,
+            Some(&session.sub),
+            "AUTH_PASSWORD_CHANGED",
+            "User",
+            &session.sub,
+            json!({"email": session.email, "via": "PROFILE"}),
+        )
+        .await,
+        "change profile password",
+    );
+    Ok(cookie)
+}
+
+pub(crate) async fn set_temporary_password(
+    db: &PgPool,
+    actor_id: &str,
+    target_id: &str,
+    temporary_password: String,
+) -> Result<(), AppError> {
+    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE user_id = $1"#)
+        .bind(target_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !matches!(role.as_str(), "ADMIN" | "STUDENT") {
+        return Err(AppError::Forbidden);
+    }
+
+    let hash = hash_password_async(temporary_password).await?;
+    let mut tx = db.begin().await?;
+    let (email, role): (String, String) = sqlx::query_as(
+        r#"UPDATE "User"
+           SET "passwordHash" = $1, "mustChangePassword" = true, "tokenVersion" = "tokenVersion" + 1,
+               "failedLoginCount" = 0, "lockedUntil" = NULL, "updatedAt" = NOW()
+           WHERE user_id = $2 AND role IN ('ADMIN', 'STUDENT')
+           RETURNING email, role::text"#,
+    )
+    .bind(hash)
+    .bind(target_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::Conflict("Target account changed. Refresh and try again.".into()))?;
+    write_audit_log_tx(
+        &mut tx,
+        Some(actor_id),
+        "AUTH_TEMPORARY_PASSWORD_SET",
+        "User",
+        target_id,
+        json!({"email": email, "role": role}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn revoke_staff_credentials(
+    tx: &mut Transaction<'_, Postgres>,
+    staff_id: &str,
+    status: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"UPDATE "User"
+           SET status = $1::"UserStatus",
+               "tokenVersion" = "tokenVersion" + CASE WHEN status <> $1::"UserStatus" THEN 1 ELSE 0 END,
+               "lockedUntil" = NULL, "failedLoginCount" = 0, "updatedAt" = NOW()
+           WHERE user_id = $2"#,
+    )
+    .bind(status)
+    .bind(staff_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 fn lockout_minutes(locked_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<i64> {
@@ -854,6 +974,31 @@ mod tests {
         remove_login_fixture(&db, &id, &email).await;
     }
 
+    async fn locked_login_fixture(db: &PgPool, role: &str) -> (String, String) {
+        let (id, email) = login_fixture(db).await;
+        sqlx::query(
+            r#"UPDATE "User" SET role = $2::"Role", "failedLoginCount" = 5,
+               "lockedUntil" = NOW() + INTERVAL '15 minutes' WHERE user_id = $1"#,
+        )
+        .bind(&id)
+        .bind(role)
+        .execute(db)
+        .await
+        .unwrap();
+        (id, email)
+    }
+
+    fn fixture_session(id: &str, email: &str, role: &str) -> SessionPayload {
+        SessionPayload {
+            sub: id.into(),
+            email: email.into(),
+            full_name: "Test Student".into(),
+            role: role.into(),
+            batch_id: None,
+            token_version: 0,
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires local Postgres"]
     async fn reset_password_claims_once_activates_account_and_revokes_prior_session() {
@@ -968,6 +1113,215 @@ mod tests {
         remove_login_fixture(&db, &id, &email).await;
     }
 
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn password_change_rejects_stale_session_and_refreshes_cookie() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = Config {
+            app_url: "https://example.test".into(),
+            ..test_config()
+        };
+        let (id, email) = login_fixture(&db).await;
+        sqlx::query(r#"UPDATE "User" SET "mustChangePassword" = true WHERE user_id = $1"#)
+            .bind(&id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let claims = fixture_session(&id, &email, "STUDENT");
+        let token = sign_session_jwt(&config, &claims).unwrap();
+        assert!(authenticate_session(&db, &config, &token).await.unwrap().1);
+
+        let new_password = "Replacement1";
+        assert!(matches!(
+            change_password(&db, &config, &claims, "wrong".into(), new_password.into()).await,
+            Err(AppError::BadRequest(message)) if message == "Current password is incorrect."
+        ));
+        let submit = || {
+            change_password(
+                &db,
+                &config,
+                &claims,
+                TEST_PASSWORD.into(),
+                new_password.into(),
+            )
+        };
+        let (first, second) = tokio::join!(submit(), submit());
+        let (cookie, rejected) = match (first, second) {
+            (Ok(cookie), Err(error)) | (Err(error), Ok(cookie)) => (cookie, error),
+            _ => panic!("exactly one concurrent password change must succeed"),
+        };
+        match rejected {
+            AppError::Unauthorized => {}
+            AppError::BadRequest(message) => assert_eq!(message, "Current password is incorrect."),
+            error => panic!("unexpected password change failure: {error}"),
+        }
+        // Using the correct current password isolates the check against the stale token version.
+        assert!(matches!(
+            change_password(
+                &db,
+                &config,
+                &claims,
+                new_password.into(),
+                "Replacement2".into()
+            )
+            .await,
+            Err(AppError::Unauthorized)
+        ));
+        assert!(matches!(
+            authenticate_session(&db, &config, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+        let (credential, attributes) = cookie.split_once("; ").unwrap();
+        assert_eq!(
+            attributes,
+            "HttpOnly; Path=/; SameSite=Lax; Max-Age=43200; Secure"
+        );
+        let refreshed_token = credential.strip_prefix("techtracker_session=").unwrap();
+        let (session, must_change_password) = authenticate_session(&db, &config, refreshed_token)
+            .await
+            .unwrap();
+        assert_eq!(session.sub, id);
+        assert_eq!(session.token_version, 1);
+        assert!(!must_change_password);
+        let audits: Vec<serde_json::Value> = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "actorId" = $1 AND "entityId" = $1
+               AND action = 'AUTH_PASSWORD_CHANGED'"#,
+        )
+        .bind(&id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(audits, [json!({"email": email, "via": "PROFILE"})]);
+        remove_login_fixture(&db, &id, &email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn temporary_password_reset_limits_roles_and_commits_audit_with_revocation() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = test_config();
+        let (head_id, head_email) = login_fixture(&db).await;
+        sqlx::query(r#"UPDATE "User" SET role = 'SUPERADMIN' WHERE user_id = $1"#)
+            .bind(&head_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let head_claims = fixture_session(&head_id, &head_email, "SUPERADMIN");
+        let head_token = sign_session_jwt(&config, &head_claims).unwrap();
+        let password = "TemporaryPassword1";
+        assert!(matches!(
+            set_temporary_password(&db, &head_id, &head_id, password.into()).await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(
+            !authenticate_session(&db, &config, &head_token)
+                .await
+                .unwrap()
+                .1
+        );
+
+        for role in ["STUDENT", "ADMIN"] {
+            let (id, email) = locked_login_fixture(&db, role).await;
+            let token = sign_session_jwt(&config, &fixture_session(&id, &email, role)).unwrap();
+            assert!(
+                set_temporary_password(&db, "missing-actor", &id, password.into())
+                    .await
+                    .is_err()
+            );
+            assert!(!authenticate_session(&db, &config, &token).await.unwrap().1);
+            let failed_count: i32 =
+                sqlx::query_scalar(r#"SELECT "failedLoginCount" FROM "User" WHERE user_id = $1"#)
+                    .bind(&id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(failed_count, 5);
+
+            set_temporary_password(&db, &head_id, &id, password.into())
+                .await
+                .unwrap();
+            assert!(matches!(
+                authenticate_session(&db, &config, &token).await,
+                Err(AppError::Unauthorized)
+            ));
+            let lockout: (i32, bool) = sqlx::query_as(
+                r#"SELECT "failedLoginCount", "lockedUntil" IS NULL FROM "User" WHERE user_id = $1"#,
+            )
+            .bind(&id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(lockout, (0, true));
+            assert!(matches!(
+                sign_in(&db, &config, &email, password.into(), Utc::now()).await.unwrap(),
+                SignInOutcome::Authenticated { session, must_change_password: true, .. }
+                    if session.token_version == 1
+            ));
+            let audits: Vec<(String, serde_json::Value)> = sqlx::query_as(
+                r#"SELECT "actorId", details FROM "AuditLog" WHERE "entityId" = $1
+                   AND action = 'AUTH_TEMPORARY_PASSWORD_SET'"#,
+            )
+            .bind(&id)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+            assert_eq!(
+                audits,
+                [(head_id.clone(), json!({"email": email, "role": role}))]
+            );
+            remove_login_fixture(&db, &id, &email).await;
+        }
+        remove_login_fixture(&db, &head_id, &head_email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn staff_revocation_rolls_back_with_caller_and_revokes_on_status_change() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = test_config();
+        for status in ["SUSPENDED", "DEACTIVATED"] {
+            let (id, email) = locked_login_fixture(&db, "ADMIN").await;
+            let token = sign_session_jwt(&config, &fixture_session(&id, &email, "ADMIN")).unwrap();
+            let mut tx = db.begin().await.unwrap();
+            revoke_staff_credentials(&mut tx, &id, status)
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            authenticate_session(&db, &config, &token).await.unwrap();
+
+            let mut tx = db.begin().await.unwrap();
+            revoke_staff_credentials(&mut tx, &id, status)
+                .await
+                .unwrap();
+            revoke_staff_credentials(&mut tx, &id, status)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert!(matches!(
+                authenticate_session(&db, &config, &token).await,
+                Err(AppError::Unauthorized)
+            ));
+            let state: (String, i32, i32, bool) = sqlx::query_as(
+                r#"SELECT status::text, "tokenVersion", "failedLoginCount", "lockedUntil" IS NULL
+                   FROM "User" WHERE user_id = $1"#,
+            )
+            .bind(&id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(state, (status.into(), 1, 0, true));
+            sqlx::query(r#"UPDATE "User" SET status = 'ACTIVE' WHERE user_id = $1"#)
+                .bind(&id)
+                .execute(&db)
+                .await
+                .unwrap();
+            assert!(matches!(
+                authenticate_session(&db, &config, &token).await,
+                Err(AppError::Unauthorized)
+            ));
+            remove_login_fixture(&db, &id, &email).await;
+        }
+    }
     fn student_registration(student_id_no: String) -> crate::validation::RegisterInput {
         crate::validation::RegisterInput {
             email: format!("{student_id_no}@EXAMPLE.TEST"),
