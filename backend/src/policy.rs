@@ -73,12 +73,12 @@ impl SystemPolicy {
 
     pub async fn load_conn(conn: &mut PgConnection) -> Result<Self, AppError> {
         sqlx::query(
-            "INSERT INTO \"SystemConfig\" (id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO \"SystemConfig\" (system_config_id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (system_config_id) DO NOTHING",
         )
         .execute(&mut *conn)
         .await?;
         let row = sqlx::query(
-            "SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE id='singleton'",
+            "SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE system_config_id='singleton'",
         )
         .fetch_one(&mut *conn)
         .await?;
@@ -185,21 +185,21 @@ impl SystemPolicy {
         let mut any = false;
 
         if let Some(v) = body.get("requiredPreOjtHours").and_then(|x| x.as_f64()) {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"requiredPreOjtHours\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"requiredPreOjtHours\"=$1,\"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(v)
                 .execute(&mut *tx)
                 .await?;
             any = true;
         }
         if let Some(v) = body.get("creditRoundingRule").and_then(|x| x.as_str()) {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"creditRoundingRule\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"creditRoundingRule\"=$1,\"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(v)
                 .execute(&mut *tx)
                 .await?;
             any = true;
         }
         if let Some(v) = body.get("taskCategories") {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1,\"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(v)
                 .execute(&mut *tx)
                 .await?;
@@ -208,14 +208,14 @@ impl SystemPolicy {
         for key in BOOL_POLICY_KEYS {
             if let Some(value) = body.get(key).and_then(|x| x.as_bool()) {
                 let query = format!(
-                    "UPDATE \"SystemConfig\" SET \"{key}\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'"
+                    "UPDATE \"SystemConfig\" SET \"{key}\"=$1,\"updatedAt\"=NOW() WHERE system_config_id='singleton'"
                 );
                 sqlx::query(&query).bind(value).execute(&mut *tx).await?;
                 any = true;
             }
         }
         if let Some(value) = body.get("taskTemplates") {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1,\"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1,\"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(value)
                 .execute(&mut *tx)
                 .await?;
@@ -238,13 +238,13 @@ impl SystemPolicy {
         let mut tx = db.begin().await?;
         let _ = Self::load_conn(&mut tx).await?;
         if let Some(cats) = categories {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1, \"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"taskCategories\"=$1, \"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(cats)
                 .execute(&mut *tx)
                 .await?;
         }
         if let Some(tpls) = templates {
-            sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1, \"updatedAt\"=NOW() WHERE id='singleton'")
+            sqlx::query("UPDATE \"SystemConfig\" SET \"taskTemplates\"=$1, \"updatedAt\"=NOW() WHERE system_config_id='singleton'")
                 .bind(tpls)
                 .execute(&mut *tx)
                 .await?;

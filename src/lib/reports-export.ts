@@ -5,7 +5,7 @@ function sanitizeCsvCell(value: unknown): unknown {
   return /^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value;
 }
 
-/** CSV export used by the SuperAdmin overview download. */
+/** CSV export used by the Technical Head overview download. */
 export function generateCsv(rows: readonly CsvRow[]): string {
   if (rows.length === 0) return "";
   const fields = Object.keys(rows[0]);

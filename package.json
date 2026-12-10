@@ -11,6 +11,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit",
+    "test:backend": "bash scripts/test-backend.sh",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",
     "db:push": "prisma db push",

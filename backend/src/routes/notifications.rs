@@ -25,6 +25,20 @@ struct MarkReadInput {
     all: Option<bool>,
 }
 
+impl MarkReadInput {
+    fn target_ids(self) -> Result<Vec<String>> {
+        let target_ids = self
+            .ids
+            .unwrap_or_else(|| self.id.map(|id| vec![id]).unwrap_or_default());
+        if target_ids.len() > 200 {
+            return Err(AppError::BadRequest(
+                "At most 200 notification ids are allowed".into(),
+            ));
+        }
+        Ok(target_ids)
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/notifications", get(list).patch(mark_read))
 }
@@ -37,7 +51,7 @@ async fn list(
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let unread_only = q.unread_only.unwrap_or(false);
     let mut rows_query = QueryBuilder::new(
-        "SELECT id,\"userId\",type::text,title,body,link,\"isRead\",\"createdAt\"::timestamptz FROM \"Notification\" WHERE \"userId\"=",
+        "SELECT notification_id AS id,\"userId\",type::text,title,body,link,\"isRead\",\"createdAt\"::timestamptz FROM \"Notification\" WHERE \"userId\"=",
     );
     rows_query.push_bind(&auth.0.sub);
     let mut count_query =
@@ -96,7 +110,9 @@ async fn mark_read(
 ) -> Result<Json<serde_json::Value>> {
     let input: MarkReadInput =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
-    if input.all.unwrap_or(false) {
+    let all = input.all.unwrap_or(false);
+    let target_ids = input.target_ids()?;
+    if all {
         let res = sqlx::query(
             "UPDATE \"Notification\" SET \"isRead\"=true WHERE \"userId\"=$1 AND \"isRead\"=false",
         )
@@ -116,22 +132,16 @@ async fn mark_read(
     );
         return Ok(Json(json!({"markedRead": res.rows_affected()})));
     }
-    let target_ids = input
-        .ids
-        .unwrap_or_else(|| input.id.map(|x| vec![x]).unwrap_or_default());
     if target_ids.is_empty() {
         return Err(AppError::BadRequest("No notification ids provided".into()));
     }
-    let mut q = QueryBuilder::new("UPDATE \"Notification\" SET \"isRead\"=true WHERE id IN (");
-    {
-        let mut separated = q.separated(", ");
-        for id in &target_ids {
-            separated.push_bind(id);
-        }
-        separated.push_unseparated(") AND \"userId\"=");
-    }
-    q.push_bind(&auth.0.sub);
-    let res = q.build().execute(&state.db).await?;
+    let res = sqlx::query(
+        "UPDATE \"Notification\" SET \"isRead\"=true WHERE notification_id = ANY($1) AND \"userId\"=$2",
+    )
+    .bind(&target_ids)
+    .bind(&auth.0.sub)
+    .execute(&state.db)
+    .await?;
     let marked = res.rows_affected();
     crate::audit::log_audit_failure(
         write_audit_log(
@@ -150,7 +160,8 @@ async fn mark_read(
 #[cfg(test)]
 mod tests {
     use super::super::row_test_support::{MockCol, MockRow};
-    use super::notification_row_json;
+    use super::{notification_row_json, MarkReadInput};
+    use axum::response::IntoResponse;
     use chrono::Utc;
 
     #[test]
@@ -171,5 +182,22 @@ mod tests {
             notification_row_json(&row),
             Err(sqlx::Error::ColumnNotFound(col)) if col == "isRead"
         ));
+    }
+
+    #[test]
+    fn mark_read_rejects_more_than_200_ids() {
+        let input = |count| MarkReadInput {
+            ids: Some((0..count).map(|id: usize| id.to_string()).collect()),
+            ..Default::default()
+        };
+        assert_eq!(input(200).target_ids().unwrap().len(), 200);
+        assert_eq!(
+            input(201)
+                .target_ids()
+                .unwrap_err()
+                .into_response()
+                .status(),
+            axum::http::StatusCode::BAD_REQUEST
+        );
     }
 }

@@ -39,13 +39,13 @@ export function MiniBarChart({ data, metric, label, compareOpen = false }: MiniB
   const summary = rows.map((row) => `${dayLabel(row.date)}: ${safeNumber(row[metric])} ${metric}${compareOpen ? `, ${safeNumber(row.open)} open` : ""}`).join("; ");
   return (
     <div className="min-w-0" role="img" aria-label={`${label}. ${summary}`}>
-      <div aria-hidden="true" className="grid min-h-44 grid-cols-7 items-end gap-2 border-b border-border px-1 pt-4">
+      <div aria-hidden="true" className="grid min-h-44 grid-cols-7 items-end gap-1 border-b border-border px-1 pt-4 sm:gap-2">
         {rows.map((row) => {
           const value = safeNumber(row?.[metric]);
           const height = value === 0 ? 0 : Math.max(4, Math.round((value / maximum) * 100));
           return (
             <div key={row.date} className="flex h-full min-w-0 flex-col items-center justify-end gap-2">
-              <span className="font-mono text-[11px] tabular-ledger text-muted-foreground">{compareOpen ? `${value}/${safeNumber(row.open)}` : value}</span>
+              <span className="max-w-full text-center font-mono text-[11px] wrap-anywhere tabular-ledger text-muted-foreground">{compareOpen ? `${value}/${safeNumber(row.open)}` : value}</span>
               <div className="flex h-24 w-full max-w-10 items-end justify-center gap-1">
                 <div className="w-1/2 rounded-t-md bg-primary" style={{ height: `${height}%` }} />
                 {compareOpen && <div className="w-1/2 rounded-t-md bg-warning" style={{ height: `${safeNumber(row.open) === 0 ? 0 : Math.max(4, Math.round((safeNumber(row.open) / maximum) * 100))}%` }} />}

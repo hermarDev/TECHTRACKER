@@ -40,7 +40,7 @@ impl RateLimiter {
             return Ok(false);
         }
         sqlx::query(
-            "INSERT INTO \"RateLimitHit\" (id,\"bucketKey\",\"attemptedAt\") VALUES ($1,$2,$3)",
+            "INSERT INTO \"RateLimitHit\" (rate_limit_hit_id,\"bucketKey\",\"attemptedAt\") VALUES ($1,$2,$3)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(key)

@@ -63,6 +63,7 @@ jobs:
           workspaces: backend
       - run: npm ci
       - run: npx prisma db push
+      - run: npm run db:post-push
       - run: cd backend && cargo clippy --all-targets -- -D warnings
       - run: cd backend && cargo test -- --include-ignored
 

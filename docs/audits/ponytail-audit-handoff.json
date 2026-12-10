@@ -1,0 +1,12 @@
+{
+  "project": "techtracker",
+  "item_id": "opencode-ponytail-audit-2026-12-09",
+  "version": 1,
+  "event_type": "handoff",
+  "status": "completed",
+  "time": "2026-12-09T12:53:01+08:00",
+  "source": "opencode",
+  "evidence_path_or_url": "/home/hrmr/Documents/CAPSTONE_TEACHTRACKER/Tech_Tracker/docs/audits/ponytail-audit-2026-12-09.md",
+  "confidence": "candidate",
+  "summary": "Ponytail audit of TechTracker working tree completed 2026-12-09. 18 findings: 5 must-fix including mail outbox attempt burn, 12 MB request cap versus five 5 MB attachments, reset-password activation dead end, stale batch chat membership, and dashboard completed count ignoring unaccepted tasks. 10 should-fix and 3 nice-to-have findings follow. Checks: npm unit tests 40 passed; cargo tests 95 passed with 7 DB tests failing only because local Postgres was down. Integration and E2E not run. Full report is the cited evidence file. Parent GitHub issue 10 filed with 18 labeled child issues 11 to 28. Status is audit completed, fixes not yet implemented."
+}

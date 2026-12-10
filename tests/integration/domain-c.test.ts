@@ -9,6 +9,7 @@ const prisma = new PrismaClient();
 const mockJson = vi.fn();
 let sessionCookie = "";
 const emailById = new Map<string, string>();
+const cookieCache = new Map<string, string>();
 
 beforeEach(() => {
   mockJson.mockReset();
@@ -69,8 +70,14 @@ async function authAs(role: Role, sub: string, batchId: string | null = null) {
     STUDENT: "edrich.bardilas@student.aclc.edu.ph",
   }[role];
   const email = emailById.get(sub) ?? fallback;
+  const cached = cookieCache.get(email);
+  if (cached) {
+    sessionCookie = cached;
+    return;
+  }
   const response = await requestRust("/api/auth/login", "POST", { email, password: DEMO_PASSWORD });
   if (response.status !== 200) throw new Error(`Rust login failed for ${email}: ${response.status}`);
+  cookieCache.set(email, sessionCookie);
 }
 
 async function expectAudit(action: string, entityType: string, search?: string) {
@@ -149,12 +156,25 @@ beforeAll(async () => {
   nonMemberStudentId = nonMemberStudent.id;
 
   await authAs("SUPERADMIN", superadminId);
-  const attendance = await prisma.attendanceLog.findFirst({
-    where: { studentId },
+  const fixtureStudent = await prisma.user.findUniqueOrThrow({
+    where: { id: studentId },
+    select: { batchId: true },
+  });
+  if (!fixtureStudent.batchId) throw new Error("Seed data missing: primary student batch");
+  // Use a dedicated completed shift so reruns never mutate an arbitrary seeded row.
+  const fixtureAttendance = await prisma.attendanceLog.create({
+    data: {
+      studentId,
+      batchId: fixtureStudent.batchId,
+      shiftDate: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+      timeIn: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+      timeOut: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000),
+      photoInKey: "attendance/domain-c-fixture.png",
+      status: "PENDING",
+    },
     select: { id: true },
   });
-  if (!attendance) throw new Error("Seed data missing: attendance record for the primary student");
-  const escalationResponse = await requestRust(`/api/attendance/${attendance.id}/escalate`, "POST", {
+  const escalationResponse = await requestRust(`/api/attendance/${fixtureAttendance.id}/escalate`, "POST", {
     summary: "Domain C integration fixture",
     policyDetails: "Fixture case for Rust HTTP integration coverage.",
   });
@@ -677,6 +697,8 @@ describe("Domain C — GET/PATCH /api/superadmin/admins (Admin CRUD)", () => {
     expect(jsonBody(mockJson.mock.lastCall)?.admin?.status).toBe("ACTIVE");
 
     expect(await expectAudit("ADMIN_STATUS_CHANGED", "User", adminId)).toBe(true);
+    // Status changes bump tokenVersion; the cached session is no longer valid.
+    cookieCache.delete(emailById.get(adminId) ?? "coordinator@aclc-mandaue.edu.ph");
   });
   it("POST creates a new admin account (201) and AuditLog", async () => {
     await authAs("SUPERADMIN", superadminId);

@@ -22,7 +22,7 @@ pub async fn write_audit_log_db(
     details: Value,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"AuditLog\" (id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
+        "INSERT INTO \"AuditLog\" (audit_log_id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(actor_id)
@@ -44,7 +44,7 @@ pub async fn write_audit_log_tx(
     details: Value,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"AuditLog\" (id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
+        "INSERT INTO \"AuditLog\" (audit_log_id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(actor_id)
@@ -71,7 +71,7 @@ pub async fn queue_email_outbox(
     body: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"EmailOutbox\" (id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
+        "INSERT INTO \"EmailOutbox\" (email_outbox_id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(to_email)
@@ -91,7 +91,7 @@ pub async fn queue_email_outbox_tx(
     body: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"EmailOutbox\" (id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
+        "INSERT INTO \"EmailOutbox\" (email_outbox_id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(to_email)

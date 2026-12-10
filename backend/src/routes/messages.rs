@@ -87,7 +87,7 @@ async fn contacts(
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     let rows = sqlx::query(
-        "SELECT u.id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id=$3 AND b.\"coordinatorId\"=u.id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('SUPERADMIN','ADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.\"coordinatorId\"=$2 AND b.id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('SUPERADMIN','ADMIN','STUDENT'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
+        "SELECT u.user_id AS id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.user_id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=$3 AND b.technical_staff_id=u.user_id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('SUPERADMIN','ADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.technical_staff_id=$2 AND b.batch_id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('SUPERADMIN','ADMIN','STUDENT'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
     )
     .bind(scope.role_str())
     .bind(scope.user_id)
@@ -135,13 +135,13 @@ async fn list(
     let page_size = page_size.min(50);
     let skip = page.saturating_sub(1).saturating_mul(page_size);
     // conversations where user is member, paginated independently of the message window
-    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE}");
+    let total_query = format!("SELECT COUNT(*) AS c FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE}");
     let total: i64 = sqlx::query(&total_query)
         .bind(&auth.0.sub)
         .fetch_one(&state.db)
         .await?
         .try_get("c")?;
-    let conv_query = format!("SELECT c.id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
+    let conv_query = format!("SELECT c.conversation_id AS id,c.title,c.type::text,c.\"batchId\",c.\"createdAt\"::timestamptz,c.\"updatedAt\"::timestamptz FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$1 WHERE {CONVERSATION_ACCESS_PREDICATE} ORDER BY c.\"updatedAt\"::timestamptz DESC LIMIT $2 OFFSET $3");
     let convs = sqlx::query(&conv_query)
         .bind(&auth.0.sub)
         .bind(page_size)
@@ -171,7 +171,7 @@ async fn list(
     }
     let mut messages_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for m in sqlx::query("SELECT id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn <= 50 ORDER BY \"conversationId\", \"createdAt\" DESC")
+    for m in sqlx::query("SELECT message_id AS id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn <= 50 ORDER BY \"conversationId\", \"createdAt\" DESC")
         .bind(&conv_ids).fetch_all(&state.db).await?
     {
         let cid: String = m.try_get("conversationId")?;
@@ -189,10 +189,11 @@ async fn list(
     }
     let mut batches_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
-    for b in sqlx::query("SELECT id,name,section FROM \"Batch\" WHERE id = ANY($1)")
-        .bind(&batch_ids)
-        .fetch_all(&state.db)
-        .await?
+    for b in
+        sqlx::query("SELECT batch_id AS id,name,section FROM \"Batch\" WHERE batch_id = ANY($1)")
+            .bind(&batch_ids)
+            .fetch_all(&state.db)
+            .await?
     {
         let id: String = b.try_get("id")?;
         batches_by_id.insert(
@@ -253,10 +254,11 @@ async fn list_history(
     if conversation_id.is_empty() {
         return Err(AppError::NotFound);
     }
-    let exists = sqlx::query("SELECT id FROM \"Conversation\" WHERE id=$1")
-        .bind(conversation_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let exists =
+        sqlx::query("SELECT conversation_id AS id FROM \"Conversation\" WHERE conversation_id=$1")
+            .bind(conversation_id)
+            .fetch_optional(&state.db)
+            .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
@@ -282,7 +284,7 @@ async fn list_history(
     let fetch_limit = page_size + 1;
 
     let rows = if let Some((before_time, before_id)) = before {
-        sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.\"conversationId\"=$1 AND (m.\"createdAt\"::timestamptz,m.id) < ($2,$3) ORDER BY m.\"createdAt\"::timestamptz DESC,m.id DESC LIMIT $4")
+        sqlx::query("SELECT m.message_id AS id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.user_id=m.\"senderId\" WHERE m.\"conversationId\"=$1 AND (m.\"createdAt\"::timestamptz,m.message_id) < ($2,$3) ORDER BY m.\"createdAt\"::timestamptz DESC,m.message_id DESC LIMIT $4")
             .bind(conversation_id)
             .bind(before_time)
             .bind(before_id)
@@ -290,7 +292,7 @@ async fn list_history(
             .fetch_all(&state.db)
             .await?
     } else {
-        sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.\"conversationId\"=$1 ORDER BY m.\"createdAt\"::timestamptz DESC,m.id DESC LIMIT $2")
+        sqlx::query("SELECT m.message_id AS id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.user_id=m.\"senderId\" WHERE m.\"conversationId\"=$1 ORDER BY m.\"createdAt\"::timestamptz DESC,m.message_id DESC LIMIT $2")
             .bind(conversation_id)
             .bind(fetch_limit)
             .fetch_all(&state.db)
@@ -383,11 +385,13 @@ async fn create_or_send(
 
     // existing conversation
     if let Some(cid) = &input.conversation_id {
-        let conv = sqlx::query("SELECT id FROM \"Conversation\" WHERE id=$1")
-            .bind(cid)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| AppError::NotFound)?;
+        let conv = sqlx::query(
+            "SELECT conversation_id AS id FROM \"Conversation\" WHERE conversation_id=$1",
+        )
+        .bind(cid)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound)?;
         let _ = conv;
         // membership check
         if !has_conversation_access(&state.db, cid, &auth.0.sub).await? {
@@ -419,19 +423,20 @@ async fn create_or_send(
             .batch_id
             .clone()
             .ok_or_else(|| AppError::BadRequest("batchId is required for BATCH type".into()))?;
-        let batch = sqlx::query("SELECT id,\"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-            .bind(&bid)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| AppError::NotFound)?;
-        let coord: String = batch.try_get("coordinatorId")?;
-        scope.can_coordinate_batch(&coord)?;
-        sqlx::query("INSERT INTO \"Conversation\" (id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
+        let batch =
+            sqlx::query("SELECT batch_id AS id,technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
+                .bind(&bid)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| AppError::NotFound)?;
+        let technical_staff_id: Option<String> = batch.try_get("technical_staff_id")?;
+        scope.can_manage_batch(technical_staff_id.as_deref())?;
+        sqlx::query("INSERT INTO \"Conversation\" (conversation_id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
             .bind(&conv_id).bind(&bid).execute(&mut *tx).await?;
-        // members: coordinator + students
-        sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
+        // The sender and students are conversation members.
+        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text, $1, id, NOW() FROM \"User\" WHERE \"batchId\"=$2 AND id != $3 ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text, $1, user_id AS id, NOW() FROM \"User\" WHERE \"batchId\"=$2 AND user_id != $3 ON CONFLICT DO NOTHING")
             .bind(&conv_id).bind(&bid).bind(&auth.0.sub).execute(&mut *tx).await?;
     } else if let Some(rids) = direct_recipients {
         scope
@@ -444,7 +449,7 @@ async fn create_or_send(
                 .bind(key)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("SELECT c.id FROM \"Conversation\" c WHERE c.type::text='DIRECT' AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$1) AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id AND cm.\"userId\"=$2) AND (SELECT COUNT(*) FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.id)=2 ORDER BY c.\"updatedAt\" DESC,c.id ASC LIMIT 1")
+            sqlx::query("SELECT c.conversation_id AS id FROM \"Conversation\" c WHERE c.type::text='DIRECT' AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$1) AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$2) AND (SELECT COUNT(*) FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id)=2 ORDER BY c.\"updatedAt\" DESC,c.conversation_id ASC LIMIT 1")
                 .bind(&auth.0.sub)
                 .bind(recipient)
                 .fetch_optional(&mut *tx)
@@ -457,12 +462,12 @@ async fn create_or_send(
         if let Some(existing_id) = existing_conversation {
             conv_id = existing_id;
         } else {
-            sqlx::query("INSERT INTO \"Conversation\" (id,type,\"createdAt\",\"updatedAt\") VALUES ($1,'DIRECT',NOW(),NOW())")
+            sqlx::query("INSERT INTO \"Conversation\" (conversation_id,type,\"createdAt\",\"updatedAt\") VALUES ($1,'DIRECT',NOW(),NOW())")
                 .bind(&conv_id).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
+            sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
                 .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
             for rid in rids {
-                sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
+                sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING")
                     .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(rid).execute(&mut *tx).await?;
             }
         }
@@ -501,10 +506,11 @@ async fn send_to_conv(
     {
         return Err(AppError::BadRequest("Attachment key is not yours.".into()));
     }
-    let exists = sqlx::query("SELECT id FROM \"Conversation\" WHERE id=$1")
-        .bind(&conv_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let exists =
+        sqlx::query("SELECT conversation_id AS id FROM \"Conversation\" WHERE conversation_id=$1")
+            .bind(&conv_id)
+            .fetch_optional(&state.db)
+            .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
@@ -533,12 +539,12 @@ async fn insert_and_load_message(
                 &mut *connection
             }
         };
-        sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
+        sqlx::query("INSERT INTO \"Message\" (message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
             .bind(&mid).bind(conv_id).bind(sender_id).bind(&input.body)
             .bind(input.attachment_key.as_deref()).bind(input.attachment_name.as_deref())
             .bind(input.attachment_mime.as_deref()).bind(input.attachment_size.map(|x| x as i32))
             .execute(&mut *db).await?;
-        sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE id=$1")
+        sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE conversation_id=$1")
             .bind(conv_id)
             .execute(&mut *db)
             .await?;
@@ -558,7 +564,7 @@ async fn insert_and_load_message(
         "send message",
     );
 
-    let msg = sqlx::query("SELECT m.id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.id=m.\"senderId\" WHERE m.id=$1").bind(&mid).fetch_one(&state.db).await?;
+    let msg = sqlx::query("SELECT m.message_id AS id,m.\"conversationId\",m.\"senderId\",m.body,m.\"attachmentKey\",m.\"attachmentName\",m.\"attachmentMime\",m.\"attachmentSize\",m.\"createdAt\"::timestamptz,u.\"fullName\" AS \"senderFullName\",u.email AS \"senderEmail\" FROM \"Message\" m JOIN \"User\" u ON u.user_id=m.\"senderId\" WHERE m.message_id=$1").bind(&mid).fetch_one(&state.db).await?;
     Ok(message_with_sender_json(&msg)?)
 }
 
@@ -611,22 +617,22 @@ async fn conversation_members(
 ) -> Result<Vec<sqlx::postgres::PgRow>> {
     // Derived members need stable response metadata even without a stored membership.
     let query = format!(
-        r#"SELECT COALESCE(cm.id, c.id || ':' || u.id) AS id,
-                  c.id AS "conversationId", u.id AS "userId",
+        r#"SELECT COALESCE(cm.conversation_member_id, c.conversation_id || ':' || u.user_id) AS id,
+                  c.conversation_id AS "conversationId", u.user_id AS "userId",
                   COALESCE(cm."joinedAt", GREATEST(c."createdAt", u."createdAt"))::timestamptz AS "joinedAt",
                   u."fullName", u.email, u.role::text
            FROM "Conversation" c
            JOIN LATERAL (
                SELECT stored."userId" FROM "ConversationMember" stored
-               WHERE stored."conversationId" = c.id
+               WHERE stored."conversationId" = c.conversation_id
                UNION
-               SELECT student.id FROM "User" student
+               SELECT student.user_id FROM "User" student
                WHERE c.type::text = 'BATCH' AND student."batchId" = c."batchId"
                  AND student.role::text = 'STUDENT'
            ) candidate ON true
-           JOIN "User" u ON u.id = candidate."userId"
-           LEFT JOIN "ConversationMember" cm ON cm."conversationId" = c.id AND cm."userId" = u.id
-           WHERE c.id = ANY($1) AND {CONVERSATION_ACCESS_PREDICATE}"#
+           JOIN "User" u ON u.user_id = candidate."userId"
+           LEFT JOIN "ConversationMember" cm ON cm."conversationId" = c.conversation_id AND cm."userId" = u.user_id
+           WHERE c.conversation_id = ANY($1) AND {CONVERSATION_ACCESS_PREDICATE}"#
     );
     Ok(sqlx::query(&query).bind(ids).fetch_all(db).await?)
 }
@@ -637,7 +643,7 @@ async fn conversation_with_members(
     include_batch: bool,
     include_member_users: bool,
 ) -> Result<serde_json::Value> {
-    let row = sqlx::query("SELECT id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE id=$1")
+    let row = sqlx::query("SELECT conversation_id AS id,title,type::text,\"batchId\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Conversation\" WHERE conversation_id=$1")
         .bind(id).fetch_one(&state.db).await?;
     let members = conversation_members(&state.db, &[id]).await?;
     let members = members
@@ -656,7 +662,7 @@ async fn conversation_with_members(
     });
     if include_batch {
         let batch = if let Some(batch_id) = batch_id {
-            sqlx::query("SELECT id,name,section FROM \"Batch\" WHERE id=$1")
+            sqlx::query("SELECT batch_id AS id,name,section FROM \"Batch\" WHERE batch_id=$1")
                 .bind(batch_id)
                 .fetch_optional(&state.db)
                 .await?

@@ -85,9 +85,9 @@ async fn claim_pending_batch(
 ) -> Result<Vec<OutboxRow>, sqlx::Error> {
     sqlx::query_as::<_, OutboxRow>(
         r#"
-        SELECT id, "toEmail", subject, body, "attempts"
+        SELECT email_outbox_id AS id, "toEmail", subject, body, "attempts"
         FROM "EmailOutbox"
-        WHERE "sentAt" IS NULL AND "attempts" < $1 AND id != ALL($3)
+        WHERE "sentAt" IS NULL AND "attempts" < $1 AND email_outbox_id != ALL($3)
         ORDER BY "createdAt" ASC
         LIMIT $2
         "#,
@@ -114,7 +114,7 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
                             Ok(()) => {
                                 next_retry_at.remove(&row.id);
                                 if let Err(error) = sqlx::query(
-                                    r#"UPDATE "EmailOutbox" SET "sentAt" = NOW(), "lastError" = NULL WHERE id = $1"#,
+                                    r#"UPDATE "EmailOutbox" SET "sentAt" = NOW(), "lastError" = NULL WHERE email_outbox_id = $1"#,
                                 )
                                 .bind(&row.id)
                                 .execute(&pool)
@@ -135,7 +135,7 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
                                     "failed to deliver email"
                                 );
                                 if let Err(db_err) = sqlx::query(
-                                    r#"UPDATE "EmailOutbox" SET "attempts" = $2, "lastError" = $3 WHERE id = $1"#,
+                                    r#"UPDATE "EmailOutbox" SET "attempts" = $2, "lastError" = $3 WHERE email_outbox_id = $1"#,
                                 )
                                 .bind(&row.id)
                                 .bind(attempts)

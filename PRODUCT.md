@@ -14,7 +14,7 @@ delegated + Charter-specified: Next.js 16 (App Router, TypeScript, React 19) fro
 
 - **Incoming Fourth-Year BSIT Students (ACLC College of Mandaue):** Self-register, submit photo-assisted Time In / Time Out attendance (no GPS), track pending vs. approved credited hours toward the 100-hour Pre-OJT requirement, start/document/resubmit assigned technical tasks, perform assigned computer laboratory unit inspections, and message Pre-OJT coordinators.
 - **Admin (Pre-OJT Coordinator / Technical Staff):** Verify student accounts, build/schedule batches, review and correct attendance with audit justification, accept or return task completion reports with mandatory student-visible remarks and private internal staff notes, inspect lab rooms/units, message students individually or by batch, import student directories (CSV/XLSX), and export CSV/PDF operational reports.
-- **SuperAdmin (System Owner):** Executive oversight across all batches, 100-hour completion rules, Admin account CRUD, flagged attendance photo review, escalation rulings, full audit trail search/export, lab/unit master configuration, and system alerts (strictly no chat access).
+- **SuperAdmin (System Owner):** Executive oversight across all batches, 100-hour completion rules, Admin account CRUD, flagged attendance photo review, escalation rulings, full audit trail search/export, lab/unit master configuration, system alerts, and full direct and batch messaging access.
 
 ## Product Purpose
 

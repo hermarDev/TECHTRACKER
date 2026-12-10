@@ -27,6 +27,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { formatMinutesHm, logRecordedMinutes } from "@/lib/hours";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
@@ -34,6 +35,7 @@ type Item = {
   id: string; 
   status: string; 
   isIrregular: boolean; 
+  recordedMinutes?: number;
   recordedHours: number; 
   student: { id: string; fullName: string; studentIdNo: string | null };
   photoInKey: string;
@@ -242,7 +244,7 @@ function AdminAttendanceContent() {
       header: "Shift date",
       render: (item) => formatMandaueDate(item.shiftDate),
     },
-    { key: "hours", header: "Recorded hours", render: (item) => <span className="tabular-ledger">{item.recordedHours.toFixed(2)} h</span> },
+    { key: "hours", header: "Recorded time", render: (item) => <span className="tabular-ledger">{formatMinutesHm(logRecordedMinutes(item))}</span> },
     { key: "status", header: "Status", render: (item) => <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} /> },
     {
       key: "actions",
@@ -347,7 +349,7 @@ function AdminAttendanceContent() {
         body: JSON.stringify({ summary: escalateSummary, policyDetails: escalatePolicy }),
       });
       if (response.ok) {
-        toast.success("Escalated to SuperAdmin");
+        toast.success("Escalated to the Technical Head");
         setEscalateDialogOpen(null);
         setEscalateSummary("");
         setEscalatePolicy("");
@@ -569,7 +571,7 @@ function AdminAttendanceContent() {
           <Dialog open={escalateDialogOpen !== null} onOpenChange={(open) => !open && setEscalateDialogOpen(null)}>
             <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
-                <DialogTitle>Escalate to SuperAdmin</DialogTitle>
+                <DialogTitle>Escalate to the Technical Head</DialogTitle>
                 <DialogDescription>Provide summary and policy details for escalation</DialogDescription>
               </DialogHeader>
               <div className="space-y-4">

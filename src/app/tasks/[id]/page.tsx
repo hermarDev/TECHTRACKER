@@ -53,7 +53,7 @@ export default function TaskDetailPage() {
   const [messageType, setMessageType] = React.useState<"success" | "error">("success");
   const summaryRef = React.useRef<HTMLTextAreaElement | null>(null);
 
-  const draft = useDraftForm("techtracker-task-detail-" + params.id, { summary: "" });
+  const draft = useDraftForm(`techtracker-task-detail-${user?.id ?? "anonymous"}-${params.id}`, { summary: "" });
 
   const load = React.useCallback((signal?: AbortSignal) => {
     return fetch("/api/auth/me", { signal })
@@ -316,7 +316,7 @@ export default function TaskDetailPage() {
                 <p className="text-sm text-muted-foreground">
                   {assignment.status === "ASSIGNED"
                     ? "Start the task before submitting your completion report."
-                    : "This report has already been submitted. Wait for the coordinator's review."}
+                    : "This report has already been submitted. Wait for Technical Staff review."}
                 </p>
               )}
 
@@ -337,15 +337,15 @@ export default function TaskDetailPage() {
         </div>
 
         <div className="space-y-6">
-          <SectionCard title="Remarks" description="Coordinator feedback & threaded remarks">
+          <SectionCard title="Remarks" description="Technical Staff feedback & threaded remarks">
               {visibleRemarks.length === 0 ? (
-                <EmptyState kind="empty" title="No remarks yet" description="Feedback appears after coordinator review." />
+                <EmptyState kind="empty" title="No remarks yet" description="Feedback appears after Technical Staff review." />
               ) : (
                 <div className="space-y-4">
                   {visibleRemarks.map((remark, index) => (
                     <div key={index} className="border-l-2 border-primary/50 pl-4">
                       <p className="text-xs text-muted-foreground">
-                        {remark.author?.fullName ?? "Coordinator"} · {formatSafeDateTime(remark.createdAt)}
+                        {remark.author?.fullName ?? "Technical Staff"} · {formatSafeDateTime(remark.createdAt)}
                       </p>
                       <p className="mt-1 whitespace-pre-wrap text-sm">{remark.body}</p>
                     </div>

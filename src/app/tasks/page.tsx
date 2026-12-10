@@ -267,7 +267,7 @@ export default function TasksPage() {
       attachmentInputRef.current?.focus();
       return;
     }
-    if (attachments.length === 0) {
+    if (requireSelfTaskEvidence && attachments.length === 0) {
       toast.error("Attach photo or file evidence before submitting.");
       attachmentInputRef.current?.focus();
       return;
@@ -394,7 +394,7 @@ export default function TasksPage() {
                 <DialogHeader className="shrink-0 border-b border-border px-4 py-4 pr-14 sm:px-6">
                   <DialogTitle>Log technical work</DialogTitle>
                   <DialogDescription>
-                    Record technical work you completed outside a coordinator assignment.
+                    Record technical work you completed outside an assigned Task.
                   </DialogDescription>
                 </DialogHeader>
                 <form ref={selfTaskFormRef} onSubmit={handleSelfTaskSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -432,8 +432,8 @@ export default function TasksPage() {
                     </div>
 
                     <div className="grid gap-2">
-                      <Label htmlFor="self-task-attachments">Supporting evidence <span className="text-destructive">*</span></Label>
-                      <Input ref={attachmentInputRef} id="self-task-attachments" name="attachments" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple required aria-describedby="self-task-evidence-help" className="min-h-11" onChange={(event) => {
+                      <Label htmlFor="self-task-attachments">Supporting evidence {requireSelfTaskEvidence && <span className="text-destructive">*</span>}</Label>
+                      <Input ref={attachmentInputRef} id="self-task-attachments" name="attachments" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple required={requireSelfTaskEvidence} aria-describedby="self-task-evidence-help" className="min-h-11" onChange={(event) => {
                         const selected = Array.from(event.target.files ?? []);
                         const invalid = selected.find((file) => file.size > SELF_TASK_UPLOAD_LIMIT || !SELF_TASK_UPLOAD_TYPES.includes(file.type));
                         if (invalid) {
@@ -445,7 +445,7 @@ export default function TasksPage() {
                         setAttachmentError("");
                         setAttachments(selected);
                       }} />
-                      <p id="self-task-evidence-help" className="text-xs text-muted-foreground">{requireSelfTaskEvidence ? "Required by school policy · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit." : "Required for every unassigned task · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit."}</p>
+                      <p id="self-task-evidence-help" className="text-xs text-muted-foreground">{requireSelfTaskEvidence ? "Required by school policy · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit." : "Optional by school policy · Photos or PDF · Up to 5 MB each. Evidence files stay attached until you submit."}</p>
                       {attachmentError && <p className="text-sm text-destructive" role="alert">{attachmentError}</p>}
                       {attachments.length > 0 && <ul className="grid gap-2 sm:grid-cols-2" aria-label="Selected supporting evidence" data-testid="self-task-evidence-previews">
                         {attachments.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2">

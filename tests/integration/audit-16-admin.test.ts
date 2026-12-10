@@ -27,12 +27,12 @@ function user(label: string, fields: Partial<Prisma.UserUncheckedCreateInput> = 
   });
 }
 
-function batchInput(label: string, coordinatorId: string) {
-  return { name: `Audit 16 ${label} ${run}`, section: "BSIT-4A", academicYear: "2026-2027", coordinatorId };
+function batchInput(label: string, technicalStaffId: string) {
+  return { name: `Audit 16 ${label} ${run}`, section: "BSIT-4A", academicYear: "2026-2027", technicalStaffId };
 }
 
-function batch(label: string, coordinatorId: string) {
-  return db.batch.create({ data: batchInput(label, coordinatorId) });
+function batch(label: string, technicalStaffId: string) {
+  return db.batch.create({ data: batchInput(label, technicalStaffId) });
 }
 
 function api(path: string, cookie?: string, method = "GET", body?: object) {
@@ -85,8 +85,8 @@ function attendance(studentId: string, batchId: string, day: string): Prisma.Att
     timeOut: new Date(`${day}T11:00:00Z`),
     photoInKey: "test-evidence",
     status: "APPROVED",
-    recordedHours: 10,
-    creditedHours: 10,
+    recordedMinutes: 600,
+    creditedMinutes: 600,
   };
 }
 
@@ -145,7 +145,7 @@ describe("audit fixes for admin and superadmin", () => {
     const log = await db.attendanceLog.create({
       data: {
         ...attendance(student.id, assignedBatch.id, "2026-11-01"),
-        timeOut: null, status: "ESCALATED", creditedHours: 0,
+        timeOut: null, status: "ESCALATED", creditedMinutes: 0,
       },
     });
     const escalation = await db.escalationCase.create({
@@ -162,7 +162,7 @@ describe("audit fixes for admin and superadmin", () => {
       expect(await response.json()).toMatchObject({ error: "Cannot approve an open shift without Time-Out." });
     }
     expect(await db.escalationCase.findUnique({ where: { id: escalation.id } })).toMatchObject({ status: "OPEN" });
-    expect(await db.attendanceLog.findUnique({ where: { id: log.id } })).toMatchObject({ creditedHours: 0, status: "ESCALATED" });
+    expect(await db.attendanceLog.findUnique({ where: { id: log.id } })).toMatchObject({ creditedMinutes: 0, status: "ESCALATED" });
     await db.attendanceLog.update({ where: { id: log.id }, data: { timeOut: new Date("2026-11-01T11:00:00Z") } });
     const approved = await api("/api/superadmin/escalations", superadminCookie, "PATCH", {
       id: escalation.id, status: "UPHELD", rulingNote: "Shift now complete",
@@ -304,7 +304,7 @@ describe("audit fixes for admin and superadmin", () => {
         batch, schedule: { label: "Morning", startTime: "08:00", endTime: "12:00" },
       })).status).toBe(404);
     }
-    const malformed = { ...batchInput("invalid", missing), coordinatorId: 1 };
+    const malformed = { ...batchInput("invalid", missing), technicalStaffId: 1 };
     expect((await api("/api/admin/batches", superadminCookie, "POST", malformed)).status).toBe(400);
     expect((await api("/api/admin/batches", superadminCookie, "POST", {
       batch: malformed, schedule: { label: "Morning", startTime: "08:00", endTime: "12:00" },
@@ -331,8 +331,8 @@ describe("audit fixes for admin and superadmin", () => {
     await db.attendanceLog.createMany({
       data: [
         ...Array.from({ length: 260 }, () => attendance(student.id, ownBatch.id, date)),
-        { ...attendance(student.id, ownBatch.id, date), status: "PENDING", recordedHours: 2, creditedHours: 0 },
-        { ...attendance(student.id, ownBatch.id, date), status: "ESCALATED", recordedHours: 3, creditedHours: 0, timeOut: null },
+        { ...attendance(student.id, ownBatch.id, date), status: "PENDING", recordedMinutes: 120, creditedMinutes: 0 },
+        { ...attendance(student.id, ownBatch.id, date), status: "ESCALATED", recordedMinutes: 180, creditedMinutes: 0, timeOut: null },
         attendance(peerStudent.id, peerBatch.id, date),
       ],
     });
@@ -358,11 +358,11 @@ describe("audit fixes for admin and superadmin", () => {
       attendancePending: 1, attendanceEscalated: 1, dutyHours: 2605, creditedHours: 2600, pendingHours: 5,
       tasksTotal: 1, tasksPendingReview: 1, assignmentsTotal: 1,
       inspectionsTotal: 1, inspectionsPendingReview: 1, defectRooms: 1, flaggedUnits: 1,
-      batchDutyProgress: [{ batchId: ownBatch.id, totalStudents: 1, completedCount: 1, avgHours: 2600 }],
+      batchDutyProgress: [{ batchId: ownBatch.id, totalStudents: 1, completedCount: 0, avgHours: 2600 }],
     });
     expect(body.dailyActivity).toHaveLength(7);
     expect(body.dailyActivity[5]).toEqual({ date: previousDay, completed: 0, open: 0, hours: 0 });
-    expect(body.dailyActivity[6]).toEqual({ date, completed: 260, open: 1, hours: 2600 });
+    expect(body.dailyActivity[6]).toEqual({ date, completed: 260, open: 0, hours: 2600 });
     const global = await api(endpoint, superadminCookie);
     expect(global.status).toBe(200);
     expect((await global.json()).batchDutyProgress).toEqual(expect.arrayContaining([

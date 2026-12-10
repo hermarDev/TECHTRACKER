@@ -103,14 +103,14 @@ pub fn room_json(
 
 pub async fn load_room(pool: &PgPool, room_id: &str) -> Result<serde_json::Value> {
     let row = sqlx::query(
-        "SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id=$1",
+        "SELECT lab_room_id AS id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE lab_room_id=$1",
     )
     .bind(room_id)
     .fetch_optional(pool)
     .await?
     .ok_or(AppError::NotFound)?;
     let units = sqlx::query(
-        "SELECT id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC",
+        "SELECT computer_unit_id AS id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC",
     )
     .bind(room_id)
     .fetch_all(pool)
@@ -308,7 +308,7 @@ pub async fn plan_next_unit_ids(
         ));
     }
 
-    let room = sqlx::query("SELECT capacity FROM \"LabRoom\" WHERE id=$1")
+    let room = sqlx::query("SELECT capacity FROM \"LabRoom\" WHERE lab_room_id=$1")
         .bind(room_id)
         .fetch_optional(pool)
         .await?
@@ -352,11 +352,13 @@ pub async fn bulk_create_units(
     let units = validate_bulk_units(raw_units)?;
 
     let mut tx = pool.begin().await?;
-    let room = sqlx::query("SELECT id, capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
-        .bind(room_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let room = sqlx::query(
+        "SELECT lab_room_id AS id, capacity FROM \"LabRoom\" WHERE lab_room_id=$1 FOR UPDATE",
+    )
+    .bind(room_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let locked_room_id: String = room.try_get("id")?;
     let capacity = i64::from(room.try_get::<i32, _>("capacity")?);
 
@@ -390,7 +392,7 @@ pub async fn bulk_create_units(
     let unit_codes: Vec<String> = units.iter().map(|unit| unit.unit_code.clone()).collect();
     let specs: Vec<String> = units.iter().map(|unit| unit.specs.clone()).collect();
     let inserted = sqlx::query(
-        "INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\",specs,condition) \
+        "INSERT INTO \"ComputerUnit\" (computer_unit_id,\"roomId\",\"unitCode\",specs,condition) \
          SELECT unit_id,$1,unit_code,unit_specs,'FUNCTIONING'::\"UnitCondition\" \
          FROM UNNEST($2::text[],$3::text[],$4::text[]) \
          AS unit_values(unit_id,unit_code,unit_specs)",
@@ -481,7 +483,7 @@ pub async fn create_room(
         return Err(AppError::Conflict("Room capacity exceeded".into()));
     }
     validate_units(&units)?;
-    let existing = sqlx::query("SELECT id FROM \"LabRoom\" WHERE name=$1")
+    let existing = sqlx::query("SELECT lab_room_id AS id FROM \"LabRoom\" WHERE name=$1")
         .bind(name)
         .fetch_optional(pool)
         .await?;
@@ -493,7 +495,7 @@ pub async fn create_room(
     let id = Uuid::new_v4().to_string();
     let mut tx = pool.begin().await?;
     validate_room_assignees(&mut tx, admin_id, student_id).await?;
-    sqlx::query("INSERT INTO \"LabRoom\" (id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\") VALUES ($1,$2,$3,$4,true,$5,$6,NOW())")
+    sqlx::query("INSERT INTO \"LabRoom\" (lab_room_id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\") VALUES ($1,$2,$3,$4,true,$5,$6,NOW())")
         .bind(&id)
         .bind(name)
         .bind(building)
@@ -545,7 +547,7 @@ pub async fn patch_room_or_unit(
             ));
         }
         let unit =
-            sqlx::query("SELECT id,\"roomId\",\"unitCode\" FROM \"ComputerUnit\" WHERE id=$1")
+            sqlx::query("SELECT computer_unit_id AS id,\"roomId\",\"unitCode\" FROM \"ComputerUnit\" WHERE computer_unit_id=$1")
                 .bind(unit_id)
                 .fetch_optional(pool)
                 .await?
@@ -558,7 +560,7 @@ pub async fn patch_room_or_unit(
                 return Err(AppError::BadRequest("Invalid unit code".into()));
             }
             let taken = sqlx::query(
-                "SELECT id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND \"unitCode\"=$2 AND id<>$3",
+                "SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND LOWER(\"unitCode\")=LOWER($2) AND computer_unit_id<>$3",
             )
             .bind(&room_ref)
             .bind(code)
@@ -570,7 +572,7 @@ pub async fn patch_room_or_unit(
                     "Another unit in this room already uses that unit code".into(),
                 ));
             }
-            sqlx::query("UPDATE \"ComputerUnit\" SET \"unitCode\"=$1 WHERE id=$2")
+            sqlx::query("UPDATE \"ComputerUnit\" SET \"unitCode\"=$1 WHERE computer_unit_id=$2")
                 .bind(code)
                 .bind(unit_id)
                 .execute(&mut *tx)
@@ -580,7 +582,7 @@ pub async fn patch_room_or_unit(
             if specs.chars().count() > 200 {
                 return Err(AppError::BadRequest("Invalid specs".into()));
             }
-            sqlx::query("UPDATE \"ComputerUnit\" SET specs=$1 WHERE id=$2")
+            sqlx::query("UPDATE \"ComputerUnit\" SET specs=$1 WHERE computer_unit_id=$2")
                 .bind(specs.trim())
                 .bind(unit_id)
                 .execute(&mut *tx)
@@ -590,7 +592,7 @@ pub async fn patch_room_or_unit(
             if !["FUNCTIONING", "NEEDS_MAINTENANCE", "NEEDS_REPAIR"].contains(&condition) {
                 return Err(AppError::BadRequest("Invalid condition".into()));
             }
-            sqlx::query("UPDATE \"ComputerUnit\" SET condition=$1::\"UnitCondition\" WHERE id=$2")
+            sqlx::query("UPDATE \"ComputerUnit\" SET condition=$1::\"UnitCondition\" WHERE computer_unit_id=$2")
                 .bind(condition)
                 .bind(unit_id)
                 .execute(&mut *tx)
@@ -606,7 +608,7 @@ pub async fn patch_room_or_unit(
         )
         .await?;
         tx.commit().await?;
-        let updated = sqlx::query("SELECT id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE id=$1")
+        let updated = sqlx::query("SELECT computer_unit_id AS id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE computer_unit_id=$1")
             .bind(unit_id)
             .fetch_one(pool)
             .await?;
@@ -633,11 +635,12 @@ pub async fn patch_room_or_unit(
         return Err(AppError::BadRequest("Invalid capacity".into()));
     }
     let mut tx = pool.begin().await?;
-    let current = sqlx::query("SELECT name,capacity FROM \"LabRoom\" WHERE id=$1 FOR UPDATE")
-        .bind(room_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let current =
+        sqlx::query("SELECT name,capacity FROM \"LabRoom\" WHERE lab_room_id=$1 FOR UPDATE")
+            .bind(room_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
     validate_room_assignees(
         &mut tx,
         admin_id.and_then(serde_json::Value::as_str),
@@ -664,17 +667,19 @@ pub async fn patch_room_or_unit(
         if name.chars().count() < 2 || name.chars().count() > 120 {
             return Err(AppError::BadRequest("Invalid room name".into()));
         }
-        let taken = sqlx::query("SELECT id FROM \"LabRoom\" WHERE name=$1 AND id<>$2")
-            .bind(name)
-            .bind(room_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let taken = sqlx::query(
+            "SELECT lab_room_id AS id FROM \"LabRoom\" WHERE name=$1 AND lab_room_id<>$2",
+        )
+        .bind(name)
+        .bind(room_id)
+        .fetch_optional(&mut *tx)
+        .await?;
         if taken.is_some() {
             return Err(AppError::Conflict(
                 "A lab room with this name already exists".into(),
             ));
         }
-        sqlx::query("UPDATE \"LabRoom\" SET name=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET name=$1 WHERE lab_room_id=$2")
             .bind(name)
             .bind(room_id)
             .execute(&mut *tx)
@@ -685,21 +690,21 @@ pub async fn patch_room_or_unit(
         if building.is_empty() || building.chars().count() > 120 {
             return Err(AppError::BadRequest("Invalid building".into()));
         }
-        sqlx::query("UPDATE \"LabRoom\" SET building=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET building=$1 WHERE lab_room_id=$2")
             .bind(building)
             .bind(room_id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(capacity) = capacity {
-        sqlx::query("UPDATE \"LabRoom\" SET capacity=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET capacity=$1 WHERE lab_room_id=$2")
             .bind(capacity as i32)
             .bind(room_id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(active) = body.get("isActive").and_then(serde_json::Value::as_bool) {
-        sqlx::query("UPDATE \"LabRoom\" SET \"isActive\"=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET \"isActive\"=$1 WHERE lab_room_id=$2")
             .bind(active)
             .bind(room_id)
             .execute(&mut *tx)
@@ -707,7 +712,7 @@ pub async fn patch_room_or_unit(
     }
     if let Some(value) = admin_id {
         let id = value.as_str();
-        sqlx::query("UPDATE \"LabRoom\" SET \"assignedAdminId\"=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET \"assignedAdminId\"=$1 WHERE lab_room_id=$2")
             .bind(id)
             .bind(room_id)
             .execute(&mut *tx)
@@ -715,7 +720,7 @@ pub async fn patch_room_or_unit(
     }
     if let Some(value) = student_id {
         let id = value.as_str();
-        sqlx::query("UPDATE \"LabRoom\" SET \"assignedStudentId\"=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"LabRoom\" SET \"assignedStudentId\"=$1 WHERE lab_room_id=$2")
             .bind(id)
             .bind(room_id)
             .execute(&mut *tx)
@@ -729,7 +734,7 @@ pub async fn patch_room_or_unit(
                 .unwrap_or_default()
                 .trim();
             let taken = sqlx::query(
-                "SELECT id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND \"unitCode\"=$2",
+                "SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND LOWER(\"unitCode\")=LOWER($2)",
             )
             .bind(room_id)
             .bind(code)
@@ -768,7 +773,7 @@ async fn validate_room_assignees(
 ) -> Result<()> {
     if let Some(id) = admin_id {
         let role: Option<String> = sqlx::query_scalar(
-            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
+            "SELECT role::text FROM \"User\" WHERE user_id=$1 AND status='ACTIVE' FOR SHARE",
         )
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -779,7 +784,7 @@ async fn validate_room_assignees(
     }
     if let Some(id) = student_id {
         let role: Option<String> = sqlx::query_scalar(
-            "SELECT role::text FROM \"User\" WHERE id=$1 AND status='ACTIVE' FOR SHARE",
+            "SELECT role::text FROM \"User\" WHERE user_id=$1 AND status='ACTIVE' FOR SHARE",
         )
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -799,7 +804,7 @@ fn validate_units(units: &[serde_json::Value]) -> Result<()> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .trim();
-        if code.is_empty() || code.chars().count() > 40 || !codes.insert(code.to_string()) {
+        if code.is_empty() || code.chars().count() > 40 || !codes.insert(code.to_lowercase()) {
             return Err(AppError::BadRequest(
                 "Invalid or duplicate unit code".into(),
             ));
@@ -829,7 +834,7 @@ async fn insert_unit(
         .get("specs")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("Desktop Workstation");
-    sqlx::query("INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\",specs,condition) VALUES ($1,$2,$3,$4,'FUNCTIONING')")
+    sqlx::query("INSERT INTO \"ComputerUnit\" (computer_unit_id,\"roomId\",\"unitCode\",specs,condition) VALUES ($1,$2,$3,$4,'FUNCTIONING')")
         .bind(Uuid::new_v4().to_string())
         .bind(room_id)
         .bind(code)
@@ -878,11 +883,11 @@ mod tests {
             .bind(room_id)
             .execute(pool)
             .await;
-        let _ = sqlx::query("DELETE FROM \"LabRoom\" WHERE id=$1")
+        let _ = sqlx::query("DELETE FROM \"LabRoom\" WHERE lab_room_id=$1")
             .bind(room_id)
             .execute(pool)
             .await;
-        let _ = sqlx::query("DELETE FROM \"User\" WHERE id=$1")
+        let _ = sqlx::query("DELETE FROM \"User\" WHERE user_id=$1")
             .bind(actor_id)
             .execute(pool)
             .await;
@@ -930,7 +935,7 @@ mod tests {
         let tag = Uuid::new_v4().to_string();
         let actor_id = format!("sa-inv-{tag}");
         sqlx::query(
-            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"mustChangePassword\", \"tokenVersion\", \"createdAt\", \"updatedAt\") VALUES ($1, $2, 'hash', 'Test SuperAdmin', 'SUPERADMIN', 'ACTIVE', false, 0, NOW(), NOW())",
+            "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"mustChangePassword\", \"tokenVersion\", \"createdAt\", \"updatedAt\") VALUES ($1, $2, 'hash', 'Test SuperAdmin', 'SUPERADMIN', 'ACTIVE', false, 0, NOW(), NOW())",
         )
         .bind(&actor_id)
         .bind(format!("{actor_id}@test.local"))
@@ -960,6 +965,24 @@ mod tests {
         .unwrap_err();
         assert!(matches!(over_cap_err, AppError::Conflict(_)));
 
+        // Room creation rejects unit codes that differ only by case
+        let case_duplicate_err = create_room(
+            &pool,
+            &sa_scope,
+            &json!({
+                "name": format!("{room_name} case duplicate"),
+                "building": "Annex",
+                "capacity": 3,
+                "units": [
+                    {"unitCode": "PC-1"},
+                    {"unitCode": "pc-1"}
+                ]
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(case_duplicate_err, AppError::BadRequest(_)));
+
         // Create room with capacity 3 and 1 initial unit
         let created = create_room(
             &pool,
@@ -974,6 +997,16 @@ mod tests {
         .await
         .unwrap();
         let room_id = created["id"].as_str().unwrap().to_owned();
+
+        // Adding units rejects an existing room code case-insensitively
+        let case_duplicate_unit = patch_room_or_unit(
+            &pool,
+            &sa_scope,
+            &json!({"roomId": room_id, "newUnits": [{"unitCode": "pc-01"}]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(case_duplicate_unit, AppError::Conflict(_)));
 
         // Duplicate room name is rejected
         let dup_room_err = create_room(
@@ -1083,6 +1116,23 @@ mod tests {
             other => panic!("expected Created, got {other:?}"),
         }
 
+        // Editing a unit rejects another unit's code case-insensitively
+        let second_unit_id: String = sqlx::query_scalar(
+            "SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND \"unitCode\"='PC-02'",
+        )
+        .bind(&room_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let case_edit_conflict = patch_room_or_unit(
+            &pool,
+            &sa_scope,
+            &json!({"unitId": second_unit_id, "unitCode": "pc-01"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(case_edit_conflict, AppError::Conflict(_)));
+
         cleanup_room(&pool, &room_id, &actor_id).await;
     }
 
@@ -1119,6 +1169,18 @@ mod tests {
         assert_eq!(explicit_plan.start_number, 5);
         assert_eq!(explicit_plan.pad_width, 2);
         assert_eq!(explicit_plan.unit_codes, ["mon-05"]);
+    }
+
+    #[test]
+    fn room_unit_validation_rejects_case_insensitive_duplicates() {
+        let duplicate = json!([{"unitCode": "PC-1"}, {"unitCode": "pc-1"}]);
+        assert!(matches!(
+            validate_units(duplicate.as_array().unwrap()),
+            Err(AppError::BadRequest(message)) if message == "Invalid or duplicate unit code"
+        ));
+
+        let distinct = json!([{"unitCode": "PC-1"}, {"unitCode": "PC-2"}]);
+        assert!(validate_units(distinct.as_array().unwrap()).is_ok());
     }
 
     #[test]
