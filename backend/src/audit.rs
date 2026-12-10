@@ -63,16 +63,6 @@ pub fn log_audit_failure(error: Result<(), impl std::fmt::Display>, context: &st
     }
 }
 
-pub async fn queue_email_outbox(
-    state: &AppState,
-    to_email: &str,
-    subject: &str,
-    category: &str,
-    body: &str,
-) -> Result<(), AppError> {
-    queue_email_outbox_db(&state.db, to_email, subject, category, body).await
-}
-
 pub async fn queue_email_outbox_db(
     db: &sqlx::PgPool,
     to_email: &str,
