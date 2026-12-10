@@ -62,14 +62,14 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
     try {
       const { ok, body } = await jsonFetch<{ data: AdminRow[]; total: number }>(`/api/superadmin/admins?${params}`, { signal });
       if (!ok) {
-        setLoadError(body.error ?? "Admin accounts could not be loaded.");
+        setLoadError(body.error ?? "Technical Staff accounts could not be loaded.");
         return;
       }
       setRows(body.data ?? []);
       setTotal(body.total ?? 0);
     } catch (cause) {
       if (cause instanceof Error && cause.name === "AbortError") return;
-      setLoadError("Admin accounts could not be loaded. Check your connection and retry.");
+      setLoadError("Technical Staff accounts could not be loaded. Check your connection and retry.");
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -212,7 +212,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 text-base font-semibold">
           <UserCog className="size-4 text-muted-foreground" />
-          Coordinator (Admin) accounts
+          Technical Staff (Admin) accounts
         </h2>
       </div>
 
@@ -261,14 +261,14 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       ) : loadError && rows.length === 0 ? (
         <EmptyState
           kind="error"
-          title="Admin accounts could not be loaded"
+          title="Technical Staff accounts could not be loaded"
           description={loadError}
           action={<Button type="button" variant="outline" className="min-h-11" onClick={() => void load(page, pageSize)}>Retry</Button>}
         />
       ) : rows.length === 0 ? (
-        <EmptyState kind={search || statusFilter ? "filtered" : "empty"} title={search || statusFilter ? "No admin accounts match these filters" : "No coordinator accounts"} />
+        <EmptyState kind={search || statusFilter ? "filtered" : "empty"} title={search || statusFilter ? "No admin accounts match these filters" : "No Technical Staff accounts"} />
       ) : (
-        <ResponsiveTable caption="Coordinator admin accounts" rows={rows} columns={columns} getRowKey={(admin) => admin.id} />
+        <ResponsiveTable caption="Technical Staff admin accounts" rows={rows} columns={columns} getRowKey={(admin) => admin.id} />
       )}
       <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
         <DataTablePagination
@@ -289,7 +289,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
         <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Create admin account</DialogTitle>
-            <DialogDescription>Coordinator accounts sign in with the credentials defined here.</DialogDescription>
+            <DialogDescription>Technical Staff accounts sign in with the credentials defined here.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <FloatingInput
@@ -406,8 +406,8 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
         }
         description={
           pendingToggle?.status === "ACTIVE"
-            ? `This coordinator will immediately lose access to TechTracker. Affects ${pendingToggle.coordinatedBatches} ${pendingToggle.coordinatedBatches === 1 ? "batch" : "batches"} and ${pendingToggle.assignedRooms} ${pendingToggle.assignedRooms === 1 ? "room" : "rooms"}.`
-            : "This coordinator will regain access to TechTracker."
+            ? `This Technical Staff member will immediately lose access to TechTracker. Affects ${pendingToggle.coordinatedBatches} ${pendingToggle.coordinatedBatches === 1 ? "batch" : "batches"} and ${pendingToggle.assignedRooms} ${pendingToggle.assignedRooms === 1 ? "room" : "rooms"}.`
+            : "This Technical Staff member will regain access to TechTracker."
         }
         confirmLabel={pendingToggle?.status === "ACTIVE" ? "Deactivate account" : "Reactivate account"}
         cancelLabel={pendingToggle?.status === "ACTIVE" ? "Keep active" : "Cancel"}
@@ -428,8 +428,8 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Coordinator details</DialogTitle>
-            <DialogDescription>Account scope and status for this coordinator.</DialogDescription>
+            <DialogTitle>Technical Staff details</DialogTitle>
+            <DialogDescription>Account scope and status for this technical staff member.</DialogDescription>
           </DialogHeader>
           {detail && (
             <dl className="grid min-w-0 gap-3 rounded-xl border border-border p-4 text-sm sm:grid-cols-2">

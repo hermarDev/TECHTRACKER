@@ -1,5 +1,5 @@
 import * as React from "react";
-import { computeHoursProgress } from "@/lib/hours";
+import { computeHoursProgress, formatMinutesHm } from "@/lib/hours";
 import { formatMandaueTime, manilaDateKey } from "@/lib/time";
 
 type PunchAction = "TIME_IN" | "TIME_OUT";
@@ -26,6 +26,8 @@ type CurrentDuty = {
   openSession: OpenSession | null;
   schedules: Schedule[];
   completedScheduleIds?: string[];
+  creditedMinutes?: number;
+  pendingMinutes?: number;
   creditedHours?: number;
   pendingHours?: number;
   allTasksAccepted?: boolean;
@@ -40,6 +42,8 @@ type AttendanceRecord = {
   shiftDate: string;
   timeIn: string;
   timeOut?: string | null;
+  recordedMinutes?: number;
+  creditedMinutes?: number;
   recordedHours: number;
   creditedHours: number;
   isIrregular: boolean;
@@ -299,8 +303,20 @@ export function useSmartDutyClock({
   const allAssignedTasksAccepted = duty?.allTasksAccepted ?? false;
   const progress = computeHoursProgress({
     logs: [
-      { status: "APPROVED", recordedHours: 0, creditedHours: duty?.creditedHours ?? 0 },
-      { status: "PENDING", recordedHours: duty?.pendingHours ?? 0, creditedHours: 0 },
+      {
+        status: "APPROVED",
+        recordedHours: 0,
+        creditedHours: duty?.creditedHours ?? 0,
+        recordedMinutes: 0,
+        creditedMinutes: duty?.creditedMinutes,
+      },
+      {
+        status: "PENDING",
+        recordedHours: duty?.pendingHours ?? 0,
+        creditedHours: 0,
+        recordedMinutes: duty?.pendingMinutes,
+        creditedMinutes: 0,
+      },
     ],
     requiredHours,
     allAssignedTasksAccepted,
@@ -578,7 +594,7 @@ export function useSmartDutyClock({
   const captureLabel = isOnDuty ? "Capture & Time Out" : "Capture & Time In";
   const uploadSubmitLabel = isOnDuty ? "Upload & Time Out" : "Upload & Time In";
   const lockReasons = [
-    progress.remainingHours > 0 ? progress.remainingHours.toFixed(2) + " credited hours remaining" : "",
+    progress.remainingMinutes > 0 ? formatMinutesHm(progress.remainingMinutes) + " accredited time remaining" : "",
     !allAssignedTasksAccepted ? "Assigned tasks still need acceptance" : "",
   ].filter(Boolean);
 

@@ -8,6 +8,64 @@ async function login(page: Page, email: string, destination: string) {
   await expect(page).toHaveURL(new RegExp(`${destination}$`));
 }
 
+test("expired sessions leave protected pages for sign-in", async ({ page }) => {
+  await page.route("**/api/auth/me", (route) => route.fulfill({
+    status: 401,
+    json: { error: "Session expired." },
+  }));
+  await page.goto("/admin/attendance");
+  await expect(page).toHaveURL(/\/login\?session=inactive$/);
+});
+
+test("forced password change continues to the dashboard after one password update", async ({ page }) => {
+  let passwordChanged = false;
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: {
+    user: {
+      id: "forced-password-user",
+      fullName: "Forced Password Student",
+      email: "edrich.bardilas@student.aclc.edu.ph",
+      role: "STUDENT",
+      status: "ACTIVE",
+      mustChangePassword: !passwordChanged,
+    },
+  } }));
+  await page.route("**/api/profile", async (route) => {
+    if (route.request().method() === "PATCH") {
+      passwordChanged = true;
+      await route.fulfill({ json: { message: "Password changed successfully." } });
+      return;
+    }
+    await route.fulfill({ json: {
+      user: {
+        id: "forced-password-user",
+        fullName: "Forced Password Student",
+        email: "edrich.bardilas@student.aclc.edu.ph",
+        role: "STUDENT",
+        status: "ACTIVE",
+        mustChangePassword: true,
+        studentIdNo: "2026-0001",
+        program: "BSIT",
+        section: "BSIT-4A",
+        phone: null,
+      },
+    } });
+  });
+
+  await page.goto("/login");
+  await page.getByLabel("Email address").fill("edrich.bardilas@student.aclc.edu.ph");
+  await page.getByLabel("Password", { exact: true }).fill("TechTrack@2026");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/profile\?forcePasswordChange=1$/);
+
+  await page.getByLabel("Current password", { exact: true }).fill("TechTrack@2026");
+  await page.getByLabel("New password", { exact: true }).fill("FreshPass@2026");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("FreshPass@2026");
+  await page.getByRole("button", { name: "Change password" }).click();
+
+  await expect(page).toHaveURL(/\/student$/);
+  await expect(page.locator("main h1").first()).toBeVisible();
+});
+
 test("server duty state ignores stale legacy attendance drafts", async ({ page }) => {
   await login(page, "edrich.bardilas@student.aclc.edu.ph", "/student");
   const legacyDraft = JSON.stringify({ scheduleId: "stale-schedule-id", shiftDate: "2026-11-27" });
@@ -128,6 +186,27 @@ test("task assignment submits a datetime-local deadline as an ISO timestamp", as
   await dialog.getByRole("checkbox").first().check();
   await dialog.getByRole("button", { name: "Assign Task" }).click();
   await expect(page.getByText("Task assigned successfully")).toBeVisible();
+});
+
+test("admin overdue deep link renders the server-filtered queue", async ({ page }) => {
+  await login(page, "coordinator@aclc-mandaue.edu.ph", "/admin");
+  await page.route("**/api/tasks?*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("status") !== "OVERDUE") return route.continue();
+    await route.fulfill({ json: {
+      items: [{
+        id: "overdue-task",
+        title: "Overdue deep-link task",
+        category: "General Technical",
+        deadline: "2026-01-01T00:00:00.000Z",
+        origin: "ASSIGNED",
+        assignments: [{ id: "overdue-assignment", status: "ASSIGNED", student: { fullName: "Audit Student" } }],
+      }],
+      total: 1,
+    } });
+  });
+  await page.goto("/admin/tasks?status=OVERDUE");
+  await expect(page.getByRole("link", { name: "Overdue deep-link task" })).toBeVisible();
 });
 
 test("attendance correction sends the picked local time as an ISO timestamp", async ({ page }) => {

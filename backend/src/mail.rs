@@ -81,14 +81,14 @@ async fn claim_pending_batch(pool: &PgPool) -> Result<Vec<OutboxRow>, sqlx::Erro
         r#"
         UPDATE "EmailOutbox"
         SET "attempts" = "attempts" + 1
-        WHERE id IN (
-            SELECT id FROM "EmailOutbox"
+        WHERE email_outbox_id IN (
+            SELECT email_outbox_id AS id FROM "EmailOutbox"
             WHERE "sentAt" IS NULL AND "attempts" < $1
             ORDER BY "createdAt" ASC
             LIMIT $2
             FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, "toEmail", subject, body, "attempts"
+        RETURNING email_outbox_id AS id, "toEmail", subject, body, "attempts"
         "#,
     )
     .bind(OUTBOX_MAX_ATTEMPTS)
@@ -106,7 +106,7 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
                         match mailer.send(&row.to_email, &row.subject, &row.body).await {
                             Ok(()) => {
                                 if let Err(error) = sqlx::query(
-                                    r#"UPDATE "EmailOutbox" SET "sentAt" = NOW(), "lastError" = NULL WHERE id = $1"#,
+                                    r#"UPDATE "EmailOutbox" SET "sentAt" = NOW(), "lastError" = NULL WHERE email_outbox_id = $1"#,
                                 )
                                 .bind(&row.id)
                                 .execute(&pool)
@@ -125,7 +125,7 @@ pub fn spawn_outbox_worker(pool: PgPool, mailer: Mailer) {
                                     "failed to deliver email"
                                 );
                                 if let Err(db_err) = sqlx::query(
-                                    r#"UPDATE "EmailOutbox" SET "lastError" = $2 WHERE id = $1"#,
+                                    r#"UPDATE "EmailOutbox" SET "lastError" = $2 WHERE email_outbox_id = $1"#,
                                 )
                                 .bind(&row.id)
                                 .bind(&truncated)

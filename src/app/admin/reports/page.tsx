@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { CircleAlert, FileDown, FileText } from "lucide-react";
 import { useWorkspaceSession } from "@/lib/workspace-session";
@@ -194,8 +195,8 @@ export default function AdminReportsPage() {
       <AppShell user={user} unreadNotifications={unread} title="Operational Reporting">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
-          <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>Operational reporting is limited to Admin accounts.</AlertDescription>
+          <AlertTitle>Technical Staff area</AlertTitle>
+          <AlertDescription>Operational reporting is limited to Technical Staff accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );
@@ -249,6 +250,7 @@ export default function AdminReportsPage() {
       unreadNotifications={unread}
       title="Operational Reporting & Export"
       subtitle="Attendance, duty hours, task progress, and lab equipment condition"
+      actions={<Link href="/records" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Printable Pre-OJT records</Link>}
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
         {error && (

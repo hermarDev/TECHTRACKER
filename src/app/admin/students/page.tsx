@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import {
   BadgeCheck,
@@ -13,6 +14,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import type { Role } from "@/lib/types";
+import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ResetPasswordDialog } from "@/components/shell/ResetPasswordDialog";
@@ -25,7 +27,7 @@ import { InlineError } from "@/components/shell/InlineError";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { useDraftForm } from "@/hooks/useDraftForm";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -323,7 +325,7 @@ export default function AdminStudentsPage() {
 
   const continueImport = () => {
     if (wizardStep === 3 && user?.role === "ADMIN" && !importDraft.values.batchId) {
-      setWizardError("Choose a batch for this import. Coordinator imports must be assigned to a batch.");
+      setWizardError("Choose a batch for this import. Technical Staff imports must be assigned to a batch.");
       return;
     }
     setWizardError(null);
@@ -346,7 +348,7 @@ export default function AdminStudentsPage() {
       return;
     }
     if (user?.role === "ADMIN" && !importDraft.values.batchId) {
-      setWizardError("Choose a batch for this import. Coordinator imports must be assigned to a batch.");
+      setWizardError("Choose a batch for this import. Technical Staff imports must be assigned to a batch.");
       setWizardStep(3);
       return;
     }
@@ -390,8 +392,8 @@ export default function AdminStudentsPage() {
       <AppShell user={user} unreadNotifications={unread} title="Student Directory">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
-          <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>The student directory is limited to Admin accounts.</AlertDescription>
+          <AlertTitle>Technical Staff area</AlertTitle>
+          <AlertDescription>The student directory is limited to Technical Staff accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );
@@ -409,6 +411,7 @@ export default function AdminStudentsPage() {
       header: "Actions",
       render: (student) => (
         <div className="flex flex-wrap items-center gap-1.5">
+          <Link href={preOjtRecordHref("daily-time-record", student.id)} aria-label={`Pre-OJT records for ${student.fullName}`} className={buttonVariants({ variant: "outline", size: "sm", className: "min-h-11 lg:min-h-9" })}>Pre-OJT records</Link>
           {student.status === "PENDING_VERIFICATION" && (
             <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
               <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}

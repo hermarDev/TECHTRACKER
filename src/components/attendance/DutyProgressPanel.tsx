@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { formatMandaueDate } from "@/lib/time";
+import { formatMinutesHm, logCreditedMinutes, logRecordedMinutes } from "@/lib/hours";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -49,24 +50,24 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
           <div className="grid grid-cols-3 gap-2">
             <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
               <p className="text-xs text-muted-foreground">Credited</p>
-              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.creditedHours.toFixed(2)}h` : "—"}</p>
+              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.creditedMinutes) : "—"}</p>
             </div>
             <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
               <p className="text-xs text-muted-foreground">Pending</p>
-              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.pendingHours.toFixed(2)}h` : "—"}</p>
+              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.pendingMinutes) : "—"}</p>
             </div>
             <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
               <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Sessions"}</p>
-              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{sessionCount === undefined ? progressReady ? `${progress.remainingHours.toFixed(2)}h` : "—" : sessionCount}</p>
+              <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{sessionCount === undefined ? progressReady ? formatMinutesHm(progress.remainingMinutes) : "—" : sessionCount}</p>
             </div>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
             <p className="text-xs text-muted-foreground" data-testid="smart-duty-lock-reason">
-              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? "Required hours and task acceptance complete." : progress.remainingHours > 0 ? `${progress.remainingHours.toFixed(2)}h remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
+              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? "Required hours and task acceptance complete." : progress.remainingMinutes > 0 ? `${formatMinutesHm(progress.remainingMinutes)} remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
             </p>
             {isAccreditationUnlocked ? (
               <a href={`/api/attendance/accreditation-pdf?studentId=${encodeURIComponent(studentId)}`} className={buttonVariants({ variant: "outline", className: "min-h-11" })} data-testid="smart-duty-accreditation-link">Download log</a>
-            ) : progressReady && progress.remainingHours <= 0 && !allAssignedTasksAccepted ? (
+            ) : progressReady && progress.remainingMinutes <= 0 && !allAssignedTasksAccepted ? (
               <Link href="/tasks" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Review tasks</Link>
             ) : <Button type="button" variant="outline" className="min-h-11" disabled title="Accreditation unlocks after the credited-hour requirement and task acceptance are complete.">Accreditation PDF locked</Button>}
           </div>
@@ -78,9 +79,9 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
           <h3 className="text-sm font-semibold">Pre-OJT progress</h3>
         </div>
         <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Pre-OJT hour summary">
-          <div className="min-w-0 border-r border-border pr-2"><p className="text-xs text-muted-foreground">Credited</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.creditedHours.toFixed(2)} hrs` : "—"}</p></div>
-          <div className="min-w-0 border-r border-border px-2"><p className="text-xs text-muted-foreground">Pending</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.pendingHours.toFixed(2)} hrs` : "—"}</p></div>
-          <div className="min-w-0 pl-2"><p className="text-xs text-muted-foreground">Remaining</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? `${progress.remainingHours.toFixed(2)} hrs` : "—"}</p></div>
+          <div className="min-w-0 border-r border-border pr-2"><p className="text-xs text-muted-foreground">Credited</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.creditedMinutes) : "—"}</p></div>
+          <div className="min-w-0 border-r border-border px-2"><p className="text-xs text-muted-foreground">Pending</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.pendingMinutes) : "—"}</p></div>
+          <div className="min-w-0 pl-2"><p className="text-xs text-muted-foreground">Remaining</p><p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.remainingMinutes) : "—"}</p></div>
         </div>
         {progressReady ? (
           <Progress value={progress.percentCredited} className="mt-3 h-2.5 w-full" aria-label="Credited hours toward the Pre-OJT requirement" />
@@ -109,7 +110,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
             >
               Download log <ChevronRight className="size-4" aria-hidden="true" />
             </a>
-            ) : progressReady && progress.remainingHours <= 0 && !allAssignedTasksAccepted ? (
+            ) : progressReady && progress.remainingMinutes <= 0 && !allAssignedTasksAccepted ? (
               <Link href="/tasks" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>
                 Review outstanding tasks <ChevronRight className="size-4" aria-hidden="true" />
               </Link>
@@ -146,8 +147,8 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     {record.timeOut
                       ? record.status === "APPROVED"
-                        ? record.creditedHours.toFixed(2) + " hrs credited"
-                        : record.recordedHours.toFixed(2) + " hrs recorded"
+                        ? formatMinutesHm(logCreditedMinutes(record)) + " credited"
+                        : formatMinutesHm(logRecordedMinutes(record)) + " recorded"
                       : "Awaiting Time-Out"}
                     {record.isIrregular ? " · Irregular" : ""}
                   </p>

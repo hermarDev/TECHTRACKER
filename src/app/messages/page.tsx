@@ -64,10 +64,10 @@ export default function MessagesPage() {
       unreadNotifications={unread}
       title="Messages"
       subtitle={me.role === "STUDENT"
-        ? "Message your batchmates, Admin, or any SuperAdmin directly."
+        ? "Message your batchmates, Technical Staff, or the Technical Head directly."
         : me.role === "SUPERADMIN"
-          ? "Direct messages with any student, Admin, or SuperAdmin, plus batch announcements."
-          : "Direct messages with students, Admins, and SuperAdmins, plus batch announcements."}
+          ? "Direct messages with any student, Technical Staff, or the Technical Head, plus batch announcements."
+          : "Direct messages with students, Technical Staff, and Technical Heads, plus batch announcements."}
       actions={(
         <Button type="button" size="sm" className="min-h-11" aria-label="New Conversation" onClick={() => setPickerOpen(true)}>
           <MessageSquarePlus className="size-4" />

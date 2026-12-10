@@ -1,0 +1,84 @@
+@media print {
+  @page pre-ojt-record {
+    margin: 15mm;
+  }
+
+  body:has([data-print-record]) :not(:has([data-print-record]), [data-print-record], [data-print-record] *) {
+    display: none !important;
+  }
+
+  body:has([data-print-record]),
+  body :has([data-print-record]) {
+    display: block !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+
+  [data-print-record],
+  [data-print-record] * {
+    color: black !important;
+    background: white !important;
+    border-color: #888 !important;
+    box-shadow: none !important;
+  }
+
+  [data-print-record] {
+    page: pre-ojt-record;
+    max-width: none;
+    padding: 0;
+    border: 0;
+  }
+
+  [data-print-record="certificate"] {
+    border: 2pt solid #182338;
+    padding: 18mm;
+    break-inside: avoid;
+  }
+
+  [data-print-record] [data-testid="responsive-table-desktop"] {
+    display: block;
+    overflow: visible;
+    border-radius: 0;
+  }
+
+  [data-print-record] [data-testid="responsive-table-mobile"] {
+    display: none;
+  }
+
+  [data-print-record] table {
+    font-size: 9pt;
+    overflow-wrap: anywhere;
+  }
+
+  [data-print-record] th,
+  [data-print-record] td {
+    padding: 4pt;
+    white-space: normal;
+  }
+
+  [data-print-record] tr {
+    break-inside: avoid;
+  }
+
+  [data-print-record="ojt-log"] table {
+    table-layout: fixed;
+  }
+
+  [data-print-record="ojt-log"] thead th:nth-child(1) { width: 20%; }
+  [data-print-record="ojt-log"] thead th:nth-child(2) { width: 17%; }
+  [data-print-record="ojt-log"] thead th:nth-child(3) { width: 14%; }
+  [data-print-record="ojt-log"] thead th:nth-child(4) { width: 33%; }
+  [data-print-record="ojt-log"] thead th:nth-child(5) { width: 16%; }
+
+  [data-print-record] [data-testid="status-badge"] {
+    max-width: 100%;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    white-space: normal;
+  }
+}

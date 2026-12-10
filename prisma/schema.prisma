@@ -79,7 +79,7 @@ enum EscalationStatus {
 }
 
 model User {
-  id                  String     @id @default(uuid())
+  id                  String     @id @default(uuid()) @map("user_id")
   email               String     @unique
   passwordHash        String
   fullName            String
@@ -104,7 +104,7 @@ model User {
   updatedAt           DateTime   @updatedAt
 
   passwordResets      PasswordResetToken[]
-  coordinatedBatches  Batch[]              @relation("BatchCoordinator")
+  assignedBatches     Batch[]              @relation("BatchTechnicalStaff")
   attendanceLogs      AttendanceLog[]      @relation("StudentAttendance")
   reviewedAttendance  AttendanceLog[]      @relation("AttendanceReviewer")
   correctedAttendance AttendanceLog[]      @relation("AttendanceCorrector")
@@ -125,7 +125,7 @@ model User {
 }
 
 model PasswordResetToken {
-  id        String    @id @default(uuid())
+  id        String    @id @default(uuid()) @map("prt_id")
   userId    String
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokenHash String    @unique
@@ -135,13 +135,13 @@ model PasswordResetToken {
 }
 
 model Batch {
-  id            String     @id @default(uuid())
+  id            String     @id @default(uuid()) @map("batch_id")
   name          String     @unique
   section       String
   academicYear  String
   isActive      Boolean    @default(true)
-  coordinatorId String
-  coordinator   User       @relation("BatchCoordinator", fields: [coordinatorId], references: [id])
+  technicalStaffId String? @map("technical_staff_id")
+  technicalStaff   User?   @relation("BatchTechnicalStaff", fields: [technicalStaffId], references: [id], onDelete: Restrict)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 
@@ -150,10 +150,12 @@ model Batch {
   attendance    AttendanceLog[]
   tasks         Task[]
   conversations Conversation[]
+
+  @@index([technicalStaffId])
 }
 
 model Schedule {
-  id           String   @id @default(uuid())
+  id           String   @id @default(uuid()) @map("schedule_id")
   batchId      String
   batch        Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
   label        String
@@ -167,7 +169,7 @@ model Schedule {
 }
 
 model AttendanceLog {
-  id               String           @id @default(uuid())
+  id               String           @id @default(uuid()) @map("attendance_log_id")
   studentId        String
   student          User             @relation("StudentAttendance", fields: [studentId], references: [id], onDelete: Cascade)
   batchId          String
@@ -184,8 +186,8 @@ model AttendanceLog {
   isIrregular      Boolean          @default(false)
   irregularReason  String?
   status           AttendanceStatus @default(PENDING)
-  recordedHours    Float            @default(0)
-  creditedHours    Float            @default(0)
+  recordedMinutes  Int              @default(0)
+  creditedMinutes  Int              @default(0)
   reviewerId       String?
   reviewer         User?            @relation("AttendanceReviewer", fields: [reviewerId], references: [id])
   reviewerRemarks  String?
@@ -204,7 +206,7 @@ model AttendanceLog {
 }
 
 model Task {
-  id           String           @id @default(uuid())
+  id           String           @id @default(uuid()) @map("task_id")
   title        String
   instructions String
   category     String           @default("General Technical")
@@ -223,7 +225,7 @@ model Task {
 }
 
 model TaskAssignment {
-  id          String               @id @default(uuid())
+  id          String               @id @default(uuid()) @map("task_assignment_id")
   taskId      String
   task        Task                 @relation(fields: [taskId], references: [id], onDelete: Cascade)
   studentId   String
@@ -241,7 +243,7 @@ model TaskAssignment {
 }
 
 model TaskSubmission {
-  id             String         @id @default(uuid())
+  id             String         @id @default(uuid()) @map("task_submission_id")
   assignmentId   String
   assignment     TaskAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
   version        Int            @default(1)
@@ -251,7 +253,7 @@ model TaskSubmission {
 }
 
 model TaskRemark {
-  id           String           @id @default(uuid())
+  id           String           @id @default(uuid()) @map("task_remark_id")
   assignmentId String
   assignment   TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
   authorId     String
@@ -262,7 +264,7 @@ model TaskRemark {
 }
 
 model LabRoom {
-  id                String         @id @default(uuid())
+  id                String         @id @default(uuid()) @map("lab_room_id")
   name              String         @unique
   building          String
   capacity          Int            @default(40)
@@ -278,7 +280,7 @@ model LabRoom {
 }
 
 model ComputerUnit {
-  id              String        @id @default(uuid())
+  id              String        @id @default(uuid()) @map("computer_unit_id")
   roomId          String
   room            LabRoom       @relation(fields: [roomId], references: [id], onDelete: Cascade)
   unitCode        String
@@ -292,7 +294,7 @@ model ComputerUnit {
 }
 
 model Inspection {
-  id           String           @id @default(uuid())
+  id           String           @id @default(uuid()) @map("inspection_id")
   roomId       String
   room         LabRoom          @relation(fields: [roomId], references: [id], onDelete: Cascade)
   inspectorId  String
@@ -308,7 +310,7 @@ model Inspection {
 }
 
 model InspectionItem {
-  id           String        @id @default(uuid())
+  id           String        @id @default(uuid()) @map("inspection_item_id")
   inspectionId String
   inspection   Inspection    @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
   unitId       String
@@ -319,7 +321,7 @@ model InspectionItem {
 }
 
 model Conversation {
-  id        String               @id @default(uuid())
+  id        String               @id @default(uuid()) @map("conversation_id")
   title     String?
   type      ConversationType
   batchId   String?
@@ -332,7 +334,7 @@ model Conversation {
 }
 
 model ConversationMember {
-  id             String       @id @default(uuid())
+  id             String       @id @default(uuid()) @map("conversation_member_id")
   conversationId String
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   userId         String
@@ -343,7 +345,7 @@ model ConversationMember {
 }
 
 model Message {
-  id             String       @id @default(uuid())
+  id             String       @id @default(uuid()) @map("message_id")
   conversationId String
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   senderId       String
@@ -359,7 +361,7 @@ model Message {
 }
 
 model RateLimitHit {
-  id          String   @id @default(uuid())
+  id          String   @id @default(uuid()) @map("rate_limit_hit_id")
   bucketKey   String
   attemptedAt DateTime @default(now())
 
@@ -367,7 +369,7 @@ model RateLimitHit {
 }
 
 model Notification {
-  id        String           @id @default(uuid())
+  id        String           @id @default(uuid()) @map("notification_id")
   userId    String
   user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   type      NotificationType
@@ -381,7 +383,7 @@ model Notification {
 }
 
 model EscalationCase {
-  id            String           @id @default(uuid())
+  id            String           @id @default(uuid()) @map("escalation_case_id")
   sourceType    EscalationSource
   sourceId      String
   raisedById    String
@@ -399,7 +401,7 @@ model EscalationCase {
 }
 
 model AuditLog {
-  id         String   @id @default(uuid())
+  id         String   @id @default(uuid()) @map("audit_log_id")
   actorId    String?
   actor      User?    @relation(fields: [actorId], references: [id])
   action     String
@@ -413,7 +415,7 @@ model AuditLog {
 }
 
 model SystemConfig {
-  id                              String   @id @default("singleton")
+  id                              String   @id @default("singleton") @map("system_config_id")
   requiredPreOjtHours             Float    @default(100)
   taskCategories                  Json     @default("[\"PC Assembly\",\"OS Configuration\",\"Network Cabling\",\"Hardware Diagnostics\",\"Lab Maintenance\"]")
   creditRoundingRule              String   @default("EXACT_MINUTES")
@@ -429,7 +431,7 @@ model SystemConfig {
 }
 
 model EmailOutbox {
-  id        String    @id @default(uuid())
+  id        String    @id @default(uuid()) @map("email_outbox_id")
   toEmail   String
   subject   String
   body      String

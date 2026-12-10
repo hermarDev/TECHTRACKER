@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { roleDashboardPath } from "@/lib/types";
-import { computeHoursProgress } from "@/lib/hours";
+import { computeHoursProgress, formatMinutesHm } from "@/lib/hours";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments } from "@/lib/task-format";
 import { formatMandaueDateTime, formatShiftRange, formatTime24To12, stripShiftTimeFromLabel } from "@/lib/time";
 import { generateCsv } from "@/lib/reports-export";
@@ -33,6 +33,24 @@ describe("Duty Hours Calculation & Schedule Validation (05S, 06S)", () => {
       allAssignedTasksAccepted: true,
     });
     expect(completed.preOjtEligibleForCompletion).toBe(true);
+  });
+
+  it("sums exact integer minutes without cent-hour drift at the 100-hour boundary", () => {
+    const threeTwentyMin = computeHoursProgress({
+      logs: [
+        { status: "APPROVED", recordedHours: 0.33, creditedHours: 0.33, recordedMinutes: 20, creditedMinutes: 20 },
+        { status: "APPROVED", recordedHours: 0.33, creditedHours: 0.33, recordedMinutes: 20, creditedMinutes: 20 },
+        { status: "APPROVED", recordedHours: 0.33, creditedHours: 0.33, recordedMinutes: 20, creditedMinutes: 20 },
+      ],
+      requiredHours: 1,
+      allAssignedTasksAccepted: true,
+    });
+    expect(threeTwentyMin.creditedMinutes).toBe(60);
+    expect(threeTwentyMin.creditedHours).toBe(1);
+    expect(threeTwentyMin.remainingMinutes).toBe(0);
+    expect(threeTwentyMin.preOjtEligibleForCompletion).toBe(true);
+    expect(formatMinutesHm(threeTwentyMin.creditedMinutes)).toBe("1h 00m");
+    expect(formatMinutesHm(20)).toBe("0h 20m");
   });
 });
 

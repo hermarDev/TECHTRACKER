@@ -233,7 +233,9 @@ export default function ProfilePage() {
       toast.success("Password changed successfully.");
       if (user?.mustChangePassword === true) {
         setUser({ ...user, mustChangePassword: false });
-        router.replace(roleDashboardPath(user.role));
+        // Full reload clears the provider's stale mustChangePassword gate.
+        window.location.replace(roleDashboardPath(user.role));
+        return;
       }
     } catch {
       const message = "Network error. Please check your connection and try again.";
@@ -304,7 +306,7 @@ export default function ProfilePage() {
             </CardTitle>
             <CardDescription>
               {isStudent
-                ? "Update your name, phone number and class details. Email and student ID are managed by your coordinator."
+                ? "Update your name, phone number and class details. Email and student ID are managed by your Technical Staff contact."
                 : "Update your name and phone number. Your email address is managed by the system administrator."}
             </CardDescription>
           </CardHeader>

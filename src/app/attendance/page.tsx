@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { AppShell } from "@/components/shell/AppShell";
@@ -10,6 +11,8 @@ import { ResponsiveTable } from "@/components/shell/ResponsiveTable";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
+import { buttonVariants } from "@/components/ui/button";
+import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 import { toast } from "sonner";
 import { useWorkspaceSession } from "@/lib/workspace-session";
@@ -24,12 +27,16 @@ type User = {
   requiredHours?: number;
   preOjtCompleted?: boolean;
 };
+import { formatMinutesHm, logRecordedMinutes } from "@/lib/hours";
+
 type Attendance = {
   id: string;
   status: string;
   shiftDate: string;
   timeIn: string;
   timeOut?: string | null;
+  recordedMinutes?: number;
+  creditedMinutes?: number;
   recordedHours: number;
   creditedHours: number;
   isIrregular: boolean;
@@ -148,8 +155,9 @@ export default function AttendancePage() {
 
         <SectionCard
           title="Attendance history"
-          description="Server-recorded shift times and coordinator review status."
+          description="Server-recorded shift times and Technical Staff review status."
           contentClassName="space-y-4"
+          action={<Link href={preOjtRecordHref("daily-time-record")} className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Daily Time Record</Link>}
         >
           {isLoading ? (
             <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
@@ -198,7 +206,7 @@ export default function AttendancePage() {
                     mobileLabel: "Recorded",
                     render: (item) => (
                       <span className="text-sm tabular-ledger text-muted-foreground">
-                        {item.timeOut ? item.recordedHours.toFixed(2) + " hrs recorded" : "In progress"}
+                        {item.timeOut ? formatMinutesHm(logRecordedMinutes(item)) + " recorded" : "In progress"}
                       </span>
                     ),
                   },

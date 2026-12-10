@@ -105,15 +105,16 @@ async fn overview(
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
     auth.scope()?.require_superadmin()?;
-    let users = sqlx::query("SELECT role::text AS role, COUNT(id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
+    let users = sqlx::query("SELECT role::text AS role, COUNT(user_id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
         .fetch_all(&state.db).await?;
     let users_by_role: Vec<serde_json::Value> = users.into_iter().map(|r| json!({"role": r.try_get::<String,_>("role").unwrap_or_default(), "_count": {"id": r.try_get::<i64,_>("count").unwrap_or(0)}})).collect();
-    let escalations = sqlx::query("SELECT status::text AS status, COUNT(id)::bigint AS count FROM \"EscalationCase\" GROUP BY status ORDER BY status")
+    let escalations = sqlx::query("SELECT status::text AS status, COUNT(escalation_case_id)::bigint AS count FROM \"EscalationCase\" GROUP BY status ORDER BY status")
         .fetch_all(&state.db).await?;
     let escalations_by_status: Vec<serde_json::Value> = escalations.into_iter().map(|r| json!({"status": r.try_get::<String,_>("status").unwrap_or_default(), "_count": {"id": r.try_get::<i64,_>("count").unwrap_or(0)}})).collect();
-    let batch_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM \"Batch\"")
-        .fetch_one(&state.db)
-        .await?;
+    let (batch_count, active_batch_count): (i64, i64) =
+        sqlx::query_as("SELECT COUNT(*), COUNT(*) FILTER (WHERE \"isActive\") FROM \"Batch\"")
+            .fetch_one(&state.db)
+            .await?;
     let inspection_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM \"Inspection\"")
         .fetch_one(&state.db)
         .await?;
@@ -128,20 +129,13 @@ async fn overview(
     .fetch_one(&state.db)
     .await?;
     let prior_day_open_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE \"timeOut\" IS NULL AND \"shiftDate\"::date < (NOW() AT TIME ZONE 'Asia/Manila')::date",
+        "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE \"timeOut\" IS NULL AND status = 'PENDING' AND \"shiftDate\"::date < (NOW() AT TIME ZONE 'Asia/Manila')::date",
     )
     .fetch_one(&state.db)
     .await?;
-    let daily_activity = sqlx::query(
-        "WITH days AS (SELECT d::date AS day FROM generate_series((NOW() AT TIME ZONE 'Asia/Manila')::date - 6, (NOW() AT TIME ZONE 'Asia/Manila')::date, interval '1 day') d) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COUNT(a.id) FILTER (WHERE a.status::text='APPROVED')::bigint AS completed, COUNT(a.id) FILTER (WHERE a.\"timeOut\" IS NULL)::bigint AS open, COALESCE(SUM(a.\"creditedHours\") FILTER (WHERE a.status::text='APPROVED'),0)::float8 AS hours FROM days LEFT JOIN \"AttendanceLog\" a ON a.\"shiftDate\"::date=days.day GROUP BY days.day ORDER BY days.day",
-    )
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|r| json!({"date": r.try_get::<String,_>("date").unwrap_or_default(), "completed": r.try_get::<i64,_>("completed").unwrap_or(0), "open": r.try_get::<i64,_>("open").unwrap_or(0), "hours": r.try_get::<f64,_>("hours").unwrap_or(0.0)}))
-    .collect::<Vec<_>>();
+    let daily_activity = super::admin::daily_activity(&state.db, None).await?;
     let inspection_outcomes = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM (SELECT DISTINCT ON (ii.\"unitId\") ii.condition FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" ORDER BY ii.\"unitId\",i.\"createdAt\" DESC) latest",
+        "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM (SELECT DISTINCT ON (ii.\"unitId\") ii.condition FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.inspection_id=ii.\"inspectionId\" ORDER BY ii.\"unitId\",i.\"createdAt\" DESC) latest",
     )
     .fetch_one(&state.db)
     .await?;
@@ -153,6 +147,7 @@ async fn overview(
     Ok(Json(json!({
         "usersByRole": users_by_role,
         "batchCount": batch_count,
+        "activeBatchCount": active_batch_count,
         "escalationsByStatus": escalations_by_status,
         "inspectionCount": inspection_count,
         "systemUnreadNotifications": unread_notifications,
@@ -200,7 +195,7 @@ async fn rooms_list(
     let mut count_query =
         QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*)::bigint FROM \"LabRoom\" WHERE TRUE");
     let mut data_query = QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE TRUE",
+        "SELECT lab_room_id AS id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE TRUE",
     );
     if let Some(search) = q
         .search
@@ -276,7 +271,7 @@ async fn rooms_list(
     let mut units_by_room: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !room_ids.is_empty() {
-        for u in sqlx::query("SELECT id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE \"roomId\" = ANY($1) ORDER BY \"unitCode\" ASC")
+        for u in sqlx::query("SELECT computer_unit_id AS id,\"roomId\",\"unitCode\",specs,condition::text,\"lastInspectedAt\"::timestamptz FROM \"ComputerUnit\" WHERE \"roomId\" = ANY($1) ORDER BY \"unitCode\" ASC")
             .bind(&room_ids)
             .fetch_all(&state.db)
             .await?
@@ -410,7 +405,7 @@ async fn esc_list(
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"EscalationCase\" WHERE TRUE");
-    let mut data_query = QueryBuilder::new("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.id=e.\"studentId\" JOIN \"User\" rb ON rb.id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE WHERE TRUE");
+    let mut data_query = QueryBuilder::new("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.attendance_log_id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.task_assignment_id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.task_id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.task_assignment_id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE WHERE TRUE");
     if let Some(status) = q
         .status
         .as_deref()
@@ -478,7 +473,7 @@ async fn esc_patch(
     }
     let rule = crate::duty::credit_rounding_rule(&state.db).await;
     let mut tx = state.db.begin().await?;
-    let escalation = sqlx::query("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.id=e.\"raisedById\" WHERE e.id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let escalation = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.user_id=e.\"raisedById\" WHERE e.escalation_case_id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let previous_status: String = escalation.try_get("status")?;
     if previous_status != "OPEN" {
         return Err(AppError::Conflict(format!(
@@ -494,13 +489,13 @@ async fn esc_patch(
     let in_students_favour = status == "APPROVED" || status == "UPHELD";
     if source_type == "ATTENDANCE" {
         let attendance = sqlx::query(
-            "SELECT \"recordedHours\", \"timeOut\" FROM \"AttendanceLog\" WHERE id=$1 FOR UPDATE",
+            "SELECT \"recordedMinutes\", \"timeOut\" FROM \"AttendanceLog\" WHERE attendance_log_id=$1 FOR UPDATE",
         )
         .bind(&source_id)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(attendance) = attendance {
-            let credited: f64 = if in_students_favour {
+            let credited: i32 = if in_students_favour {
                 if attendance
                     .try_get::<Option<chrono::NaiveDateTime>, _>("timeOut")?
                     .is_none()
@@ -509,46 +504,49 @@ async fn esc_patch(
                         "Cannot approve an open shift without Time-Out.".into(),
                     ));
                 }
-                let recorded_hours: f64 = attendance.try_get("recordedHours").unwrap_or(0.0);
-                crate::duty::apply_credit_rounding(&rule, recorded_hours)
+                let recorded_minutes: i32 = attendance.try_get("recordedMinutes").unwrap_or(0);
+                crate::duty::apply_credit_rounding(&rule, recorded_minutes)
             } else {
-                0.0
+                0
             };
-            sqlx::query("UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedHours\"=$2,\"reviewerId\"=$3,\"reviewedAt\"=$4,\"reviewerRemarks\"=$5,\"updatedAt\"=NOW() WHERE id=$6")
+            sqlx::query("UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewedAt\"=$4,\"reviewerRemarks\"=$5,\"updatedAt\"=NOW() WHERE attendance_log_id=$6")
                 .bind(if in_students_favour { "APPROVED" } else { "REJECTED" }).bind(credited).bind(&auth.0.sub).bind(ruled_at).bind(ruling_note).bind(&source_id).execute(&mut *tx).await?;
         }
     } else {
-        let assignment = sqlx::query("SELECT id FROM \"TaskAssignment\" WHERE id=$1")
-            .bind(&source_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let assignment = sqlx::query(
+            "SELECT task_assignment_id AS id FROM \"TaskAssignment\" WHERE task_assignment_id=$1",
+        )
+        .bind(&source_id)
+        .fetch_optional(&mut *tx)
+        .await?;
         if assignment.is_some() {
             if in_students_favour {
-                sqlx::query("UPDATE \"TaskAssignment\" SET status='ACCEPTED'::\"TaskAssignmentStatus\",\"acceptedAt\"=COALESCE(\"acceptedAt\", NOW()),\"updatedAt\"=NOW() WHERE id=$1")
+                sqlx::query("UPDATE \"TaskAssignment\" SET status='ACCEPTED'::\"TaskAssignmentStatus\",\"acceptedAt\"=COALESCE(\"acceptedAt\", NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$1")
                     .bind(&source_id)
                     .execute(&mut *tx)
                     .await?;
             } else {
-                sqlx::query("UPDATE \"TaskAssignment\" SET status='RETURNED'::\"TaskAssignmentStatus\",\"updatedAt\"=NOW() WHERE id=$1")
+                sqlx::query("UPDATE \"TaskAssignment\" SET status='RETURNED'::\"TaskAssignmentStatus\",\"updatedAt\"=NOW() WHERE task_assignment_id=$1")
                     .bind(&source_id)
                     .execute(&mut *tx)
                     .await?;
             }
         }
     }
-    let esc_updated = sqlx::query("UPDATE \"EscalationCase\" SET status=$1::\"EscalationStatus\",\"rulingNote\"=$2,\"ruledById\"=$3,\"ruledAt\"=$4 WHERE id=$5 AND status='OPEN'")
+    let esc_updated = sqlx::query("UPDATE \"EscalationCase\" SET status=$1::\"EscalationStatus\",\"rulingNote\"=$2,\"ruledById\"=$3,\"ruledAt\"=$4 WHERE escalation_case_id=$5 AND status='OPEN'")
         .bind(status).bind(ruling_note).bind(&auth.0.sub).bind(ruled_at).bind(escalation_id).execute(&mut *tx).await?;
     if esc_updated.rows_affected() == 0 {
         return Err(AppError::Conflict(format!(
             "This escalation case was already ruled ({previous_status})"
         )));
     }
-    let student_name: String = sqlx::query_scalar("SELECT \"fullName\" FROM \"User\" WHERE id=$1")
-        .bind(&student_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let student_name: String =
+        sqlx::query_scalar("SELECT \"fullName\" FROM \"User\" WHERE user_id=$1")
+            .bind(&student_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let student_number: Option<String> =
-        sqlx::query_scalar("SELECT \"studentIdNo\" FROM \"User\" WHERE id=$1")
+        sqlx::query_scalar("SELECT \"studentIdNo\" FROM \"User\" WHERE user_id=$1")
             .bind(&student_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -563,7 +561,7 @@ async fn esc_patch(
         status.to_lowercase(),
         ruling_note
     );
-    sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
+    sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
         .bind(Uuid::new_v4().to_string()).bind(&student_id).bind(&subject).bind(student_body).bind(escalation_notification_link("STUDENT")).execute(&mut *tx).await?;
     if raised_by_id != student_id {
         let raised_body = format!(
@@ -572,12 +570,12 @@ async fn esc_patch(
             student_number.as_deref().unwrap_or("student"),
             status.to_lowercase()
         );
-        sqlx::query("INSERT INTO \"Notification\" (id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
+        sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&raised_by_id).bind(&subject).bind(raised_body).bind(escalation_notification_link(&raised_by_role)).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     crate::audit::write_audit_log(&state, Some(&auth.0.sub), "ESCALATION_RULED", "EscalationCase", escalation_id, json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id})).await?;
-    let updated = sqlx::query("SELECT e.id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.id=e.\"studentId\" JOIN \"User\" rb ON rb.id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.id=e.\"ruledById\" WHERE e.id=$1").bind(escalation_id).fetch_one(&state.db).await?;
+    let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&state.db).await?;
     Ok(Json(json!({"escalation": escalation_json(&updated)})))
 }
 
@@ -613,7 +611,48 @@ fn escalation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::escalation_notification_link;
+    use super::{escalation_notification_link, overview};
+
+    #[tokio::test]
+    async fn overview_counts_only_pending_shifts_without_time_out() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let head = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "updatedAt")
+               VALUES ($1, $1 || '@test.local', 'hash', 'Head', 'SUPERADMIN', 'ACTIVE', NOW())"#,
+        )
+        .bind(&head).execute(&db).await.unwrap();
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), &head, "SUPERADMIN").await;
+
+        // Keep the global counts independent of other tests' shifts.
+        sqlx::query(
+            r#"CREATE TEMP TABLE "AttendanceLog" AS
+               SELECT attendance_log_id, "batchId", "shiftDate", "timeOut", status, "creditedMinutes"
+               FROM "AttendanceLog" WITH NO DATA"#,
+        )
+        .execute(&db).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO "AttendanceLog" (attendance_log_id, "shiftDate", "timeOut", status, "creditedMinutes")
+               VALUES ('pending', (NOW() AT TIME ZONE 'Asia/Manila')::date - 1, NULL, 'PENDING', 0),
+                      ('rejected', (NOW() AT TIME ZONE 'Asia/Manila')::date - 1, NULL, 'REJECTED', 0),
+                      ('closed', (NOW() AT TIME ZONE 'Asia/Manila')::date - 1, NOW(), 'PENDING', 0)"#,
+        )
+        .execute(&db).await.unwrap();
+        let result = overview(state, auth).await;
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = $1"#)
+            .bind(&head)
+            .execute(&db)
+            .await
+            .unwrap();
+        db.close().await;
+
+        let overview = result.unwrap().0;
+        assert_eq!(overview["priorDayOpenCount"], 1);
+        let daily = overview["dailyActivity"].as_array().unwrap();
+        assert_eq!(daily.len(), 7);
+        assert_eq!(daily[5]["open"], 1);
+        assert_eq!(daily[6]["open"], 0);
+    }
 
     #[test]
     fn escalation_notification_links_respect_recipient_roles() {
@@ -663,7 +702,7 @@ async fn admins_list(
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"User\" WHERE role::text='ADMIN'");
-    let mut data_query = QueryBuilder::new("SELECT u.id,u.email,u.\"fullName\",u.phone,u.status::text,u.\"createdAt\"::timestamptz,(SELECT COUNT(*)::bigint FROM \"Batch\" b WHERE b.\"coordinatorId\"=u.id) AS \"coordinatedBatches\",(SELECT COUNT(*)::bigint FROM \"LabRoom\" r WHERE r.\"assignedAdminId\"=u.id) AS \"assignedRooms\" FROM \"User\" u WHERE u.role::text='ADMIN'");
+    let mut data_query = QueryBuilder::new("SELECT u.user_id AS id,u.email,u.\"fullName\",u.phone,u.status::text,u.\"createdAt\"::timestamptz,(SELECT COUNT(*)::bigint FROM \"Batch\" b WHERE b.technical_staff_id=u.user_id) AS \"coordinatedBatches\",(SELECT COUNT(*)::bigint FROM \"LabRoom\" r WHERE r.\"assignedAdminId\"=u.user_id) AS \"assignedRooms\" FROM \"User\" u WHERE u.role::text='ADMIN'");
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
         let pattern = super::like_pattern(search);
         count_query
@@ -733,7 +772,7 @@ async fn admins_create(
         section: Option<String>,
     }
     let b: B =
-        serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid admin.".into()))?;
+        serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid Technical Staff account.".into()))?;
     if b.email.trim().is_empty()
         || !b.email.contains('@')
         || b.email.len() > 254
@@ -750,10 +789,10 @@ async fn admins_create(
             .as_deref()
             .is_some_and(|value| value.chars().count() > 40)
     {
-        return Err(AppError::BadRequest("Invalid admin.".into()));
+        return Err(AppError::BadRequest("Invalid Technical Staff account.".into()));
     }
     let email = b.email.trim().to_lowercase();
-    let existing = sqlx::query("SELECT id FROM \"User\" WHERE email=$1")
+    let existing = sqlx::query("SELECT user_id AS id FROM \"User\" WHERE email=$1")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?;
@@ -762,7 +801,7 @@ async fn admins_create(
     }
     let id = Uuid::new_v4().to_string();
     let hash = crate::auth::hash_password_async(b.password).await?;
-    sqlx::query("INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
+    sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,phone,program,section,\"createdAt\",\"updatedAt\",\"requiredHours\",\"preOjtCompleted\",\"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'ADMIN','ACTIVE',$5,$6,$7,NOW(),NOW(),100,false,0,true)")
         .bind(&id).bind(&email).bind(&hash).bind(b.full_name.trim()).bind(b.phone.as_deref()).bind(b.program.as_deref()).bind(b.section.as_deref()).execute(&state.db).await?;
     crate::audit::write_audit_log(
         &state,
@@ -773,7 +812,7 @@ async fn admins_create(
         json!({"email": email, "fullName": b.full_name.trim()}),
     )
     .await?;
-    let created = sqlx::query("SELECT id,\"fullName\",email,role::text,status::text,\"createdAt\"::timestamptz FROM \"User\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
+    let created = sqlx::query("SELECT user_id AS id,\"fullName\",email,role::text,status::text,\"createdAt\"::timestamptz FROM \"User\" WHERE user_id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok((StatusCode::CREATED, Json(json!({"admin": {"id": created.try_get::<String,_>("id")?, "fullName": created.try_get::<String,_>("fullName")?, "email": created.try_get::<String,_>("email")?, "role": created.try_get::<String,_>("role")?, "status": created.try_get::<String,_>("status")?, "createdAt": created.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339()}}))).into_response())
 }
 
@@ -809,7 +848,7 @@ async fn reset_user_password(
     auth.scope()?.require_superadmin()?;
     validate_temporary_password(&input.temporary_password)?;
 
-    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE id=$1"#)
+    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE user_id=$1"#)
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -822,7 +861,7 @@ async fn reset_user_password(
         r#"UPDATE "User"
            SET "passwordHash"=$1, "mustChangePassword"=true, "tokenVersion"="tokenVersion"+1,
                "failedLoginCount"=0, "lockedUntil"=NULL, "updatedAt"=NOW()
-           WHERE id=$2 AND role IN ('ADMIN', 'STUDENT')
+           WHERE user_id=$2 AND role IN ('ADMIN', 'STUDENT')
            RETURNING email, role::text"#,
     )
     .bind(&hash)
@@ -857,7 +896,7 @@ mod reset_user_password_tests {
     use super::*;
 
     #[test]
-    fn only_coordinator_and_student_passwords_can_be_reset() {
+    fn only_technical_staff_and_student_passwords_can_be_reset() {
         assert!(matches!(
             require_resettable_role("SUPERADMIN"),
             Err(AppError::Forbidden)
@@ -887,7 +926,7 @@ async fn admins_patch(
         .or_else(|| body.get("id"))
         .and_then(serde_json::Value::as_str)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| AppError::BadRequest("Invalid admin id".into()))?;
+        .ok_or_else(|| AppError::BadRequest("Invalid Technical Staff ID.".into()))?;
     let full_name = body.get("fullName").and_then(serde_json::Value::as_str);
     let email = body
         .get("email")
@@ -918,10 +957,10 @@ async fn admins_patch(
         return Err(AppError::BadRequest("Invalid phone".into()));
     }
     if status.is_some_and(|value| !matches!(value, "ACTIVE" | "DEACTIVATED" | "SUSPENDED")) {
-        return Err(AppError::BadRequest("Invalid admin status".into()));
+        return Err(AppError::BadRequest("Invalid Technical Staff status.".into()));
     }
     let existing = sqlx::query(
-        "SELECT id,email,status::text FROM \"User\" WHERE id=$1 AND role::text='ADMIN'",
+        "SELECT user_id AS id,email,status::text FROM \"User\" WHERE user_id=$1 AND role::text='ADMIN'",
     )
     .bind(admin_id)
     .fetch_optional(&state.db)
@@ -930,7 +969,7 @@ async fn admins_patch(
     let previous_email: String = existing.try_get("email")?;
     let previous_status: String = existing.try_get("status")?;
     if let Some(email) = email.as_deref().filter(|email| *email != previous_email) {
-        if sqlx::query("SELECT id FROM \"User\" WHERE email=$1 AND id<>$2")
+        if sqlx::query("SELECT user_id AS id FROM \"User\" WHERE email=$1 AND user_id<>$2")
             .bind(email)
             .bind(admin_id)
             .fetch_optional(&state.db)
@@ -944,21 +983,21 @@ async fn admins_patch(
     }
     let mut tx = state.db.begin().await?;
     if let Some(full_name) = full_name {
-        sqlx::query("UPDATE \"User\" SET \"fullName\"=$1,\"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET \"fullName\"=$1,\"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(full_name.trim())
             .bind(admin_id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(email) = email.as_deref() {
-        sqlx::query("UPDATE \"User\" SET email=$1,\"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET email=$1,\"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(email)
             .bind(admin_id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(phone) = phone {
-        sqlx::query("UPDATE \"User\" SET phone=$1,\"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET phone=$1,\"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(phone.as_str())
             .bind(admin_id)
             .execute(&mut *tx)
@@ -966,10 +1005,10 @@ async fn admins_patch(
     }
     if let Some(status) = status {
         if matches!(status, "DEACTIVATED" | "SUSPENDED") {
-            sqlx::query("UPDATE \"User\" SET status=$1::\"UserStatus\",\"tokenVersion\"=\"tokenVersion\"+CASE WHEN status::text<>$1 THEN 1 ELSE 0 END,\"lockedUntil\"=NULL,\"failedLoginCount\"=0,\"updatedAt\"=NOW() WHERE id=$2").bind(status).bind(admin_id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE \"User\" SET status=$1::\"UserStatus\",\"tokenVersion\"=\"tokenVersion\"+CASE WHEN status::text<>$1 THEN 1 ELSE 0 END,\"lockedUntil\"=NULL,\"failedLoginCount\"=0,\"updatedAt\"=NOW() WHERE user_id=$2").bind(status).bind(admin_id).execute(&mut *tx).await?;
         } else {
             sqlx::query(
-                "UPDATE \"User\" SET status=$1::\"UserStatus\",\"updatedAt\"=NOW() WHERE id=$2",
+                "UPDATE \"User\" SET status=$1::\"UserStatus\",\"updatedAt\"=NOW() WHERE user_id=$2",
             )
             .bind(status)
             .bind(admin_id)
@@ -979,7 +1018,7 @@ async fn admins_patch(
     }
     tx.commit().await?;
     let updated = sqlx::query(
-        "SELECT id,\"fullName\",email,role::text,status::text FROM \"User\" WHERE id=$1",
+        "SELECT user_id AS id,\"fullName\",email,role::text,status::text FROM \"User\" WHERE user_id=$1",
     )
     .bind(admin_id)
     .fetch_one(&state.db)

@@ -123,7 +123,7 @@ async function assertNoHorizontalOverflow(page: Page, route: string): Promise<vo
 async function assertAuthenticatedRoute(page: Page, route: string): Promise<void> {
   await visit(page, route);
   await expect(page.locator("h1").first()).toBeVisible();
-  await expect(page.locator("main")).not.toContainText(/Loading (?:coordinator|SuperAdmin|lab|reports|tasks|attendance|messages|notifications)/i);
+  await expect(page.locator("main")).not.toContainText(/Loading (?:Technical Staff|SuperAdmin|lab|reports|tasks|attendance|messages|notifications)/i);
 }
 
 test("public landing and auth entry have the required controls", async ({ page }) => {
@@ -201,7 +201,8 @@ test("registration creates a student and verification link in the email outbox",
   const verificationUrl = bodyText.match(/https?:\/\/[^\s]+\/api\/auth\/verify\?token=[^\s]+/)?.[0];
   expect(verificationUrl, "Verification URL must be stored in the email outbox").toBeTruthy();
 
-  await page.goto(verificationUrl!);
+  const verificationTarget = new URL(verificationUrl!);
+  await page.goto(`${verificationTarget.pathname}${verificationTarget.search}`);
   await expect(page).toHaveURL(/\/login\?verified=1$/);
   await expect(page.getByRole("status")).toContainText("Email verified successfully");
 
@@ -252,8 +253,9 @@ test("student dashboard, attendance, tasks, inspections, messages, notifications
   await expect(page.getByText("Completion Report", { exact: true })).toBeVisible();
   await expect(page.locator("main")).not.toContainText("Invalid Date");
 
+  await page.setViewportSize({ width: 1440, height: 900 });
   await visit(page, "/inspections");
-  await expect(page.getByRole("heading", { name: /Laboratory rooms/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Browse laboratory rooms" })).toBeVisible();
   const roomLink = page.getByRole("link", { name: "Open checklist" }).first();
   await expect(roomLink).toBeVisible();
   await roomLink.click();
@@ -346,7 +348,7 @@ test("student dashboard screenshot", async ({ page }, testInfo) => {
   });
 });
 
-test("coordinator can open all required administrative routes", async ({ page }) => {
+test("Technical Staff can open all required administrative routes", async ({ page }) => {
   await loginAs(page, ADMIN_EMAIL, "/admin");
   for (const route of ["/admin", "/admin/attendance", "/admin/tasks", "/admin/students", "/admin/batches", "/admin/reports"]) {
     await assertAuthenticatedRoute(page, route);
@@ -354,7 +356,7 @@ test("coordinator can open all required administrative routes", async ({ page })
   }
 });
 
-test("coordinator administrative controls expose pagination, filters and exports", async ({ page }) => {
+test("Technical Staff administrative controls expose pagination, filters and exports", async ({ page }) => {
   await loginAs(page, ADMIN_EMAIL, "/admin");
   await visit(page, "/admin/attendance");
   const rowsPerPage = page.getByLabel("Rows per page");
@@ -399,9 +401,9 @@ test("coordinator administrative controls expose pagination, filters and exports
   await expect(page.locator("main")).not.toContainText("Invalid Date");
 });
 
-test("coordinator screenshot", async ({ page }, testInfo) => {
+test("Technical Staff screenshot", async ({ page }, testInfo) => {
   await loginAs(page, ADMIN_EMAIL, "/admin");
-  await expect(page.getByRole("heading", { name: "Admin Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Technical Staff Dashboard" })).toBeVisible();
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, `${testInfo.project.name}-admin.png`),
@@ -409,18 +411,18 @@ test("coordinator screenshot", async ({ page }, testInfo) => {
   });
 });
 
-test("SuperAdmin Overview is the default, removed tabs stay absent, and Messages is blocked", async ({ page }) => {
+test("Technical Head Overview is the default, removed tabs stay absent, and Messages is blocked", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
-  const tabNames = ["Coordinators", "Policies & Rules", "Escalations", "Audit Log", "Lab Rooms", "Live Duty"];
+  const tabNames = ["Technical Staff", "Policies & Rules", "Escalations", "Audit Log", "Lab Rooms", "Live Duty"];
   if ((page.viewportSize()?.width ?? 1280) < 1024) {
-    const panelSelect = page.getByRole("combobox", { name: "Choose SuperAdmin panel" });
+    const panelSelect = page.getByRole("combobox", { name: "Choose Technical Head panel" });
     await expect(panelSelect).toBeVisible();
     await expect(panelSelect).toContainText("Overview");
-    await panelSelect.click();
+    await panelSelect.click({ force: true });
     await expect(page.getByRole("option", { name: "Batches", exact: true })).toHaveCount(0);
     await expect(page.getByRole("option", { name: "Alerts", exact: true })).toHaveCount(0);
-    await page.keyboard.press("Escape");
+    await page.getByRole("option", { name: "Overview", exact: true }).click();
     for (const tabName of tabNames) {
       await panelSelect.click();
       await page.getByRole("option", { name: new RegExp(tabName, "i") }).click();

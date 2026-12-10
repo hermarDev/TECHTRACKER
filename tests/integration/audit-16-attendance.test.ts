@@ -61,7 +61,7 @@ beforeAll(async () => {
       name: `Audit 16 Attendance ${randomUUID()}`,
       section: "Audit 16",
       academicYear: "2026-2027",
-      coordinatorId: coordinator.id,
+      technicalStaffId: coordinator.id,
     },
   });
   batchId = batch.id;

@@ -258,7 +258,7 @@ export default function AdminTaskDetailPage() {
                             )}
                           </span>
                           <span className="text-xs text-muted-foreground">
-                            {remark.author?.fullName ?? "Coordinator"} · {formatSafeDateTime(remark.createdAt)}
+                            {remark.author?.fullName ?? "Technical Staff"} · {formatSafeDateTime(remark.createdAt)}
                           </span>
                         </div>
                         <p className="mt-2 whitespace-pre-wrap text-sm">{remark.body}</p>

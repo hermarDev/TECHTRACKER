@@ -23,7 +23,12 @@ use axum::{
     response::Response,
     Router,
 };
+use std::collections::HashSet;
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use tokio::fs;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -60,6 +65,77 @@ async fn security_headers(
     response
 }
 
+async fn stale_uploads(root: &Path, cutoff: SystemTime) -> io::Result<Vec<(String, PathBuf)>> {
+    let uploads = root.join("uploads");
+    match fs::symlink_metadata(&uploads).await {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let mut dirs = vec![uploads];
+    let mut candidates = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let mut entries = fs::read_dir(dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let metadata = match entry.metadata().await {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let path = entry.path();
+            if metadata.is_dir() {
+                dirs.push(path);
+            } else if metadata.is_file() && metadata.modified()? < cutoff {
+                if let Some(key) = path.strip_prefix(root).ok().and_then(Path::to_str) {
+                    candidates.push((key.replace(std::path::MAIN_SEPARATOR, "/"), path));
+                }
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+async fn cleanup_orphan_uploads(pool: &sqlx::PgPool, root: &Path) -> anyhow::Result<()> {
+    let cutoff = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    let candidates = stale_uploads(root, cutoff).await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<&str> = candidates.iter().map(|(key, _)| key.as_str()).collect();
+    let referenced: HashSet<String> = sqlx::query_scalar(
+        r#"WITH referenced_keys AS (
+               SELECT "attachmentKey" AS key FROM "Message"
+               UNION ALL
+               SELECT "photoKey" FROM "InspectionItem"
+               UNION ALL
+               SELECT CASE WHEN jsonb_typeof(attachment) = 'string'
+                           THEN attachment #>> '{}' ELSE attachment ->> 'key' END
+               FROM "TaskSubmission",
+               LATERAL jsonb_array_elements(
+                   CASE WHEN jsonb_typeof("attachmentKeys") = 'array'
+                        THEN "attachmentKeys" ELSE '[]'::jsonb END
+               ) AS attachments(attachment)
+           )
+           SELECT DISTINCT key FROM referenced_keys WHERE key = ANY($1)"#,
+    )
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+
+    for (key, path) in candidates {
+        if !referenced.contains(&key) {
+            if let Err(error) = fs::remove_file(&path).await {
+                if error.kind() != ErrorKind::NotFound {
+                    tracing::warn!(%error, path = %path.display(), "failed to remove orphan upload");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -77,7 +153,7 @@ async fn main() -> anyhow::Result<()> {
     let cleanup_pool = pool.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            tokio::time::sleep(Duration::from_secs(10 * 60)).await;
             if let Err(error) = sqlx::query(
                 "DELETE FROM \"RateLimitHit\" WHERE \"attemptedAt\" < NOW() - INTERVAL '1 hour'",
             )
@@ -85,6 +161,18 @@ async fn main() -> anyhow::Result<()> {
             .await
             {
                 tracing::warn!(%error, "failed to purge expired rate-limit hits");
+            }
+        }
+    });
+    let upload_pool = pool.clone();
+    let storage_root = config.storage_root.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = cleanup_orphan_uploads(&upload_pool, &storage_root).await {
+                tracing::warn!(%error, "failed to clean up orphan uploads");
             }
         }
     });
@@ -157,4 +245,87 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn selects_only_stale_regular_files_under_uploads() {
+        let root =
+            std::env::temp_dir().join(format!("techtracker-cleanup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("uploads/user/nested")).unwrap();
+        let now = SystemTime::now();
+        let cutoff = now - Duration::from_secs(24 * 60 * 60);
+        for (key, modified) in [
+            (
+                "uploads/user/nested/old.pdf",
+                cutoff - Duration::from_secs(1),
+            ),
+            ("uploads/user/recent.pdf", now),
+            ("outside.pdf", cutoff - Duration::from_secs(1)),
+        ] {
+            let file = std::fs::File::create(root.join(key)).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("uploads/external")).unwrap();
+
+        let selected = stale_uploads(&root, cutoff).await.unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            selected,
+            vec![(
+                "uploads/user/nested/old.pdf".into(),
+                root.join("uploads/user/nested/old.pdf")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserves_referenced_uploads_and_removes_orphans() {
+        let _ = dotenvy::from_filename("../.env");
+        let _ = dotenvy::dotenv();
+        let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgresql://techtracker:techtracker@127.0.0.1:5444/techtracker".into()
+        });
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db_url)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "Message" ("attachmentKey" text);
+               CREATE TEMP TABLE "InspectionItem" ("photoKey" text);
+               CREATE TEMP TABLE "TaskSubmission" ("attachmentKeys" jsonb);
+               INSERT INTO "Message" VALUES ('uploads/user/message.pdf');
+               INSERT INTO "InspectionItem" VALUES ('uploads/user/inspection.jpg');
+               INSERT INTO "TaskSubmission" VALUES
+                   ('["uploads/user/task.pdf", {"key": "uploads/user/legacy.pdf"}]')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let root =
+            std::env::temp_dir().join(format!("techtracker-cleanup-{}", uuid::Uuid::new_v4()));
+        let user_dir = root.join("uploads/user");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let referenced = ["message.pdf", "inspection.jpg", "task.pdf", "legacy.pdf"];
+        let age = Duration::from_secs(25 * 60 * 60);
+        for name in referenced.into_iter().chain(["orphan.pdf"]) {
+            std::fs::File::create(user_dir.join(name))
+                .unwrap()
+                .set_modified(SystemTime::now() - age)
+                .unwrap();
+        }
+        let result = cleanup_orphan_uploads(&pool, &root).await;
+        let retained = referenced.map(|name| user_dir.join(name).is_file());
+        let orphan_exists = user_dir.join("orphan.pdf").exists();
+        std::fs::remove_dir_all(&root).unwrap();
+        result.unwrap();
+        assert_eq!(retained, [true; 4]);
+        assert!(!orphan_exists);
+    }
 }

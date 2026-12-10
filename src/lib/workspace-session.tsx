@@ -8,7 +8,7 @@ export const FORCE_PASSWORD_CHANGE_PATH = "/profile?forcePasswordChange=1";
 export const INACTIVE_SESSION_PATH = "/login?session=inactive";
 
 export const WORKSPACE_PATH_RE =
-  /^\/(admin|student|superadmin|dashboard|attendance|tasks|inspections|messages|notifications)(\/|$)/;
+  /^\/(admin|student|superadmin|dashboard|attendance|tasks|inspections|messages|notifications|records)(\/|$)/;
 
 export interface WorkspaceUser {
   id: string;
@@ -68,7 +68,12 @@ export function evaluateSessionGate(
 ): SessionGate {
   if (!WORKSPACE_PATH_RE.test(pathname)) return { kind: "public" };
   if (result === null) return { kind: "loading" };
-  if (!result.ok) return { kind: "unauthenticated", error: result.error };
+  if (!result.ok) {
+    if (result.status === 401) {
+      return { kind: "redirect", to: INACTIVE_SESSION_PATH };
+    }
+    return { kind: "unauthenticated", error: result.error };
+  }
   if (result.user.status && result.user.status !== "ACTIVE") {
     return { kind: "inactive", user: result.user };
   }

@@ -64,9 +64,9 @@ impl FromRequestParts<AppState> for AuthUser {
         let payload = verify_session_jwt(&state.config, &token).ok_or(AppError::Unauthorized)?;
 
         // A valid signature is not enough: suspended or deleted users must lose access immediately,
-        // and role/batch claims must match the database rather than a stale token.
+        // and identity/role/batch claims must match the database rather than a stale token.
         let row = sqlx::query(
-            "SELECT status::text, role::text, \"batchId\", \"tokenVersion\", \"mustChangePassword\" FROM \"User\" WHERE id = $1",
+            "SELECT status::text, role::text, \"fullName\", email, \"batchId\", \"tokenVersion\", \"mustChangePassword\" FROM \"User\" WHERE user_id = $1",
         )
         .bind(&payload.sub)
         .fetch_optional(&state.db)
@@ -87,6 +87,8 @@ impl FromRequestParts<AppState> for AuthUser {
             return Err(AppError::Forbidden);
         }
         let mut payload = payload;
+        payload.email = row.try_get("email")?;
+        payload.full_name = row.try_get("fullName")?;
         payload.role = row.try_get("role")?;
         payload.batch_id = row.try_get("batchId").unwrap_or(None);
 

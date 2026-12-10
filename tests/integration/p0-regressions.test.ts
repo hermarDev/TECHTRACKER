@@ -24,6 +24,16 @@ const PNG_ALT = Buffer.from(
   "base64"
 );
 
+function uniquePhoto(label: string, base: Buffer = PNG): Buffer {
+  // Server-side EXIF stripping truncates PNG bytes after IEND, so put the
+  // uniqueness inside a valid tEXt chunk before IEND.
+  const data = Buffer.from(`Note\0${RUN}-${label}-${caseNumber}`);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const chunk = Buffer.concat([length, Buffer.from("tEXt"), data, Buffer.alloc(4)]);
+  return Buffer.concat([base.subarray(0, base.length - 12), chunk, base.subarray(base.length - 12)]);
+}
+
 function nextRun() {
   caseNumber += 1;
   return `${RUN}-${caseNumber}`;
@@ -160,8 +170,8 @@ describe("P0 F3 file authorization", () => {
         timeOut: new Date(),
         photoInKey: key,
         status: "APPROVED",
-        recordedHours: 8,
-        creditedHours: 8,
+        recordedMinutes: 480,
+        creditedMinutes: 480,
       },
     });
 
@@ -250,7 +260,7 @@ describe("P0 F5 coordinator boundaries", () => {
     const cookie = await login(adminA.email, "TechTrack@2026");
     const res = await api(
       `/api/admin/batches/${batch.id}`,
-      { method: "PATCH", body: JSON.stringify({ coordinatorId: adminB.id }) },
+      { method: "PATCH", body: JSON.stringify({ technicalStaffId: adminB.id }) },
       cookie
     );
     expect(res.status).toBe(403);
@@ -267,11 +277,12 @@ describe("A3 Manila shift day storage", () => {
     });
     const cookie = await login(student.email);
 
+    const manilaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
     const form = new FormData();
     form.set("action", "TIME_IN");
     form.set("scheduleId", schedule.id);
-    form.set("shiftDate", "2026-11-26T16:30:00Z");
-    form.set("photo", new Blob([PNG], { type: "image/png" }), "shift.png");
+    form.set("shiftDate", new Date(`${manilaDate}T00:30:00+08:00`).toISOString());
+    form.set("photo", new Blob([new Uint8Array(uniquePhoto("a3-time-in"))], { type: "image/png" }), "shift.png");
     const punched = await api("/api/attendance", { method: "POST", body: form }, cookie);
     expect(punched.status).toBe(201);
 
@@ -279,14 +290,14 @@ describe("A3 Manila shift day storage", () => {
       where: { studentId: student.id, timeOut: null },
       orderBy: { createdAt: "desc" },
     });
-    expect(stored.shiftDate.toISOString().slice(0, 10)).toBe("2026-11-27");
+    expect(stored.shiftDate.toISOString().slice(0, 10)).toBe(manilaDate);
 
     const previousDay = await prisma.attendanceLog.create({
       data: {
         studentId: student.id,
         batchId: batch.id,
-        shiftDate: new Date("2026-11-26T00:00:00Z"),
-        timeIn: new Date("2026-11-26T08:00:00Z"),
+        shiftDate: new Date(new Date(`${manilaDate}T00:00:00Z`).getTime() - 24 * 60 * 60 * 1000),
+        timeIn: new Date(new Date(`${manilaDate}T00:00:00Z`).getTime() - 16 * 60 * 60 * 1000),
         photoInKey: "attendance/a3-previous.png",
       },
     });
@@ -313,18 +324,21 @@ describe("P0 F8 duplicate simultaneous time-ins", () => {
       where: { batchId: batch.id, startTime: "08:00" },
     });
     const cookie = await login(student.email);
-    const shiftDate = new Date().toISOString().slice(0, 10);
+    const shiftDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
 
-    const submit = () => {
+    const submit = (photo: Buffer) => {
       const form = new FormData();
       form.set("action", "TIME_IN");
       form.set("scheduleId", schedule.id);
       form.set("shiftDate", shiftDate);
-      form.set("photo", new Blob([PNG], { type: "image/png" }), "p0.png");
+      form.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), "p0.png");
       return api("/api/attendance", { method: "POST", body: form }, cookie);
     };
 
-    const responses = await Promise.all([submit(), submit()]);
+    const responses = await Promise.all([
+      submit(uniquePhoto("f8-time-in-a")),
+      submit(uniquePhoto("f8-time-in-b")),
+    ]);
     const statuses = responses.map((res) => res.status).sort();
     expect(statuses).toEqual([201, 409]);
     const open = await prisma.attendanceLog.count({
@@ -338,16 +352,16 @@ describe("P0 F8 duplicate simultaneous time-ins", () => {
     const attendanceId = (acceptedBody.receipt as { id: string }).id;
     expect(attendanceId).toBeTruthy();
 
-    const timeOut = () => {
+    const timeOut = (photo: Buffer) => {
       const form = new FormData();
       form.set("action", "TIME_OUT");
       form.set("attendanceId", attendanceId);
-      form.set("photo", new Blob([PNG_ALT], { type: "image/png" }), "p0-time-out.png");
+      form.set("photo", new Blob([new Uint8Array(photo)], { type: "image/png" }), "p0-time-out.png");
       return api("/api/attendance", { method: "POST", body: form }, cookie);
     };
 
-    expect((await timeOut()).status).toBe(200);
-    expect((await timeOut()).status).toBe(409);
+    expect((await timeOut(uniquePhoto("f8-time-out-a", PNG_ALT))).status).toBe(200);
+    expect((await timeOut(uniquePhoto("f8-time-out-b", PNG_ALT))).status).toBe(409);
     expect(await prisma.attendanceLog.count({ where: { studentId: student.id, timeOut: null } })).toBe(0);
   });
 });
@@ -367,6 +381,8 @@ describe("C1 attendance photo integrity", () => {
     const initialDuty = await api("/api/attendance/current-duty", { method: "GET" }, cookie);
     expect(initialDuty.status).toBe(200);
     const shiftDate = (await jsonBody(initialDuty)).shiftDate as string;
+    const timeInPhoto = uniquePhoto("c1-time-in");
+    const timeOutPhoto = uniquePhoto("c1-time-out", PNG_ALT);
     const submit = (
       action: "TIME_IN" | "TIME_OUT",
       photo: Buffer,
@@ -384,30 +400,30 @@ describe("C1 attendance photo integrity", () => {
       return api("/api/attendance", { method: "POST", body: form }, cookie);
     };
 
-    const timeIn = await submit("TIME_IN", PNG);
+    const timeIn = await submit("TIME_IN", timeInPhoto);
     expect(timeIn.status).toBe(201);
     const timeInBody = await jsonBody(timeIn);
     const attendanceId = (timeInBody.receipt as { id: string }).id;
     const storedIn = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: attendanceId } });
-    expect(storedIn.photoInHash).toBe(createHash("sha256").update(PNG).digest("hex"));
+    expect(storedIn.photoInHash).toBe(createHash("sha256").update(timeInPhoto).digest("hex"));
 
-    const reusedTimeInPhoto = await submit("TIME_OUT", PNG, attendanceId);
+    const reusedTimeInPhoto = await submit("TIME_OUT", timeInPhoto, attendanceId);
     expect(reusedTimeInPhoto.status).toBe(400);
     expect((await jsonBody(reusedTimeInPhoto)).error).toBe(
       "This photo was already used for an earlier punch. Take a fresh photo."
     );
 
-    expect((await submit("TIME_OUT", PNG_ALT, attendanceId)).status).toBe(200);
+    expect((await submit("TIME_OUT", timeOutPhoto, attendanceId)).status).toBe(200);
     const storedOut = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: attendanceId } });
-    expect(storedOut.photoOutHash).toBe(createHash("sha256").update(PNG_ALT).digest("hex"));
-    expect((await submit("TIME_IN", PNG_ALT)).status).toBe(400);
+    expect(storedOut.photoOutHash).toBe(createHash("sha256").update(timeOutPhoto).digest("hex"));
+    expect((await submit("TIME_IN", timeOutPhoto)).status).toBe(400);
 
     for (const [index, remainingSchedule] of schedules.slice(1).entries()) {
-      const extraTimeIn = Buffer.concat([PNG, Buffer.from(`time-in-${index}`)]);
+      const extraTimeIn = uniquePhoto(`c1-extra-in-${index}`);
       const extraPunch = await submit("TIME_IN", extraTimeIn, undefined, remainingSchedule.id);
       expect(extraPunch.status).toBe(201);
       const extraAttendanceId = ((await jsonBody(extraPunch)).receipt as { id: string }).id;
-      const extraTimeOut = Buffer.concat([PNG_ALT, Buffer.from(`time-out-${index}`)]);
+      const extraTimeOut = uniquePhoto(`c1-extra-out-${index}`, PNG_ALT);
       expect((await submit("TIME_OUT", extraTimeOut, extraAttendanceId)).status).toBe(200);
     }
 
@@ -422,7 +438,7 @@ describe("C1 attendance photo integrity", () => {
     expect(dutyBody.canTimeIn).toBe(false);
     expect(dutyBody.completedScheduleIds).toEqual(expect.arrayContaining(schedules.map(({ id }) => id)));
 
-    const freshThirdPng = Buffer.concat([PNG, Buffer.from("00000000", "hex")]);
+    const freshThirdPng = uniquePhoto("c1-repeat-shift");
     const repeatSameShift = await submit("TIME_IN", freshThirdPng, undefined, schedule.id);
     expect(repeatSameShift.status).toBe(409);
   });
@@ -456,14 +472,14 @@ describe("C1 attendance photo integrity", () => {
       const form = new FormData();
       form.set("action", "TIME_OUT");
       form.set("attendanceId", log.id);
-      form.set("photo", new Blob([PNG], { type: "image/png" }), "auto-approve-out.png");
+      form.set("photo", new Blob([new Uint8Array(uniquePhoto("c1-auto-out"))], { type: "image/png" }), "auto-approve-out.png");
       const response = await api("/api/attendance", { method: "POST", body: form }, await login(student.email));
       expect(response.status).toBe(200);
 
       const stored = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: log.id } });
       expect(stored.status).toBe("APPROVED");
-      expect(stored.recordedHours).toBeGreaterThan(0);
-      expect(stored.creditedHours).toBeGreaterThan(0);
+      expect(stored.recordedMinutes).toBeGreaterThan(0);
+      expect(stored.creditedMinutes).toBeGreaterThan(0);
       expect(stored.reviewedAt).not.toBeNull();
       expect(stored.reviewerRemarks).toBe("Auto-approved: clean scheduled shift");
       expect(await prisma.auditLog.findFirst({
@@ -481,10 +497,10 @@ describe("C1 attendance photo integrity", () => {
     const adminA = await prisma.user.findUniqueOrThrow({ where: { email: "coordinator@aclc-mandaue.edu.ph" } });
     const adminB = await prisma.user.findUniqueOrThrow({ where: { email: "techstaff@aclc-mandaue.edu.ph" } });
     const batchA = await prisma.batch.create({
-      data: { name: `C1 clean A ${nextRun()}`, section: "C1-A", academicYear: "2026", coordinatorId: adminA.id },
+      data: { name: `C1 clean A ${nextRun()}`, section: "C1-A", academicYear: "2026", technicalStaffId: adminA.id },
     });
     const batchB = await prisma.batch.create({
-      data: { name: `C1 clean B ${nextRun()}`, section: "C1-B", academicYear: "2026", coordinatorId: adminB.id },
+      data: { name: `C1 clean B ${nextRun()}`, section: "C1-B", academicYear: "2026", technicalStaffId: adminB.id },
     });
     const studentA = await createVerifiedStudent("clean-scope-a");
     const studentB = await createVerifiedStudent("clean-scope-b");
@@ -500,7 +516,7 @@ describe("C1 attendance photo integrity", () => {
           timeIn: new Date(now - 2 * 60 * 60 * 1000),
           timeOut: options.open ? null : new Date(now - 60 * 60 * 1000),
           photoInKey: `attendance/c1-clean-${nextRun()}.png`,
-          recordedHours: 1,
+          recordedMinutes: 60,
           isIrregular: options.irregular ?? false,
         },
       });
@@ -510,8 +526,8 @@ describe("C1 attendance photo integrity", () => {
     const otherCoordinator = await createLog(studentB.id, batchB.id, 1);
     const eligibleBefore = await prisma.$queryRaw<Array<{ count: bigint }>>`
       SELECT COUNT(*)::bigint AS count
-      FROM "AttendanceLog" a JOIN "Batch" b ON b.id = a."batchId"
-      WHERE b."coordinatorId" = ${adminA.id}
+      FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
+      WHERE b.technical_staff_id = ${adminA.id}
         AND a.status = 'PENDING' AND a."timeOut" IS NOT NULL AND a."isIrregular" = false
     `;
 
@@ -529,7 +545,7 @@ describe("C1 attendance photo integrity", () => {
     expect(byId.get(clean.id)?.status).toBe("APPROVED");
     expect(byId.get(clean.id)?.reviewerId).toBe(adminA.id);
     expect(byId.get(clean.id)?.reviewerRemarks).toBe("Batch-approved: clean scheduled shift");
-    expect(byId.get(clean.id)?.creditedHours).toBe(1);
+    expect(byId.get(clean.id)?.creditedMinutes).toBe(60);
     expect(byId.get(irregular.id)?.status).toBe("PENDING");
     expect(byId.get(open.id)?.status).toBe("PENDING");
     expect(byId.get(otherCoordinator.id)?.status).toBe("PENDING");

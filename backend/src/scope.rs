@@ -21,7 +21,7 @@ impl Role {
     }
 }
 
-/// Deep authorization and coordinator-scope module enforcing role gates,
+/// Deep authorization and Technical Staff Scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.
 #[derive(Clone, Debug)]
 pub struct ActorScope<'a> {
@@ -59,7 +59,7 @@ impl<'a> ActorScope<'a> {
         }
     }
 
-    pub fn coordinator_id(&self) -> Option<&'a str> {
+    pub fn technical_staff_id(&self) -> Option<&'a str> {
         (self.role == Role::Admin).then_some(self.user_id)
     }
 
@@ -72,16 +72,16 @@ impl<'a> ActorScope<'a> {
     }
 
     pub fn push_batch_scope(&self, qb: &mut QueryBuilder<'_, Postgres>, batch_alias: &str) {
-        if let Some(coordinator_id) = self.coordinator_id() {
-            qb.push(format!(" AND {batch_alias}.\"coordinatorId\" = "));
-            qb.push_bind(coordinator_id.to_string());
+        if let Some(technical_staff_id) = self.technical_staff_id() {
+            qb.push(format!(" AND {batch_alias}.technical_staff_id = "));
+            qb.push_bind(technical_staff_id.to_string());
         }
     }
 
     pub fn push_room_scope(&self, qb: &mut QueryBuilder<'_, Postgres>, room_alias: &str) {
-        if let Some(coordinator_id) = self.coordinator_id() {
+        if let Some(technical_staff_id) = self.technical_staff_id() {
             qb.push(format!(" AND {room_alias}.\"assignedAdminId\" = "));
-            qb.push_bind(coordinator_id.to_string());
+            qb.push_bind(technical_staff_id.to_string());
         }
     }
 
@@ -89,7 +89,7 @@ impl<'a> ActorScope<'a> {
         match self.role {
             Role::Student => {
                 qb.push(format!(
-                    " AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"={task_alias}.id AND ta.\"studentId\"="
+                    " AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"={task_alias}.task_id AND ta.\"studentId\"="
                 ));
                 qb.push_bind(self.user_id.to_string());
                 qb.push(")");
@@ -98,7 +98,7 @@ impl<'a> ActorScope<'a> {
                 qb.push(format!(" AND ({task_alias}.\"createdById\"="));
                 qb.push_bind(self.user_id.to_string());
                 qb.push(format!(
-                    " OR ({task_alias}.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id={task_alias}.\"batchId\" AND b.\"coordinatorId\"="
+                    " OR ({task_alias}.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id={task_alias}.\"batchId\" AND b.technical_staff_id="
                 ));
                 qb.push_bind(self.user_id.to_string());
                 qb.push(")))");
@@ -187,10 +187,10 @@ impl<'a> ActorScope<'a> {
         }
     }
 
-    pub fn can_coordinate_batch(&self, coordinator_id: &str) -> Result<(), AppError> {
+    pub fn can_manage_batch(&self, technical_staff_id: Option<&str>) -> Result<(), AppError> {
         match self.role {
             Role::SuperAdmin => Ok(()),
-            Role::Admin if coordinator_id == self.user_id => Ok(()),
+            Role::Admin if technical_staff_id == Some(self.user_id) => Ok(()),
             Role::Admin | Role::Student => Err(AppError::Forbidden),
         }
     }
@@ -198,11 +198,11 @@ impl<'a> ActorScope<'a> {
     pub fn can_access_attendance_record(
         &self,
         student_id: &str,
-        coordinator_id: Option<&str>,
+        technical_staff_id: Option<&str>,
     ) -> bool {
         match self.role {
             Role::SuperAdmin => true,
-            Role::Admin => coordinator_id == Some(self.user_id),
+            Role::Admin => technical_staff_id == Some(self.user_id),
             Role::Student => student_id == self.user_id,
         }
     }
@@ -211,7 +211,7 @@ impl<'a> ActorScope<'a> {
         &self,
         db: &PgPool,
         attendance_id: &str,
-    ) -> Result<(String, String), AppError> {
+    ) -> Result<(String, Option<String>), AppError> {
         let mut conn = db.acquire().await?;
         self.can_access_attendance_conn(&mut conn, attendance_id).await
     }
@@ -220,23 +220,23 @@ impl<'a> ActorScope<'a> {
         &self,
         conn: &mut PgConnection,
         attendance_id: &str,
-    ) -> Result<(String, String), AppError> {
+    ) -> Result<(String, Option<String>), AppError> {
         let row = sqlx::query(
-            "SELECT a.\"studentId\", b.\"coordinatorId\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id WHERE a.id=$1",
+            "SELECT a.\"studentId\", b.technical_staff_id FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id WHERE a.attendance_log_id=$1",
         )
         .bind(attendance_id)
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(AppError::NotFound)?;
         let student_id: String = row.try_get("studentId")?;
-        let coordinator_id: String = row.try_get("coordinatorId")?;
-        if !self.can_access_attendance_record(&student_id, Some(&coordinator_id)) {
+        let technical_staff_id: Option<String> = row.try_get("technical_staff_id")?;
+        if !self.can_access_attendance_record(&student_id, technical_staff_id.as_deref()) {
             return Err(AppError::NotFound);
         }
-        Ok((student_id, coordinator_id))
+        Ok((student_id, technical_staff_id))
     }
 
-    /// Ensure every assignee is an active Student within the actor's Coordinator Scope (and unique).
+    /// Ensure every assignee is an active Student within the actor's Technical Staff Scope (and unique).
     pub async fn ensure_task_assignees_in_scope(
         &self,
         conn: &mut PgConnection,
@@ -252,7 +252,7 @@ impl<'a> ActorScope<'a> {
         let valid_count: i64 = match self.role {
             Role::SuperAdmin => {
                 sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM \"User\" WHERE id = ANY($1) AND role::text='STUDENT' AND status::text='ACTIVE'",
+                    "SELECT COUNT(*) FROM \"User\" WHERE user_id = ANY($1) AND role::text='STUDENT' AND status::text='ACTIVE'",
                 )
                 .bind(student_ids)
                 .fetch_one(&mut *conn)
@@ -260,7 +260,7 @@ impl<'a> ActorScope<'a> {
             }
             Role::Admin => {
                 sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM \"User\" u JOIN \"Batch\" b ON u.\"batchId\"=b.id WHERE u.id = ANY($1) AND u.role::text='STUDENT' AND u.status::text='ACTIVE' AND b.\"coordinatorId\"=$2",
+                    "SELECT COUNT(*) FROM \"User\" u JOIN \"Batch\" b ON u.\"batchId\"=b.batch_id WHERE u.user_id = ANY($1) AND u.role::text='STUDENT' AND u.status::text='ACTIVE' AND b.technical_staff_id=$2",
                 )
                 .bind(student_ids)
                 .bind(self.user_id)
@@ -275,7 +275,7 @@ impl<'a> ActorScope<'a> {
         Ok(())
     }
 
-    /// Staff can manage/review a Task if System Owner, creator, or Coordinator of an unassigned task's batch.
+    /// Staff can manage/review a Task if Technical Head, creator, or Technical Staff of an unassigned task's batch.
     pub async fn can_manage_task_conn(
         &self,
         conn: &mut PgConnection,
@@ -293,7 +293,7 @@ impl<'a> ActorScope<'a> {
                     return Ok(false);
                 }
                 let ok: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM \"Batch\" WHERE id=$1 AND \"coordinatorId\"=$2)",
+                    "SELECT EXISTS (SELECT 1 FROM \"Batch\" WHERE batch_id=$1 AND technical_staff_id=$2)",
                 )
                 .bind(batch_id)
                 .bind(self.user_id)
@@ -305,7 +305,7 @@ impl<'a> ActorScope<'a> {
         }
     }
 
-    /// Enforce role and Coordinator Scope on direct-message recipients, matching `contacts`.
+    /// Enforce role and Technical Staff Scope on direct-message recipients, matching `contacts`.
     pub async fn ensure_direct_recipients_in_scope(
         &self,
         conn: &mut PgConnection,
@@ -316,10 +316,10 @@ impl<'a> ActorScope<'a> {
             return Ok(());
         }
         let rows = sqlx::query(
-            "SELECT u.id, u.role::text AS role, u.status::text AS status, u.\"batchId\", \
-             EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id = $2 AND b.\"coordinatorId\" = u.id) AS \"coordinatesSenderBatch\", \
-             EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.id = u.\"batchId\" AND b.\"coordinatorId\" = $3) AS \"actorCoordinatesRecipientBatch\" \
-             FROM \"User\" u WHERE u.id = ANY($1)",
+            "SELECT u.user_id AS id, u.role::text AS role, u.status::text AS status, u.\"batchId\", \
+             EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id = $2 AND b.technical_staff_id = u.user_id) AS \"coordinatesSenderBatch\", \
+             EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id = u.\"batchId\" AND b.technical_staff_id = $3) AS \"actorCoordinatesRecipientBatch\" \
+             FROM \"User\" u WHERE u.user_id = ANY($1)",
         )
         .bind(recipient_ids)
         .bind(sender_batch_id)
@@ -407,7 +407,7 @@ impl<'a> ActorScope<'a> {
                 return Ok(true);
             }
             let in_inspection = sqlx::query(
-                "SELECT 1 FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.id=ii.\"inspectionId\" JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE ii.\"photoKey\"=$1 AND (($3='SUPERADMIN') OR ($3='ADMIN' AND r.\"assignedAdminId\"=$2) OR ($3='STUDENT' AND (r.\"assignedStudentId\"=$2 OR i.\"inspectorId\"=$2))) LIMIT 1",
+                "SELECT 1 FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.inspection_id=ii.\"inspectionId\" JOIN \"LabRoom\" r ON r.lab_room_id=i.\"roomId\" WHERE ii.\"photoKey\"=$1 AND (($3='SUPERADMIN') OR ($3='ADMIN' AND r.\"assignedAdminId\"=$2) OR ($3='STUDENT' AND (r.\"assignedStudentId\"=$2 OR i.\"inspectorId\"=$2))) LIMIT 1",
             )
             .bind(key)
             .bind(self.user_id)
@@ -418,7 +418,7 @@ impl<'a> ActorScope<'a> {
                 return Ok(true);
             }
             let in_self_task = sqlx::query(
-                "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE t.origin='UNASSIGNED' AND (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+                "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.task_assignment_id=ts.\"assignmentId\" JOIN \"Task\" t ON t.task_id=ta.\"taskId\" WHERE t.origin='UNASSIGNED' AND (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.task_id AND teammate.\"studentId\"=$2) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.user_id=ta.\"studentId\" AND b.technical_staff_id=$2) OR $3='SUPERADMIN') LIMIT 1",
             )
             .bind(key)
             .bind(self.user_id)
@@ -430,7 +430,7 @@ impl<'a> ActorScope<'a> {
 
         if key.starts_with("attendance/") {
             let row = sqlx::query(
-                "SELECT 1 FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE (a.\"photoInKey\"=$1 OR a.\"photoOutKey\"=$1) AND (($3='SUPERADMIN') OR ($3='ADMIN' AND b.\"coordinatorId\"=$2) OR ($3='STUDENT' AND a.\"studentId\"=$2)) LIMIT 1",
+                "SELECT 1 FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE (a.\"photoInKey\"=$1 OR a.\"photoOutKey\"=$1) AND (($3='SUPERADMIN') OR ($3='ADMIN' AND b.technical_staff_id=$2) OR ($3='STUDENT' AND a.\"studentId\"=$2)) LIMIT 1",
             )
             .bind(key)
             .bind(self.user_id)
@@ -442,7 +442,7 @@ impl<'a> ActorScope<'a> {
 
         if key.starts_with("tasks/") {
             let row = sqlx::query(
-                "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.id=ts.\"assignmentId\" JOIN \"Task\" t ON t.id=ta.\"taskId\" WHERE (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.id AND teammate.\"studentId\"=$2)) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=ta.\"studentId\" AND b.\"coordinatorId\"=$2) OR $3='SUPERADMIN') LIMIT 1",
+                "SELECT 1 FROM \"TaskSubmission\" ts JOIN \"TaskAssignment\" ta ON ta.task_assignment_id=ts.\"assignmentId\" JOIN \"Task\" t ON t.task_id=ta.\"taskId\" WHERE (ts.\"attachmentKeys\" @> jsonb_build_array($1::text) OR ts.\"attachmentKeys\" @> jsonb_build_array(jsonb_build_object('key', $1::text))) AND (ta.\"studentId\"=$2 OR t.\"createdById\"=$2 OR (t.origin='UNASSIGNED' AND EXISTS (SELECT 1 FROM \"TaskAssignment\" teammate WHERE teammate.\"taskId\"=t.task_id AND teammate.\"studentId\"=$2)) OR EXISTS (SELECT 1 FROM \"User\" u JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.user_id=ta.\"studentId\" AND b.technical_staff_id=$2) OR $3='SUPERADMIN') LIMIT 1",
             )
             .bind(key)
             .bind(self.user_id)
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn role_gates_and_coordinator_id_enforce_least_privilege() {
+    fn role_gates_and_technical_staff_id_enforce_least_privilege() {
         let stu_sess = session("stu-1", "STUDENT", Some("b-1"));
         let adm_sess = session("adm-1", "ADMIN", None);
         let sa_sess = session("sa-1", "SUPERADMIN", None);
@@ -492,16 +492,16 @@ mod tests {
         assert!(stu.require_student().is_ok());
         assert!(stu.require_staff().is_err());
         assert!(stu.require_superadmin().is_err());
-        assert_eq!(stu.coordinator_id(), None);
+        assert_eq!(stu.technical_staff_id(), None);
 
         assert!(adm.require_staff().is_ok());
         assert!(adm.require_student().is_err());
         assert!(adm.require_superadmin().is_err());
-        assert_eq!(adm.coordinator_id(), Some("adm-1"));
+        assert_eq!(adm.technical_staff_id(), Some("adm-1"));
 
         assert!(sa.require_staff().is_ok());
         assert!(sa.require_superadmin().is_ok());
-        assert_eq!(sa.coordinator_id(), None);
+        assert_eq!(sa.technical_staff_id(), None);
     }
 
     #[test]
@@ -532,12 +532,12 @@ mod tests {
         let stu = ActorScope::from_session(&stu_sess).unwrap();
         let sa = ActorScope::from_session(&sa_sess).unwrap();
 
-        // System Owner can inspect, is assigned, and can review any room
+        // Technical Head can inspect, is assigned, and can review any room
         assert!(sa.can_inspect_room(None, None, false, false));
         assert!(sa.is_assigned_to_room(None, None));
         assert!(sa.can_review_inspection(None));
 
-        // Coordinator can inspect/review only assigned rooms; open policy does not grant other rooms
+        // Technical Staff can inspect/review only assigned rooms; open policy does not grant other rooms
         assert!(adm.can_inspect_room(Some("adm-1"), None, true, false));
         assert!(!adm.can_inspect_room(Some("adm-2"), None, true, true));
         assert!(adm.is_assigned_to_room(Some("adm-1"), None));
@@ -555,20 +555,22 @@ mod tests {
         assert!(!stu.can_review_inspection(None));
 
         // Batch coordination gate
-        assert!(sa.can_coordinate_batch("adm-1").is_ok());
-        assert!(adm.can_coordinate_batch("adm-1").is_ok());
+        assert!(sa.can_manage_batch(Some("adm-1")).is_ok());
+        assert!(sa.can_manage_batch(None).is_ok());
+        assert!(matches!(adm.can_manage_batch(None), Err(AppError::Forbidden)));
+        assert!(adm.can_manage_batch(Some("adm-1")).is_ok());
         assert!(matches!(
-            adm.can_coordinate_batch("adm-2"),
+            adm.can_manage_batch(Some("adm-2")),
             Err(AppError::Forbidden)
         ));
         assert!(matches!(
-            stu.can_coordinate_batch("adm-1"),
+            stu.can_manage_batch(Some("adm-1")),
             Err(AppError::Forbidden)
         ));
     }
 
     #[tokio::test]
-    async fn sql_scope_enforces_coordinator_and_evidence_isolation() {
+    async fn sql_scope_enforces_staff_and_evidence_isolation() {
         let _ = dotenvy::from_filename("../.env");
         let _ = dotenvy::dotenv();
         let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
@@ -604,7 +606,7 @@ mod tests {
             (&sa, "SUPERADMIN"),
         ] {
             sqlx::query(
-                "INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"updatedAt\") VALUES ($1,$2,'hash',$1,$3::\"Role\",'ACTIVE',NOW())",
+                "INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"updatedAt\") VALUES ($1,$2,'hash',$1,$3::\"Role\",'ACTIVE',NOW())",
             )
             .bind(id)
             .bind(format!("{id}@test.local"))
@@ -615,7 +617,7 @@ mod tests {
         }
 
         sqlx::query(
-            "INSERT INTO \"Batch\" (id,name,section,\"academicYear\",\"coordinatorId\",\"updatedAt\") VALUES ($1,$2,'A','2026-2027',$3,NOW())",
+            "INSERT INTO \"Batch\" (batch_id,name,section,\"academicYear\",technical_staff_id,\"updatedAt\") VALUES ($1,$2,'A','2026-2027',$3,NOW())",
         )
         .bind(&batch1)
         .bind(format!("Batch-{tag}"))
@@ -624,7 +626,7 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::query("UPDATE \"User\" SET \"batchId\"=$1 WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET \"batchId\"=$1 WHERE user_id=$2")
             .bind(&batch1)
             .bind(&stu1)
             .execute(&mut *tx)
@@ -632,7 +634,7 @@ mod tests {
             .unwrap();
 
         sqlx::query(
-            "INSERT INTO \"LabRoom\" (id,name,building,\"assignedAdminId\") VALUES ($1,$2,'Main',$3)",
+            "INSERT INTO \"LabRoom\" (lab_room_id,name,building,\"assignedAdminId\") VALUES ($1,$2,'Main',$3)",
         )
         .bind(&room1)
         .bind(format!("Room-{tag}"))
@@ -641,7 +643,7 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::query("INSERT INTO \"ComputerUnit\" (id,\"roomId\",\"unitCode\") VALUES ($1,$2,'PC-01')")
+        sqlx::query("INSERT INTO \"ComputerUnit\" (computer_unit_id,\"roomId\",\"unitCode\") VALUES ($1,$2,'PC-01')")
             .bind(&unit1)
             .bind(&room1)
             .execute(&mut *tx)
@@ -649,7 +651,7 @@ mod tests {
             .unwrap();
 
         let insp_photo = format!("uploads/other-{tag}/insp.jpg");
-        sqlx::query("INSERT INTO \"Inspection\" (id,\"roomId\",\"inspectorId\") VALUES ($1,$2,$3)")
+        sqlx::query("INSERT INTO \"Inspection\" (inspection_id,\"roomId\",\"inspectorId\") VALUES ($1,$2,$3)")
             .bind(&insp1)
             .bind(&room1)
             .bind(&stu1)
@@ -657,7 +659,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO \"InspectionItem\" (id,\"inspectionId\",\"unitId\",condition,\"photoKey\") VALUES ($1,$2,$3,'FUNCTIONING',$4)",
+            "INSERT INTO \"InspectionItem\" (inspection_item_id,\"inspectionId\",\"unitId\",condition,\"photoKey\") VALUES ($1,$2,$3,'FUNCTIONING',$4)",
         )
         .bind(format!("scope-item-{tag}"))
         .bind(&insp1)
@@ -669,7 +671,7 @@ mod tests {
 
         let att_photo = format!("attendance/{tag}.jpg");
         sqlx::query(
-            "INSERT INTO \"AttendanceLog\" (id,\"studentId\",\"batchId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"updatedAt\") VALUES ($1,$2,$3,NOW(),NOW(),$4,NOW())",
+            "INSERT INTO \"AttendanceLog\" (attendance_log_id,\"studentId\",\"batchId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"updatedAt\") VALUES ($1,$2,$3,NOW(),NOW(),$4,NOW())",
         )
         .bind(&att1)
         .bind(&stu1)
@@ -681,7 +683,7 @@ mod tests {
 
         let task_key = format!("tasks/{tag}.pdf");
         sqlx::query(
-            "INSERT INTO \"Task\" (id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'T','I','UNASSIGNED',NOW(),$2,$3,NOW())",
+            "INSERT INTO \"Task\" (task_id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'T','I','UNASSIGNED',NOW(),$2,$3,NOW())",
         )
         .bind(&task1)
         .bind(&batch1)
@@ -690,7 +692,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO \"TaskAssignment\" (id,\"taskId\",\"studentId\",\"updatedAt\") VALUES ($1,$2,$3,NOW())",
+            "INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",\"updatedAt\") VALUES ($1,$2,$3,NOW())",
         )
         .bind(&assign1)
         .bind(&task1)
@@ -699,7 +701,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO \"TaskSubmission\" (id,\"assignmentId\",summary,\"attachmentKeys\") VALUES ($1,$2,'done',jsonb_build_array($3::text))",
+            "INSERT INTO \"TaskSubmission\" (task_submission_id,\"assignmentId\",summary,\"attachmentKeys\") VALUES ($1,$2,'done',jsonb_build_array($3::text))",
         )
         .bind(format!("scope-sub-{tag}"))
         .bind(&assign1)
@@ -709,19 +711,19 @@ mod tests {
         .unwrap();
 
         let msg_key = format!("uploads/sender-{tag}/msg.png");
-        sqlx::query("INSERT INTO \"Conversation\" (id,type,\"updatedAt\") VALUES ($1,'DIRECT',NOW())")
+        sqlx::query("INSERT INTO \"Conversation\" (conversation_id,type,\"updatedAt\") VALUES ($1,'DIRECT',NOW())")
             .bind(&conv1)
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO \"ConversationMember\" (id,\"conversationId\",\"userId\") VALUES ($1,$2,$3)")
+        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\") VALUES ($1,$2,$3)")
             .bind(format!("scope-cm-{tag}"))
             .bind(&conv1)
             .bind(&stu1)
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO \"Message\" (id,\"conversationId\",\"senderId\",body,\"attachmentKey\") VALUES ($1,$2,$3,'hi',$4)")
+        sqlx::query("INSERT INTO \"Message\" (message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\") VALUES ($1,$2,$3,'hi',$4)")
             .bind(format!("scope-msg-{tag}"))
             .bind(&conv1)
             .bind(&stu1)
@@ -766,14 +768,14 @@ mod tests {
         assert!(!a_s2.can_read_evidence_conn(&mut tx, &task_key).await.unwrap());
         assert!(a_sa.can_read_evidence_conn(&mut tx, &task_key).await.unwrap());
 
-        // Direct-message recipient scope (Coordinator, Student, System Owner)
-        // Coordinator 1 can message in-scope Student 1, other Coordinators, and System Owner,
-        // but NOT out-of-scope Student 2 (no batch) or a student in another Coordinator's batch.
+        // Direct-message recipient scope (Technical Staff, Student, Technical Head)
+        // Technical Staff 1 can message in-scope Student 1, other Technical Staff members, and Technical Head,
+        // but NOT out-of-scope Student 2 (no batch) or a student in another Technical Staff's batch.
         let batch2 = format!("scope-batch2-{tag}");
         let stu3 = format!("scope-stu3-{tag}");
         let stu4 = format!("scope-stu4-{tag}");
         sqlx::query(
-            "INSERT INTO \"Batch\" (id,name,section,\"academicYear\",\"coordinatorId\",\"updatedAt\") VALUES ($1,$2,'B','2026-2027',$3,NOW())",
+            "INSERT INTO \"Batch\" (batch_id,name,section,\"academicYear\",technical_staff_id,\"updatedAt\") VALUES ($1,$2,'B','2026-2027',$3,NOW())",
         )
         .bind(&batch2)
         .bind(format!("Batch2-{tag}"))
@@ -784,7 +786,7 @@ mod tests {
         for id in [&stu3, &stu4] {
             let bid = if id == &stu3 { &batch2 } else { &batch1 };
             sqlx::query(
-                "INSERT INTO \"User\" (id,email,\"passwordHash\",\"fullName\",role,status,\"batchId\",\"updatedAt\") VALUES ($1,$2,'hash',$1,'STUDENT'::\"Role\",'ACTIVE',$3,NOW())",
+                "INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"batchId\",\"updatedAt\") VALUES ($1,$2,'hash',$1,'STUDENT'::\"Role\",'ACTIVE',$3,NOW())",
             )
             .bind(id)
             .bind(format!("{id}@test.local"))
@@ -839,7 +841,7 @@ mod tests {
         let room2 = format!("scope-room2-{tag}");
         let insp2 = format!("scope-insp2-{tag}");
         sqlx::query(
-            "INSERT INTO \"LabRoom\" (id,name,building,\"assignedAdminId\",\"assignedStudentId\") VALUES ($1,$2,'Main',$3,$4)",
+            "INSERT INTO \"LabRoom\" (lab_room_id,name,building,\"assignedAdminId\",\"assignedStudentId\") VALUES ($1,$2,'Main',$3,$4)",
         )
         .bind(&room2)
         .bind(format!("Room2-{tag}"))
@@ -848,7 +850,7 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO \"Inspection\" (id,\"roomId\",\"inspectorId\") VALUES ($1,$2,$3)")
+        sqlx::query("INSERT INTO \"Inspection\" (inspection_id,\"roomId\",\"inspectorId\") VALUES ($1,$2,$3)")
             .bind(&insp2)
             .bind(&room2)
             .bind(&stu2)
@@ -858,7 +860,7 @@ mod tests {
 
         let count_for = |actor: &ActorScope<'_>, allow_open: bool| {
             let mut qb = QueryBuilder::new(
-                "SELECT COUNT(*) FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE i.id IN (",
+                "SELECT COUNT(*) FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id=i.\"roomId\" WHERE i.inspection_id IN (",
             );
             qb.push_bind(insp1.clone())
                 .push(", ")
@@ -897,7 +899,7 @@ mod tests {
         let task_assigned_c2 = format!("scope-task-c2-{tag}");
         let task_unassigned_b2 = format!("scope-task-b2-{tag}");
         sqlx::query(
-            "INSERT INTO \"Task\" (id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'C2','I','ASSIGNED',NOW(),$2,$3,NOW())",
+            "INSERT INTO \"Task\" (task_id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'C2','I','ASSIGNED',NOW(),$2,$3,NOW())",
         )
         .bind(&task_assigned_c2)
         .bind(&batch2)
@@ -906,7 +908,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO \"Task\" (id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'B2','I','UNASSIGNED',NOW(),$2,$3,NOW())",
+            "INSERT INTO \"Task\" (task_id,title,instructions,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'B2','I','UNASSIGNED',NOW(),$2,$3,NOW())",
         )
         .bind(&task_unassigned_b2)
         .bind(&batch2)
@@ -916,7 +918,7 @@ mod tests {
         .unwrap();
 
         let task_count_for = |actor: &ActorScope<'_>| {
-            let mut qb = QueryBuilder::new("SELECT COUNT(*) FROM \"Task\" t WHERE t.id IN (");
+            let mut qb = QueryBuilder::new("SELECT COUNT(*) FROM \"Task\" t WHERE t.task_id IN (");
             qb.push_bind(task1.clone())
                 .push(", ")
                 .push_bind(task_assigned_c2.clone())
@@ -1032,15 +1034,15 @@ mod tests {
 
         assert_eq!(
             a_c1.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
-            (stu1.clone(), coord1.clone())
+            (stu1.clone(), Some(coord1.clone()))
         );
         assert_eq!(
             a_s1.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
-            (stu1.clone(), coord1.clone())
+            (stu1.clone(), Some(coord1.clone()))
         );
         assert_eq!(
             a_sa.can_access_attendance_conn(&mut tx, &att1).await.unwrap(),
-            (stu1.clone(), coord1.clone())
+            (stu1.clone(), Some(coord1.clone()))
         );
         assert!(matches!(
             a_c2.can_access_attendance_conn(&mut tx, &att1).await,

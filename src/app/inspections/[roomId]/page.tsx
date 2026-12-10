@@ -408,7 +408,7 @@ export default function RoomChecklistPage() {
         return;
       }
       toast.success(
-        "Inspection submitted — condition records kept for coordinator review."
+        "Inspection submitted — condition records kept for Technical Staff review."
       );
       clearDraft();
       setUndoStack([]);
@@ -537,7 +537,7 @@ export default function RoomChecklistPage() {
               <CheckCircle2 />
               <AlertTitle>Inspection submitted</AlertTitle>
               <AlertDescription>
-                The room condition record was logged and routed for coordinator review.
+                The room condition record was logged and routed for Technical Staff review.
               </AlertDescription>
             </Alert>
             <div className="flex flex-wrap gap-2">

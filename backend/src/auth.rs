@@ -17,6 +17,25 @@ pub const SESSION_AUDIENCE: &str = "techtracker-web";
 pub const DUMMY_PASSWORD_HASH: &str =
     "$2y$12$AD4qmcLLOT033CTB0yhn.OcaboePeFVYqUX2NBUvUUe0HlvKEU39u";
 
+pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
+    let expires = if max_age == 0 {
+        "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+    } else {
+        ""
+    };
+    format!(
+        "techtracker_session={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}{}",
+        token,
+        max_age,
+        expires,
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+pub(crate) fn secure_cookie(config: &Config) -> bool {
+    config.is_prod() || config.app_url.starts_with("https://")
+}
+
 #[derive(Clone, Copy)]
 struct IpNetwork {
     address: IpAddr,
