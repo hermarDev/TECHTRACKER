@@ -72,7 +72,7 @@ async fn has_conversation_access(
     user_id: &str,
 ) -> Result<bool> {
     let query = format!(
-        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.id=$2 WHERE c.id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
+        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$2 WHERE c.conversation_id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
     );
     Ok(sqlx::query_scalar(&query)
         .bind(conversation_id)
