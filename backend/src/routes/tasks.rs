@@ -2,28 +2,17 @@ use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{read_field_capped, AllowedMedia, EvidenceStorage, MAX_UPLOAD_BYTES};
+use crate::tasks::{self, TasksQuery};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{QueryBuilder, Row};
+use sqlx::Row;
 use uuid::Uuid;
-
-#[derive(Deserialize, Default)]
-struct TasksQuery {
-    page: Option<i64>,
-    #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
-    search: Option<String>,
-    status: Option<String>,
-    #[serde(rename = "activeOnly")]
-    active_only: Option<bool>,
-    origin: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct TaskTemplateInput {
@@ -39,14 +28,6 @@ async fn on_duty_today(db: &sqlx::PgPool, student_id: &str) -> Result<bool> {
         .await?)
 }
 
-const TASK_STATUSES: [&str; 5] = [
-    "ASSIGNED",
-    "IN_PROGRESS",
-    "SUBMITTED",
-    "RETURNED",
-    "ACCEPTED",
-];
-
 const MAX_TASK_ATTACHMENTS: usize = 5;
 const TASK_UPLOAD_BODY_LIMIT_BYTES: usize = 27 * 1024 * 1024;
 
@@ -57,20 +38,6 @@ fn ensure_task_attachment_capacity(uploads: &[(Vec<u8>, &'static str)]) -> Resul
         ));
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-struct TaskCreateInput {
-    title: String,
-    instructions: String,
-    category: Option<String>,
-    #[serde(rename = "targetLab")]
-    target_lab: Option<String>,
-    #[serde(rename = "targetUnits")]
-    target_units: Option<String>,
-    deadline: String,
-    #[serde(rename = "studentIds")]
-    student_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -613,295 +580,35 @@ async fn confirm_self_task(
     Ok(Json(json!({"assignment": assignment_json(&assignment)?})).into_response())
 }
 
+#[derive(Serialize)]
+struct TaskResponse<T> {
+    task: T,
+}
+
 async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
-    Query(q): Query<TasksQuery>,
-) -> Result<Json<serde_json::Value>> {
-    let scope = auth.scope()?;
-    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
-    let search = q.search.as_deref().unwrap_or_default().trim().to_string();
-    // Status lives on the assignment, not the task; ignore unknown values instead of failing the query.
-    let status = match q.status.as_deref() {
-        Some(s) if TASK_STATUSES.contains(&s) => s.to_string(),
-        _ => String::new(),
-    };
-    let active_only = q.status.is_none() && q.active_only == Some(true);
-    let overdue = q.status.as_deref() == Some("OVERDUE");
-    let origin = match q.origin.as_deref() {
-        Some("ASSIGNED") => Some("ASSIGNED"),
-        Some("UNASSIGNED") => Some("UNASSIGNED"),
-        Some(_) => return Err(AppError::BadRequest("Invalid task origin.".into())),
-        None => None,
-    };
-
-    let mut count_query = QueryBuilder::new("SELECT COUNT(*) as c FROM \"Task\" t WHERE TRUE");
-    let mut data_query = QueryBuilder::new(
-        "SELECT t.task_id AS id,t.title,t.instructions,t.category,t.origin,t.\"targetLab\",t.\"targetUnits\",t.deadline::timestamptz,t.\"batchId\",t.\"createdById\",t.\"createdAt\"::timestamptz,t.\"updatedAt\"::timestamptz FROM \"Task\" t WHERE TRUE",
-    );
-    if !status.is_empty() || active_only || overdue {
-        for query in [&mut count_query, &mut data_query] {
-            query.push(
-                " AND EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"taskId\"=t.task_id",
-            );
-            if scope.role == crate::scope::Role::Student {
-                query.push(" AND ta.\"studentId\"=").push_bind(&auth.0.sub);
-            }
-            if overdue {
-                // Overdue is a derived queue: past deadline with an assignment
-                // still awaiting work/review. Student scope must apply to the
-                // same assignment row, not merely any assignment on the task.
-                query.push(" AND ta.status::text IN ('ASSIGNED', 'IN_PROGRESS', 'RETURNED')");
-            } else if !status.is_empty() {
-                query.push(" AND ta.status::text=").push_bind(&status);
-            } else if active_only {
-                query.push(" AND ta.status::text IN ('ASSIGNED', 'IN_PROGRESS', 'RETURNED')");
-            }
-            query.push(")");
-            if overdue {
-                query.push(" AND t.deadline < NOW()");
-            }
-        }
-    }
-    scope.push_task_scope(&mut count_query, "t");
-    scope.push_task_scope(&mut data_query, "t");
-    if let Some(origin) = origin {
-        count_query.push(" AND t.origin=").push_bind(origin);
-        data_query.push(" AND t.origin=").push_bind(origin);
-    }
-    if !search.is_empty() {
-        let pattern = super::like_pattern(&search);
-        count_query
-            .push(" AND t.title ILIKE ")
-            .push_bind(pattern.clone())
-            .push(" ESCAPE '!' ");
-        data_query
-            .push(" AND t.title ILIKE ")
-            .push_bind(pattern.clone())
-            .push(" ESCAPE '!' ");
-    }
-
-    let total: i64 = count_query
-        .build()
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")?;
-
-    let rows = data_query
-        .push(" ORDER BY t.\"createdAt\" DESC LIMIT ")
-        .push_bind(page_size)
-        .push(" OFFSET ")
-        .push_bind(skip)
-        .build()
-        .fetch_all(&state.db)
-        .await?;
-
-    let task_ids: Vec<String> = rows
-        .iter()
-        .map(|r| r.try_get::<String, _>("id"))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut assigns_by_task: std::collections::HashMap<String, Vec<serde_json::Value>> =
-        std::collections::HashMap::new();
-    if !task_ids.is_empty() {
-        let assigns = if auth.0.role == "STUDENT" {
-            sqlx::query("SELECT ta.task_assignment_id AS id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz, u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON ta.\"studentId\"=u.user_id WHERE ta.\"taskId\" = ANY($1) AND ta.\"studentId\"=$2")
-                .bind(&task_ids).bind(&auth.0.sub).fetch_all(&state.db).await?
-        } else {
-            sqlx::query("SELECT ta.task_assignment_id AS id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz, u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON ta.\"studentId\"=u.user_id WHERE ta.\"taskId\" = ANY($1)")
-                .bind(&task_ids).fetch_all(&state.db).await?
-        };
-        for a in assigns {
-            let tid: String = a.try_get("taskId")?;
-            assigns_by_task
-                .entry(tid)
-                .or_default()
-                .push(assignment_with_student_json(&a)?);
-        }
-    }
-
-    let mut items = Vec::with_capacity(rows.len());
-    for r in rows {
-        let task_id: String = r.try_get("id")?;
-        let assignments = assigns_by_task.remove(&task_id).unwrap_or_default();
-        let mut item = task_row_json(&r)?;
-        item["assignments"] = json!(assignments);
-        items.push(item);
-    }
-
-    Ok(Json(
-        json!({"items": items, "total": total, "page": page, "pageSize": page_size}),
-    ))
+    Query(query): Query<TasksQuery>,
+) -> Result<Json<tasks::TaskListPage>> {
+    Ok(Json(tasks::list(&state.db, &auth.scope()?, query).await?))
 }
 
 async fn create(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
-) -> Result<axum::response::Response> {
-    let scope = auth.scope()?;
-    scope.require_staff()?;
-    let input: TaskCreateInput = serde_json::from_value(body)
-        .map_err(|_| AppError::BadRequest("Invalid task assignment.".into()))?;
-    if input.title.trim().is_empty() || input.title.len() > 160 {
-        return Err(AppError::BadRequest("Invalid task assignment.".into()));
-    }
-    if input.instructions.trim().is_empty() || input.instructions.trim().len() > 10000 {
-        return Err(AppError::BadRequest("Invalid task assignment.".into()));
-    }
-    if input.student_ids.is_empty() {
-        return Err(AppError::BadRequest("Invalid task assignment.".into()));
-    }
-    if input
-        .category
-        .as_deref()
-        .is_some_and(|value| value.trim().is_empty() || value.trim().chars().count() > 80)
-        || input
-            .target_lab
-            .as_deref()
-            .is_some_and(|value| value.trim().chars().count() > 120)
-        || input
-            .target_units
-            .as_deref()
-            .is_some_and(|value| value.trim().chars().count() > 500)
-    {
-        return Err(AppError::BadRequest("Invalid task assignment.".into()));
-    }
-    let deadline = chrono::DateTime::parse_from_rfc3339(&input.deadline)
-        .map_err(|_| AppError::BadRequest("Invalid task assignment.".into()))?;
-
-    // validate students in scope with one query, not one per student
-    let mut conn = state.db.acquire().await?;
-    scope
-        .ensure_task_assignees_in_scope(&mut conn, &input.student_ids)
-        .await?;
-    drop(conn);
-    let valid_ids = &input.student_ids;
-
-    let task_id = Uuid::new_v4().to_string();
-    let category = input
-        .category
-        .map(|value| value.trim().to_string())
-        .unwrap_or_else(|| "General Technical".to_string());
-    let target_lab = input.target_lab.as_deref().map(str::trim);
-    let target_units = input.target_units.as_deref().map(str::trim);
-    // transaction: create task, assignments, notifications
-    let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO \"Task\" (task_id,title,instructions,category,\"targetLab\",\"targetUnits\",deadline,\"createdById\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())")
-        .bind(&task_id).bind(input.title.trim()).bind(input.instructions.trim()).bind(&category)
-        .bind(target_lab).bind(target_units).bind(deadline.with_timezone(&Utc))
-        .bind(&auth.0.sub).execute(&mut *tx).await?;
-    for sid in valid_ids {
-        sqlx::query("INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,'ASSIGNED',NOW(),NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&task_id).bind(sid).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ASSIGNMENT','New task assigned',$3,$4,false,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(sid).bind(input.title.trim()).bind(format!("/tasks/{}", task_id)).execute(&mut *tx).await?;
-    }
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "TASK_ASSIGNED",
-        "Task",
-        &task_id,
-        json!({"assignmentCount": valid_ids.len()}),
-    )
-    .await?;
-    tx.commit().await?;
-
-    let task_row = sqlx::query("SELECT task_id AS id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE task_id=$1")
-        .bind(&task_id).fetch_one(&state.db).await?;
-    let task = task_row_json(&task_row)?;
-    Ok((StatusCode::CREATED, Json(json!({"task": task}))).into_response())
+) -> Result<(StatusCode, Json<TaskResponse<tasks::TaskRecord>>)> {
+    let task = tasks::create(&state.db, &auth.scope()?, body).await?;
+    Ok((StatusCode::CREATED, Json(TaskResponse { task })))
 }
 
 async fn get_one(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>> {
-    let scope = auth.scope()?;
-    let task = sqlx::query("SELECT task_id AS id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE task_id=$1")
-        .bind(&id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-    let created_by: String = task.try_get("createdById")?;
-    if scope.role == crate::scope::Role::Admin {
-        let origin: String = task.try_get("origin")?;
-        let batch_id: Option<String> = task.try_get("batchId")?;
-        let mut conn = state.db.acquire().await?;
-        if !scope
-            .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
-            .await?
-        {
-            return Err(AppError::NotFound);
-        }
-    }
-    // assignments with student, submissions, remarks
-    let mut query = sqlx::QueryBuilder::new("SELECT ta.task_assignment_id AS id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz, u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON ta.\"studentId\"=u.user_id WHERE ta.\"taskId\"=");
-    query.push_bind(&id);
-    if auth.0.role == "STUDENT" {
-        query.push(" AND ta.\"studentId\"=").push_bind(&auth.0.sub);
-    }
-    let assigns = query.build().fetch_all(&state.db).await?;
-    if assigns.is_empty() {
-        return Err(AppError::NotFound);
-    }
-
-    let assignment_ids: Vec<String> = assigns
-        .iter()
-        .map(|a| a.try_get::<String, _>("id"))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut remarks_by_assign: std::collections::HashMap<String, Vec<serde_json::Value>> =
-        std::collections::HashMap::new();
-    let mut subs_by_assign: std::collections::HashMap<String, Vec<serde_json::Value>> =
-        std::collections::HashMap::new();
-    if !assignment_ids.is_empty() {
-        let mut query = sqlx::QueryBuilder::new("SELECT tr.task_remark_id AS id,tr.\"assignmentId\",tr.\"authorId\",tr.visibility::text,tr.body,tr.\"createdAt\"::timestamptz,u.\"fullName\" AS \"authorFullName\" FROM \"TaskRemark\" tr LEFT JOIN \"User\" u ON u.user_id=tr.\"authorId\" WHERE tr.\"assignmentId\" = ANY(");
-        query.push_bind(&assignment_ids).push(")");
-        if auth.0.role == "STUDENT" {
-            query.push(" AND tr.visibility::text='STUDENT_VISIBLE'");
-        }
-        query.push(" ORDER BY tr.\"createdAt\"::timestamptz ASC");
-        for rm in query.build().fetch_all(&state.db).await? {
-            let aid: String = rm.try_get("assignmentId")?;
-            let author_id: String = rm.try_get("authorId")?;
-            remarks_by_assign.entry(aid.clone()).or_default().push(json!({
-                "id": rm.try_get::<String, _>("id")?,
-                "assignmentId": aid,
-                "authorId": author_id,
-                "author": {
-                    "id": author_id,
-                    "fullName": rm.try_get::<Option<String>, _>("authorFullName")?.unwrap_or_else(|| "Technical Staff".to_string()),
-                },
-                "visibility": rm.try_get::<String, _>("visibility")?,
-                "body": rm.try_get::<String, _>("body")?,
-                "createdAt": rm.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
-            }));
-        }
-        for s in sqlx::query("SELECT task_submission_id AS id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE \"assignmentId\" = ANY($1) ORDER BY version DESC")
-            .bind(&assignment_ids).fetch_all(&state.db).await?
-        {
-            let aid: String = s.try_get("assignmentId")?;
-            subs_by_assign.entry(aid.clone()).or_default().push(json!({
-                "id": s.try_get::<String, _>("id")?,
-                "assignmentId": aid,
-                "version": s.try_get::<i32, _>("version")?,
-                "summary": s.try_get::<String, _>("summary")?,
-                "attachmentKeys": s.try_get::<serde_json::Value, _>("attachmentKeys")?,
-                "submittedAt": s.try_get::<chrono::DateTime<Utc>, _>("submittedAt")?.to_rfc3339(),
-            }));
-        }
-    }
-
-    let mut assignments = Vec::with_capacity(assigns.len());
-    for a in assigns {
-        let aid: String = a.try_get("id")?;
-        let mut assignment = assignment_with_student_json(&a)?;
-        assignment["submissions"] = json!(subs_by_assign.remove(&aid).unwrap_or_default());
-        assignment["remarks"] = json!(remarks_by_assign.remove(&aid).unwrap_or_default());
-        assignments.push(assignment);
-    }
-
-    let mut task_json = task_row_json(&task)?;
-    task_json["assignments"] = json!(assignments);
-    Ok(Json(json!({"task": task_json})))
+) -> Result<Json<TaskResponse<tasks::TaskDetailRecord>>> {
+    let task = tasks::get_one(&state.db, &auth.scope()?, &id).await?;
+    Ok(Json(TaskResponse { task }))
 }
 
 async fn start(
