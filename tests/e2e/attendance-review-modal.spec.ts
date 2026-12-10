@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const ADMIN = {
   id: "qa-admin",
-  fullName: "QA Coordinator",
+  fullName: "QA Technical Staff",
   email: "coordinator@aclc-mandaue.edu.ph",
   role: "ADMIN",
 };

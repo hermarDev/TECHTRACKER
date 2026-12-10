@@ -27,14 +27,30 @@ describe("WorkspaceSession gate evaluation", () => {
     expect(evaluateSessionGate("/student", null)).toEqual({ kind: "loading" });
   });
 
+  it("loads the session and redirects on a signed-out records reload", () => {
+    expect(evaluateSessionGate("/records", null)).toEqual({ kind: "loading" });
+    expect(evaluateSessionGate("/records", { ok: false, status: 401, error: "Session expired." }))
+      .toEqual({ kind: "redirect", to: INACTIVE_SESSION_PATH });
+    expect(evaluateSessionGate("/records", { ok: true, user: activeUser }))
+      .toEqual({ kind: "ready", user: activeUser });
+  });
+
   it("handles unauthenticated, forced password change, inactive, and ready states", () => {
     expect(
       evaluateSessionGate("/admin/logs", {
         ok: false,
+        status: 500,
+        error: "Session could not be verified.",
+      }),
+    ).toEqual({ kind: "unauthenticated", error: "Session could not be verified." });
+
+    expect(
+      evaluateSessionGate("/admin/attendance", {
+        ok: false,
         status: 401,
         error: "Session expired.",
       }),
-    ).toEqual({ kind: "unauthenticated", error: "Session expired." });
+    ).toEqual({ kind: "redirect", to: INACTIVE_SESSION_PATH });
 
     expect(
       evaluateSessionGate("/student", {

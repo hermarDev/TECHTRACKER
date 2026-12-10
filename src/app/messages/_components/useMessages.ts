@@ -274,7 +274,7 @@ export function useMessages() {
 
   const selected = conversations.find((c) => c.id === selectedId) ?? null;
   const composer = useDraftForm<{ body: string }>(
-    `techtracker-message-draft-${selectedId ?? "none"}`,
+    `techtracker-message-draft-${me?.id ?? "anonymous"}-${selectedId ?? "none"}`,
     { body: "" },
   );
 

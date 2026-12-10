@@ -1,5 +1,7 @@
 use crate::audit::write_audit_log;
-use crate::auth::{hash_password_async, verify_password_async};
+use crate::auth::{
+    cookie_str, hash_password_async, secure_cookie, verify_password_async, SESSION_MAX_AGE_SECONDS,
+};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -7,7 +9,6 @@ use crate::validation::is_valid_password_length;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -52,6 +53,10 @@ fn can_update_student_details(role: &str, input: &ProfileUpdateInput) -> bool {
     role == "STUDENT" || (input.program.is_none() && input.section.is_none())
 }
 
+fn password_change_cookie(token: &str, config: &crate::config::Config) -> String {
+    cookie_str(token, SESSION_MAX_AGE_SECONDS, secure_cookie(config))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new().route(
         "/api/profile",
@@ -63,25 +68,32 @@ async fn get_profile(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    let row = sqlx::query("SELECT id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz FROM \"User\" WHERE id=$1")
+    let row = sqlx::query("SELECT user_id AS id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz FROM \"User\" WHERE user_id=$1")
         .bind(&auth.0.sub).fetch_optional(&state.db).await?
         .ok_or(AppError::NotFound)?;
-    let user = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "email": row.try_get::<String,_>("email").unwrap_or_default(),
-        "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-        "role": row.try_get::<String,_>("role").unwrap_or_default(),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "studentIdNo": row.try_get::<Option<String>,_>("studentIdNo").unwrap_or(None),
-        "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
-        "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
-        "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "batchId": row.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-        "requiredHours": row.try_get::<f64,_>("requiredHours").unwrap_or(100.0),
-        "mustChangePassword": auth.must_change_password(),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    });
+    let user = profile_row_json(&row, auth.must_change_password())?;
     Ok(Json(json!({"user": user})))
+}
+
+fn profile_row_json(
+    row: &impl super::RowGet,
+    must_change_password: bool,
+) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "email": row.get_str("email")?,
+        "fullName": row.get_str("fullName")?,
+        "role": row.get_str("role")?,
+        "status": row.get_str("status")?,
+        "studentIdNo": row.get_opt_str("studentIdNo")?,
+        "program": row.get_opt_str("program")?,
+        "section": row.get_opt_str("section")?,
+        "phone": row.get_opt_str("phone")?,
+        "batchId": row.get_opt_str("batchId")?,
+        "requiredHours": row.get_f64("requiredHours")?,
+        "mustChangePassword": must_change_password,
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+    }))
 }
 
 async fn update_profile(
@@ -120,7 +132,7 @@ async fn update_profile(
     // Update only provided fields (TS sends undefined for absent keys).
     let mut tx = state.db.begin().await?;
     if let Some(v) = &input.full_name {
-        sqlx::query("UPDATE \"User\" SET \"fullName\"=$1, \"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET \"fullName\"=$1, \"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(v.trim())
             .bind(&auth.0.sub)
             .execute(&mut *tx)
@@ -128,21 +140,21 @@ async fn update_profile(
     }
     if let Some(v) = &input.phone {
         let pv: Option<&str> = if v.is_empty() { None } else { Some(v) };
-        sqlx::query("UPDATE \"User\" SET phone=$1, \"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET phone=$1, \"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(pv)
             .bind(&auth.0.sub)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(v) = &input.program {
-        sqlx::query("UPDATE \"User\" SET program=$1, \"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET program=$1, \"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(v.trim())
             .bind(&auth.0.sub)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(v) = &input.section {
-        sqlx::query("UPDATE \"User\" SET section=$1, \"updatedAt\"=NOW() WHERE id=$2")
+        sqlx::query("UPDATE \"User\" SET section=$1, \"updatedAt\"=NOW() WHERE user_id=$2")
             .bind(v.trim())
             .bind(&auth.0.sub)
             .execute(&mut *tx)
@@ -151,28 +163,29 @@ async fn update_profile(
     tx.commit().await?;
 
     let row =
-        sqlx::query("SELECT id,email,\"fullName\",phone,program,section FROM \"User\" WHERE id=$1")
+        sqlx::query("SELECT user_id AS id,email,\"fullName\",phone,program,section FROM \"User\" WHERE user_id=$1")
             .bind(&auth.0.sub)
             .fetch_one(&state.db)
             .await?;
     let user = json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "email": row.try_get::<String,_>("email").unwrap_or_default(),
-        "fullName": row.try_get::<String,_>("fullName").unwrap_or_default(),
-        "phone": row.try_get::<Option<String>,_>("phone").unwrap_or(None),
-        "program": row.try_get::<Option<String>,_>("program").unwrap_or(None),
-        "section": row.try_get::<Option<String>,_>("section").unwrap_or(None),
+        "id": row.try_get::<String, _>("id")?,
+        "email": row.try_get::<String, _>("email")?,
+        "fullName": row.try_get::<String, _>("fullName")?,
+        "phone": row.try_get::<Option<String>, _>("phone")?,
+        "program": row.try_get::<Option<String>, _>("program")?,
+        "section": row.try_get::<Option<String>, _>("section")?,
     });
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "PROFILE_UPDATED",
         "User",
         &auth.0.sub,
         json!({"fullName": user.get("fullName"), "phone": user.get("phone")}),
-    )
-    .await
-    .ok();
+    ).await,
+        "update profile",
+    );
     Ok(Json(
         json!({"user": user, "message": "Profile updated successfully."}),
     ))
@@ -205,7 +218,7 @@ async fn change_password(
         ));
     }
 
-    let row = sqlx::query("SELECT \"passwordHash\" FROM \"User\" WHERE id=$1")
+    let row = sqlx::query("SELECT \"passwordHash\" FROM \"User\" WHERE user_id=$1")
         .bind(&auth.0.sub)
         .fetch_optional(&state.db)
         .await?
@@ -217,7 +230,7 @@ async fn change_password(
         ));
     }
     let new_hash = hash_password_async(input.new_password).await?;
-    let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2 AND \"tokenVersion\"=$3 RETURNING \"tokenVersion\"")
+    let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE user_id=$2 AND \"tokenVersion\"=$3 RETURNING \"tokenVersion\"")
         .bind(&new_hash)
         .bind(&auth.0.sub)
         .bind(auth.0.token_version)
@@ -228,21 +241,18 @@ async fn change_password(
     let mut refreshed_payload = auth.0.clone();
     refreshed_payload.token_version = token_version;
     let new_token = crate::auth::sign_session_jwt(&state.config, &refreshed_payload)?;
-    let cookie = crate::routes::auth::cookie_str(
-        &new_token,
-        crate::auth::SESSION_MAX_AGE_SECONDS,
-        state.config.is_prod(),
-    );
-    write_audit_log(
+    let cookie = password_change_cookie(&new_token, &state.config);
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&auth.0.sub),
         "AUTH_PASSWORD_CHANGED",
         "User",
         &auth.0.sub,
         json!({"email": auth.0.email, "via": "PROFILE"}),
-    )
-    .await
-    .ok();
+    ).await,
+        "change profile password",
+    );
     let mut response = Json(json!({"message": "Password changed successfully."})).into_response();
     response
         .headers_mut()
@@ -250,10 +260,31 @@ async fn change_password(
     Ok(response)
 }
 
+
 #[cfg(test)]
 mod tests {
-    use super::{can_update_student_details, normalize_ph_phone, ProfileUpdateInput};
+    use super::{
+        can_update_student_details, normalize_ph_phone, password_change_cookie, ProfileUpdateInput,
+    };
     use crate::validation::is_valid_password_length;
+
+    #[test]
+    fn password_change_keeps_the_cookie_secure_over_https_in_development() {
+        let mut config = crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: "https://tracker.example.test".into(),
+            env: "development".into(),
+            mail: None,
+            storage_root: ".storage".into(),
+        };
+        let cookie = super::password_change_cookie("test-token", &config);
+        assert!(cookie.split("; ").any(|part| part == "Secure"));
+
+        config.app_url = "http://localhost:3000".into();
+        let cookie = super::password_change_cookie("test-token", &config);
+        assert!(!cookie.split("; ").any(|part| part == "Secure"));
+    }
 
     #[test]
     fn normalizes_supported_ph_phone_formats() {
@@ -312,5 +343,37 @@ mod tests {
             "ADMIN",
             &ordinary_profile_update
         ));
+    }
+
+    #[test]
+    fn password_change_cookie_secure_flag_matches_env_and_app_url() {
+        let config = |env: &str, app_url: &str| crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: app_url.into(),
+            env: env.into(),
+            mail: None,
+            storage_root: std::path::PathBuf::from(".storage"),
+        };
+        assert!(password_change_cookie(
+            "token",
+            &config("development", "https://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(!password_change_cookie(
+            "token",
+            &config("development", "http://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(password_change_cookie(
+            "token",
+            &config("production", "http://tracker.example.test")
+        )
+        .contains("; Secure"));
+        assert!(password_change_cookie(
+            "token",
+            &config("production", "https://tracker.example.test")
+        )
+        .contains("; Secure"));
     }
 }

@@ -8,8 +8,8 @@ import { roleDashboardPath } from "@/lib/types";
 import { cn } from "cn";
 
 const ROLE_LABEL: Record<string, string> = {
-  SUPERADMIN: "SuperAdmin console",
-  ADMIN: "Coordinator dashboard",
+  SUPERADMIN: "Technical Head console",
+  ADMIN: "Technical Staff dashboard",
   STUDENT: "Student dashboard",
 };
 

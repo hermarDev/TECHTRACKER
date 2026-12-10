@@ -9,10 +9,12 @@ import {
 } from "lucide-react";
 import type { Role, TaskAssignmentStatus } from "@/lib/types";
 import { formatSafeDate } from "@/lib/task-format";
+import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 import { toast } from "sonner";
 import { AppShell } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { SmartDutyClock } from "@/components/attendance/SmartDutyClock";
+import { buttonVariants } from "@/components/ui/button";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
 const ACTIONABLE_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "RETURNED"];
@@ -150,6 +152,7 @@ export default function StudentDashboardPage() {
       unreadNotifications={unread}
       title="Your Pre-OJT progress"
       subtitle={"Track attendance, technical tasks and accreditation" + (user.section ? " — " + user.section : "")}
+      actions={<Link href={preOjtRecordHref("daily-time-record")} className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Pre-OJT records</Link>}
     >
       <div className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1.65fr)_minmax(18rem,0.85fr)]">
         <SmartDutyClock

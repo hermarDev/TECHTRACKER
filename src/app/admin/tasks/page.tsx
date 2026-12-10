@@ -60,7 +60,6 @@ function AdminTasksContent() {
     if (status === "RETURNED") return "IN_PROGRESS";
     return ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "OVERDUE", "ACCEPTED"].includes(status) ? status : "SUBMITTED";
   });
-  const [overdueCutoff, setOverdueCutoff] = React.useState<number | null>(null);
   const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
@@ -76,7 +75,7 @@ function AdminTasksContent() {
   const [isSavingOptions, setIsSavingOptions] = React.useState(false);
   const [students, setStudents] = React.useState<Student[]>([]);
   const [batches, setBatches] = React.useState<Batch[]>([]);
-  const taskDraft = useDraftForm("techtracker-admin-task-draft", {
+  const taskDraft = useDraftForm(`techtracker-admin-task-draft-${user?.id ?? "anonymous"}`, {
     title: "",
     category: "",
     instructions: "",
@@ -240,11 +239,7 @@ function AdminTasksContent() {
     }
   };
 
-  const visibleTasks = statusFilter === "OVERDUE"
-    ? tasks.filter((task) => overdueCutoff !== null && Date.parse(task.deadline) < overdueCutoff && task.assignments.some((assignment) =>
-        ["ASSIGNED", "IN_PROGRESS", "RETURNED"].includes(assignment.status),
-      ))
-    : tasks;
+  const visibleTasks = tasks;
   const selectedStatusTab = statusFilter === "RETURNED" ? "IN_PROGRESS" : statusFilter;
   const taskColumns: ResponsiveTableColumn<Task>[] = [
     {
@@ -654,7 +649,6 @@ function AdminTasksContent() {
                 className="min-h-11"
                 onClick={() => {
                   setPage(1);
-                  if (tab.value === "OVERDUE") setOverdueCutoff(Date.now());
                   setStatusFilter(tab.value);
                 }}
               >
@@ -703,7 +697,7 @@ function AdminTasksContent() {
           ) : visibleTasks.length === 0 ? (
             <EmptyState
               kind={search || statusFilter || originFilter !== "ALL" ? "filtered" : "empty"}
-              title={statusFilter === "OVERDUE" ? "No overdue tasks on this page" : search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
+              title={statusFilter === "OVERDUE" ? "No overdue tasks" : search || statusFilter || originFilter !== "ALL" ? "No tasks match these filters" : "No tasks assigned yet"}
               description={search || statusFilter || originFilter !== "ALL" ? "Change or clear filters to see other tasks" : "Create a task to begin tracking student work"}
             />
           ) : (

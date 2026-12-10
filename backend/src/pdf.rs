@@ -14,7 +14,7 @@ pub struct AccreditationLog {
     pub shift_date: String,
     pub time_in: String,
     pub time_out: Option<String>,
-    pub credited_hours: f64,
+    pub credited_minutes: i32,
     pub is_irregular: bool,
 }
 
@@ -49,8 +49,8 @@ fn push_table_header(ops: &mut Vec<Op>, headers: &[&str], cols: &[f32], y: f32, 
     ops.push(Op::RestoreGraphicsState);
 }
 
-fn total_credited_hours(logs: &[AccreditationLog]) -> f64 {
-    logs.iter().map(|l| l.credited_hours).sum()
+fn total_credited_minutes(logs: &[AccreditationLog]) -> i64 {
+    logs.iter().map(|l| l.credited_minutes as i64).sum()
 }
 
 fn truncate_chars(value: &str, max: usize) -> String {
@@ -122,7 +122,12 @@ pub fn generate_accreditation_pdf(
             14.0,
             250.0,
             9.0,
-            format!("Required hours: {:.2}", student.required_hours),
+            format!(
+                "Required hours: {}",
+                crate::duty::format_minutes_hm(crate::duty::required_hours_to_minutes(
+                    student.required_hours
+                ))
+            ),
         ),
     ];
     // render info lines
@@ -152,13 +157,13 @@ pub fn generate_accreditation_pdf(
     // Table rows, spilling onto new pages instead of truncating the log.
     let mut pages: Vec<PdfPage> = Vec::new();
     let mut y = 236.0f32;
-    let total = total_credited_hours(logs);
+    let total = total_credited_minutes(logs);
     for log in logs {
         let row = [
             log.shift_date.clone(),
             log.time_in.clone(),
             log.time_out.clone().unwrap_or_else(|| "—".to_string()),
-            format!("{:.2}", log.credited_hours),
+            crate::duty::format_minutes_hm(log.credited_minutes as i64),
             if log.is_irregular {
                 "Irregular".to_string()
             } else {
@@ -205,8 +210,8 @@ pub fn generate_accreditation_pdf(
     ops.push(Op::SetLineHeight { lh: Pt(10.0) });
     ops.push(Op::ShowText {
         items: vec![TextItem::Text(format!(
-            "Total credited hours: {:.2}",
-            total
+            "Total accredited time: {}",
+            crate::duty::format_minutes_hm(total)
         ))],
     });
     ops.push(Op::EndTextSection);
@@ -378,7 +383,7 @@ mod tests {
                 shift_date: format!("2026-11-{:02}", i % 28 + 1),
                 time_in: "08:00".into(),
                 time_out: Some("17:00".into()),
-                credited_hours: 1.0,
+                credited_minutes: 60,
                 is_irregular: false,
             })
             .collect();
@@ -388,7 +393,7 @@ mod tests {
             text.matches("/Type/Page").count() >= 2,
             "expected multiple pages"
         );
-        assert_eq!(total_credited_hours(&logs), 60.0);
+        assert_eq!(total_credited_minutes(&logs), 3600);
     }
 
     #[test]

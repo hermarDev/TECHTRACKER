@@ -1,7 +1,8 @@
 use crate::audit;
-use crate::auth::{create_opaque_token, hash_password};
+use crate::auth::{create_opaque_token, hash_password, hash_password_async};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::Role;
 use crate::state::AppState;
 use crate::validation::is_valid_password_length;
 use axum::extract::{Multipart, State};
@@ -9,9 +10,10 @@ use axum::Json;
 use calamine::{open_workbook_auto_from_rs, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{postgres::PgArguments, query::Query, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use validator::ValidateEmail;
 
 pub(crate) async fn queue_student_setup(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -23,7 +25,7 @@ pub(crate) async fn queue_student_setup(
 ) -> Result<()> {
     let (raw_reset, reset_hash) = create_opaque_token();
     sqlx::query(
-        "INSERT INTO \"PasswordResetToken\" (id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,NOW() + interval '24 hours',NOW())",
+        "INSERT INTO \"PasswordResetToken\" (prt_id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,NOW() + interval '24 hours',NOW())",
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(student_id)
@@ -44,6 +46,49 @@ pub(crate) async fn queue_student_setup(
 }
 
 pub const MAX_IMPORT_BYTES: usize = 5 * 1024 * 1024;
+const MAX_IMPORT_ROWS: usize = 1_000;
+const MAX_IMPORT_HASH_WORKERS: usize = 4;
+
+fn check_import_row_limit(row_count: usize) -> Result<()> {
+    if row_count >= MAX_IMPORT_ROWS {
+        Err(AppError::BadRequest(format!(
+            "Import exceeds maximum of {MAX_IMPORT_ROWS} rows"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn hash_import_passwords(passwords: Vec<Option<String>>) -> Result<Vec<Option<String>>> {
+    if passwords.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chunk_size = passwords.len().div_ceil(MAX_IMPORT_HASH_WORKERS);
+    let mut hashes = vec![None; passwords.len()];
+    std::thread::scope(|scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for (password_chunk, hash_chunk) in passwords
+            .chunks(chunk_size)
+            .zip(hashes.chunks_mut(chunk_size))
+        {
+            workers.push(scope.spawn(move || -> Result<()> {
+                for (password, hash_slot) in password_chunk.iter().zip(hash_chunk) {
+                    if let Some(password) = password {
+                        *hash_slot = Some(hash_password(password)?);
+                    }
+                }
+                Ok(())
+            }));
+        }
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| AppError::Internal("Password hashing worker panicked".into()))??;
+        }
+        Ok(())
+    })?;
+    Ok(hashes)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +150,7 @@ pub fn parse_csv_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
     let mut out = Vec::new();
     for rec in rdr.records() {
         let record = rec.map_err(|e| AppError::BadRequest(e.to_string()))?;
+        check_import_row_limit(out.len())?;
         let mut map = HashMap::new();
         for (i, h) in headers.iter().enumerate() {
             let v = record.get(i).unwrap_or("").to_string();
@@ -134,6 +180,7 @@ pub fn parse_xlsx_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
     };
     let mut out = Vec::new();
     for row in rows {
+        check_import_row_limit(out.len())?;
         let mut map = HashMap::new();
         for (i, h) in headers.iter().enumerate() {
             let v = row.get(i).map(|c| c.to_string()).unwrap_or_default();
@@ -166,14 +213,44 @@ struct RowError {
     message: String,
 }
 
+fn is_privileged_account(role: &str) -> bool {
+    matches!(Role::parse(role), Some(Role::Admin | Role::SuperAdmin))
+}
+
+fn normalized_email(email: &str) -> Option<String> {
+    email.validate_email().then(|| email.to_lowercase())
+}
+
+async fn insert_student_row(
+    tx: &mut Transaction<'_, Postgres>,
+    insert: Query<'_, Postgres, PgArguments>,
+) -> Result<bool> {
+    sqlx::query("SAVEPOINT import_row")
+        .execute(&mut **tx)
+        .await?;
+    let inserted = match insert.execute(&mut **tx).await {
+        Ok(_) => true,
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT import_row")
+                .execute(&mut **tx)
+                .await?;
+            false
+        }
+        Err(error) => return Err(error.into()),
+    };
+    sqlx::query("RELEASE SAVEPOINT import_row")
+        .execute(&mut **tx)
+        .await?;
+    Ok(inserted)
+}
+
 pub async fn students_import(
     State(state): State<AppState>,
     auth: AuthUser,
     mut multipart: Multipart,
 ) -> Result<Json<Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    let scope = auth.scope()?;
+    scope.require_staff()?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
@@ -226,15 +303,19 @@ pub async fn students_import(
     }
     let mime = mime.unwrap_or_default();
 
-    if auth.0.role == "ADMIN" && !preview_only {
-        let bid = batch_id.as_deref().ok_or(AppError::Forbidden)?;
-        let row = sqlx::query("SELECT \"coordinatorId\" FROM \"Batch\" WHERE id=$1")
-            .bind(bid)
-            .fetch_optional(&state.db)
-            .await?;
-        let coord: Option<String> = row.and_then(|r| r.try_get("coordinatorId").ok());
-        if coord.as_deref() != Some(auth.0.sub.as_str()) {
-            return Err(AppError::Forbidden);
+    let scope = auth.scope()?;
+    if scope.technical_staff_id().is_some() && !preview_only && batch_id.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    if !preview_only {
+        if let Some(bid) = batch_id.as_deref() {
+            let row = sqlx::query("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
+                .bind(bid)
+                .fetch_optional(&state.db)
+                .await?;
+            let row = row.ok_or_else(|| AppError::BadRequest("Batch not found".into()))?;
+            let coord: Option<String> = row.try_get("technical_staff_id")?;
+            scope.can_manage_batch(coord.as_deref())?;
         }
     }
 
@@ -251,7 +332,7 @@ pub async fn students_import(
     let valid_rows: Vec<_> = rows
         .iter()
         .filter_map(|r| {
-            let email = r.email.as_deref().filter(|s| !s.is_empty())?.to_lowercase();
+            let email = normalized_email(r.email.as_deref()?)?;
             let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
             r.full_name.as_deref().filter(|s| !s.is_empty())?;
             Some((email, sid))
@@ -264,7 +345,7 @@ pub async fn students_import(
     let mut existing_by_email: HashMap<String, String> = HashMap::new();
     let mut existing_by_student_id: HashMap<String, String> = HashMap::new();
     if !valid_rows.is_empty() {
-        for existing in sqlx::query("SELECT id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
+        for existing in sqlx::query("SELECT user_id AS id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
             .bind(&candidate_emails)
             .bind(&candidate_sids)
             .fetch_all(&state.db)
@@ -281,7 +362,7 @@ pub async fn students_import(
     let passwords: Vec<Option<String>> = rows
         .iter()
         .map(|r| {
-            let email = r.email.as_deref().filter(|s| !s.is_empty())?.to_lowercase();
+            let email = normalized_email(r.email.as_deref()?)?;
             let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
             r.full_name.as_deref().filter(|s| !s.is_empty())?;
             let password = r.password.as_deref();
@@ -300,17 +381,9 @@ pub async fn students_import(
             password.map(str::to_string)
         })
         .collect();
-    let hashed_passwords = tokio::task::spawn_blocking(move || {
-        passwords
-            .into_iter()
-            .map(|opt| match opt {
-                Some(p) => hash_password(&p).map(Some),
-                None => Ok(None),
-            })
-            .collect::<Result<Vec<Option<String>>>>()
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))??;
+    let hashed_passwords = tokio::task::spawn_blocking(move || hash_import_passwords(passwords))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))??;
 
     let mut created: Vec<ImportRow> = Vec::new();
     let mut skipped: Vec<ImportRow> = Vec::new();
@@ -340,8 +413,14 @@ pub async fn students_import(
             });
             continue;
         }
-        let email = row.email.as_ref().unwrap().to_lowercase();
-        let existing_id = existing_by_email
+        let Some(email) = row.email.as_deref().and_then(normalized_email) else {
+            errors.push(RowError {
+                row: row.clone(),
+                message: "Invalid email address".into(),
+            });
+            continue;
+        };
+        let mut existing_id = existing_by_email
             .get(&email)
             .or_else(|| {
                 row.student_id_no
@@ -350,115 +429,142 @@ pub async fn students_import(
             })
             .cloned();
 
-        if let Some(_eid) = existing_id {
-            match resolution.as_str() {
-                "skip" => {
-                    skipped.push(row.clone());
-                    continue;
+        if existing_id.is_none() {
+            let fallback_hash;
+            let pw_hash = match (pre_hash.as_deref(), &row.password) {
+                (Some(hash), _) => hash,
+                (None, Some(password)) => {
+                    // A concurrent duplicate can leave this row's other identifier available.
+                    fallback_hash = hash_password_async(password.clone()).await?;
+                    &fallback_hash
                 }
-                "flag" => {
-                    flagged.push(row.clone());
-                    continue;
-                }
-                "overwrite" => {
-                    let eid = _eid;
-                    let target = sqlx::query(
-                        "SELECT u.role::text AS role, b.\"coordinatorId\" AS coord FROM \"User\" u LEFT JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.id=$1",
-                    )
-                    .bind(&eid)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    let role: String = target.try_get("role")?;
-                    let coord: Option<String> = target.try_get("coord").unwrap_or(None);
-                    if auth.0.role == "ADMIN"
-                        && (role != "STUDENT" || coord.as_deref() != Some(auth.0.sub.as_str()))
-                    {
-                        errors.push(RowError {
-                            row: row.clone(),
-                            message: "Student belongs to another coordinator".into(),
-                        });
-                        continue;
-                    }
-                    if let Some(bid) = &batch_id {
-                        sqlx::query(
-                            "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"batchId\"=$4, \"updatedAt\"=NOW() WHERE id=$5",
-                        )
-                        .bind(row.full_name.as_ref().unwrap())
-                        .bind(&row.program)
-                        .bind(&row.section)
-                        .bind(bid)
-                        .bind(&eid)
-                        .execute(&mut *tx)
-                        .await?;
-                    } else {
-                        sqlx::query(
-                            "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"updatedAt\"=NOW() WHERE id=$4",
-                        )
-                        .bind(row.full_name.as_ref().unwrap())
-                        .bind(&row.program)
-                        .bind(&row.section)
-                        .bind(&eid)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                    overwritten.push(row.clone());
-                    continue;
-                }
-                _ => {
-                    skipped.push(row.clone());
-                    continue;
-                }
-            }
-        }
+                (None, None) => "",
+            };
+            let (verification_token, raw_verification_token) = if row.password.is_none() {
+                let (raw, hash) = create_opaque_token();
+                (Some(hash), Some(raw))
+            } else {
+                (None, None)
+            };
 
-        let pw_hash = pre_hash.as_deref().unwrap_or("");
-        let (verification_token, raw_verification_token) = if row.password.is_none() {
-            let (raw, hash) = create_opaque_token();
-            (Some(hash), Some(raw))
-        } else {
-            (None, None)
-        };
-
-        let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT',CASE WHEN $10 IS NULL THEN 'ACTIVE'::\"UserStatus\" ELSE 'PENDING_VERIFICATION'::\"UserStatus\" END,$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
-        )
-        .bind(&id)
-        .bind(&email)
-        .bind(pw_hash)
-        .bind(row.full_name.as_ref().unwrap())
-        .bind(&row.student_id_no)
-        .bind(&row.program)
-        .bind(&row.section)
-        .bind(&batch_id)
-        .bind(required_hours)
-        .bind(&verification_token)
-        .execute(&mut *tx)
-        .await?;
-
-        existing_by_email.insert(email.clone(), id.clone());
-        if let Some(student_id) = &row.student_id_no {
-            existing_by_student_id.insert(student_id.clone(), id.clone());
-        }
-
-        if let Some(raw_token) = raw_verification_token {
-            queue_student_setup(
-                &mut tx,
-                &state.config.app_url,
-                &id,
-                &email,
-                row.full_name.as_deref().unwrap_or_default(),
-                &raw_token,
+            let id = uuid::Uuid::new_v4().to_string();
+            let insert = sqlx::query(
+                "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT',CASE WHEN $10 IS NULL THEN 'ACTIVE'::\"UserStatus\" ELSE 'PENDING_VERIFICATION'::\"UserStatus\" END,$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
             )
+            .bind(&id)
+            .bind(&email)
+            .bind(pw_hash)
+            .bind(row.full_name.as_ref().unwrap())
+            .bind(&row.student_id_no)
+            .bind(&row.program)
+            .bind(&row.section)
+            .bind(&batch_id)
+            .bind(required_hours)
+            .bind(&verification_token);
+            if insert_student_row(&mut tx, insert).await? {
+                existing_by_email.insert(email.clone(), id.clone());
+                if let Some(student_id) = &row.student_id_no {
+                    existing_by_student_id.insert(student_id.clone(), id.clone());
+                }
+
+                if let Some(raw_token) = raw_verification_token {
+                    queue_student_setup(
+                        &mut tx,
+                        &state.config.app_url,
+                        &id,
+                        &email,
+                        row.full_name.as_deref().unwrap_or_default(),
+                        &raw_token,
+                    )
+                    .await?;
+                }
+
+                created.push(row.clone());
+                continue;
+            }
+
+            existing_id = sqlx::query_scalar(
+                "SELECT user_id FROM \"User\" WHERE email = $1 OR \"studentIdNo\" = $2 ORDER BY (email = $1) DESC LIMIT 1",
+            )
+            .bind(&email)
+            .bind(&row.student_id_no)
+            .fetch_optional(&mut *tx)
             .await?;
         }
 
-        created.push(row.clone());
+        let Some(eid) = existing_id else {
+            errors.push(RowError {
+                row: row.clone(),
+                message: "Conflicting student could not be found".into(),
+            });
+            continue;
+        };
+        match resolution.as_str() {
+            "flag" => {
+                flagged.push(row.clone());
+            }
+            "overwrite" => {
+                let target = sqlx::query(
+                    "SELECT u.role::text AS role, b.technical_staff_id AS coord FROM \"User\" u LEFT JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.user_id=$1",
+                )
+                .bind(&eid)
+                .fetch_one(&mut *tx)
+                .await?;
+                let role: String = target.try_get("role")?;
+                let coord: Option<String> = target.try_get("coord").unwrap_or(None);
+                if is_privileged_account(&role) {
+                    errors.push(RowError {
+                        row: row.clone(),
+                        message:
+                            "Student imports cannot overwrite Technical Staff or Technical Head accounts"
+                                .into(),
+                    });
+                    continue;
+                }
+                if scope.technical_staff_id().is_some()
+                    && (Role::parse(&role) != Some(Role::Student)
+                        || scope.can_manage_batch(coord.as_deref()).is_err())
+                {
+                    errors.push(RowError {
+                        row: row.clone(),
+                        message: "Student is outside your Technical Staff Scope".into(),
+                    });
+                    continue;
+                }
+                if let Some(bid) = &batch_id {
+                    sqlx::query(
+                        "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"batchId\"=$4, \"updatedAt\"=NOW() WHERE user_id=$5",
+                    )
+                    .bind(row.full_name.as_ref().unwrap())
+                    .bind(&row.program)
+                    .bind(&row.section)
+                    .bind(bid)
+                    .bind(&eid)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"updatedAt\"=NOW() WHERE user_id=$4",
+                    )
+                    .bind(row.full_name.as_ref().unwrap())
+                    .bind(&row.program)
+                    .bind(&row.section)
+                    .bind(&eid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                overwritten.push(row.clone());
+            }
+            _ => {
+                skipped.push(row.clone());
+            }
+        }
     }
 
     tx.commit().await?;
 
-    audit::write_audit_log(
+    crate::audit::log_audit_failure(
+        audit::write_audit_log(
         &state,
         Some(&auth.0.sub),
         "STUDENTS_IMPORTED",
@@ -473,9 +579,9 @@ pub async fn students_import(
             "flagged": flagged.len(),
             "errors": errors.len()
         }),
-    )
-    .await
-    .ok();
+    ).await,
+        "import students",
+    );
 
     let errors_json: Vec<Value> = errors
         .iter()
@@ -514,6 +620,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn import_rejects_invalid_email_and_normalizes_valid_email() {
+        assert_eq!(normalized_email("invalid-address"), None);
+        assert_eq!(
+            normalized_email("Student@Example.test").as_deref(),
+            Some("student@example.test")
+        );
+    }
+
+    #[tokio::test]
+    async fn import_duplicate_insert_keeps_the_transaction_usable() {
+        let _ = dotenvy::from_filename("../.env");
+        let _ = dotenvy::dotenv();
+        let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgresql://techtracker:techtracker@127.0.0.1:5444/techtracker".into()
+        });
+        let pool = sqlx::PgPool::connect(&db_url).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("CREATE TEMP TABLE import_test (email text UNIQUE) ON COMMIT DROP")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let insert = |email| sqlx::query("INSERT INTO import_test VALUES ($1)").bind(email);
+
+        assert!(insert_student_row(&mut tx, insert("existing@example.test"))
+            .await
+            .unwrap());
+        assert!(
+            !insert_student_row(&mut tx, insert("existing@example.test"))
+                .await
+                .unwrap()
+        );
+        assert!(insert_student_row(&mut tx, insert("next@example.test"))
+            .await
+            .unwrap());
+        tx.commit().await.unwrap();
+    }
+
+    #[test]
     fn normalizes_headers() {
         let mut m = HashMap::new();
         m.insert("Email".to_string(), " A@B.COM ".to_string());
@@ -531,5 +675,140 @@ mod tests {
         let rows = parse_csv_bytes(csv).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].email.as_deref(), Some("a@b.com"));
+    }
+
+    #[test]
+    fn csv_parser_enforces_row_cap() {
+        let csv = |count: usize| {
+            let mut contents = String::from("email,studentIdNo,fullName\n");
+            for row in 0..count {
+                contents.push_str(&format!("student{row}@example.com,{row},Student {row}\n"));
+            }
+            contents
+        };
+
+        assert_eq!(
+            parse_csv_bytes(csv(MAX_IMPORT_ROWS).as_bytes())
+                .unwrap()
+                .len(),
+            MAX_IMPORT_ROWS
+        );
+        let error = parse_csv_bytes(csv(MAX_IMPORT_ROWS + 1).as_bytes()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Import exceeds maximum of 1000 rows"));
+    }
+
+    #[test]
+    fn xlsx_parser_enforces_row_cap() {
+        let xlsx = |count: usize| minimal_xlsx(count);
+        assert_eq!(
+            parse_xlsx_bytes(&xlsx(MAX_IMPORT_ROWS)).unwrap().len(),
+            MAX_IMPORT_ROWS
+        );
+        let error = parse_xlsx_bytes(&xlsx(MAX_IMPORT_ROWS + 1)).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Import exceeds maximum of 1000 rows"));
+    }
+
+    fn minimal_xlsx(data_rows: usize) -> Vec<u8> {
+        let mut sheet = String::from(
+            r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
+        let mut append_row = |row_number: usize, values: [&str; 3]| {
+            sheet.push_str(&format!("<row r=\"{row_number}\">"));
+            for (column, value) in ["A", "B", "C"].into_iter().zip(values) {
+                sheet.push_str(&format!(
+                    "<c r=\"{column}{row_number}\" t=\"inlineStr\"><is><t>{value}</t></is></c>"
+                ));
+            }
+            sheet.push_str("</row>");
+        };
+        append_row(1, ["email", "studentIdNo", "fullName"]);
+        for row in 0..data_rows {
+            let row_number = row + 2;
+            let email = format!("student{row}@example.com");
+            let student_id = row.to_string();
+            let full_name = format!("Student {row}");
+            append_row(row_number, [&email, &student_id, &full_name]);
+        }
+        sheet.push_str("</sheetData></worksheet>");
+
+        let entries = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#.to_string()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string()),
+            ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_string()),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_string()),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ];
+        let entry_count = entries.len() as u16;
+        let mut zip = Vec::new();
+        let mut central = Vec::new();
+        for (name, contents) in entries {
+            let name = name.as_bytes();
+            let data = contents.as_bytes();
+            let crc = crc32(data);
+            let offset = zip.len() as u32;
+            zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            zip.extend_from_slice(&20u16.to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(&[0; 4]);
+            zip.extend_from_slice(&crc.to_le_bytes());
+            zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            zip.extend_from_slice(&0u16.to_le_bytes());
+            zip.extend_from_slice(name);
+            zip.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let central_offset = zip.len() as u32;
+        zip.extend_from_slice(&central);
+        zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&[0; 4]);
+        zip.extend_from_slice(&entry_count.to_le_bytes());
+        zip.extend_from_slice(&entry_count.to_le_bytes());
+        zip.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&central_offset.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn student_import_overwrite_protects_privileged_accounts() {
+        assert!(is_privileged_account("ADMIN"));
+        assert!(is_privileged_account("SUPERADMIN"));
+        assert!(!is_privileged_account("STUDENT"));
+        assert!(!is_privileged_account("UNKNOWN"));
     }
 }

@@ -12,6 +12,8 @@ import {
 import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { DashboardDisclosure } from "@/components/shell/DashboardDisclosure";
+import { DashboardOverview } from "@/components/shell/DashboardOverview";
 import { LiveDutyPanel } from "@/components/attendance/LiveDutyPanel";
 import { AdminsPanel } from "./_components/AdminsPanel";
 import { AuditLogView } from "@/components/shell/AuditLogView";
@@ -31,7 +33,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 const TAB_META = [
   { value: "overview", label: "Overview" },
   { value: "live-duty", label: "Live Duty" },
-  { value: "admins", label: "Coordinators" },
+  { value: "admins", label: "Technical Staff" },
   { value: "escalations", label: "Escalations" },
   { value: "config", label: "Policies & Rules" },
   { value: "rooms", label: "Lab Rooms" },
@@ -39,7 +41,8 @@ const TAB_META = [
 ] as const;
 
 type TabValue = (typeof TAB_META)[number]["value"];
-type DashboardOverview = Overview & {
+type ExecutiveOverviewData = Overview & {
+  activeBatchCount?: number;
   dailyActivity?: DailyActivity[] | null;
   inspectionOutcomes?: { functioning: number; maintenance: number; repair: number } | null;
   taskCompletion?: { done: number; inProgress: number; pending: number } | null;
@@ -55,7 +58,7 @@ function SuperAdminContent() {
   const searchParams = useSearchParams();
   const { user, error: sessionError } = useWorkspaceSession();
   const [unread, setUnread] = React.useState(0);
-  const [overview, setOverview] = React.useState<DashboardOverview | null>(null);
+  const [overview, setOverview] = React.useState<ExecutiveOverviewData | null>(null);
   const [recentAudit, setRecentAudit] = React.useState<RecentAudit[]>([]);
   const [localError, setError] = React.useState<string | null>(null);
   const error = localError ?? sessionError;
@@ -64,7 +67,7 @@ function SuperAdminContent() {
   const tab: TabValue = qTab && TAB_META.some((t) => t.value === qTab) ? (qTab as TabValue) : "overview";
 
   const refreshOverview = React.useCallback(async () => {
-    const { ok, body } = await jsonFetch<DashboardOverview>("/api/superadmin/overview");
+    const { ok, body } = await jsonFetch<ExecutiveOverviewData>("/api/superadmin/overview");
     if (ok) setOverview(body);
   }, []);
 
@@ -121,33 +124,33 @@ function SuperAdminContent() {
     }
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
-        <p className="text-sm text-muted-foreground">Loading SuperAdmin console…</p>
+        <p className="text-sm text-muted-foreground">Loading Technical Head console…</p>
       </main>
     );
   }
 
   if (user.role !== "SUPERADMIN") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="SuperAdmin Console">
+      <AppShell user={user} unreadNotifications={unread} title="Technical Head Console">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
-          <AlertTitle>Executive area</AlertTitle>
-          <AlertDescription>The SuperAdmin console is limited to the system owner account.</AlertDescription>
+          <AlertTitle>Technical Head area</AlertTitle>
+          <AlertDescription>The Technical Head console is limited to the Technical Head account.</AlertDescription>
         </Alert>
       </AppShell>
     );
   }
 
-  const roleCounts = (role: Role) => overview?.usersByRole.find((r) => r.role === role)?._count.id ?? null;
+  const roleCounts = (role: Role) => overview ? (overview.usersByRole.find((r) => r.role === role)?._count.id ?? 0) : null;
   const openEscalationsCount =
     overview?.escalationsByStatus.find((e) => e.status === "OPEN")?._count.id ?? 0;
 
   const summaryCards = [
     { label: "Students", value: roleCounts("STUDENT") },
-    { label: "Coordinators", value: roleCounts("ADMIN") },
+    { label: "Technical Staff", value: roleCounts("ADMIN") },
     { label: "Batches", value: overview?.batchCount ?? null },
-    { label: "Inspections", value: overview?.inspectionCount ?? null },
-  ];
+    { label: "Lab Inspections", value: overview?.inspectionCount ?? null },
+  ] as const;
 
   const exportOverviewCsv = async () => {
     if (!overview) {
@@ -158,7 +161,7 @@ function SuperAdminContent() {
       const { generateCsv } = await import("@/lib/reports-export");
       const csv = generateCsv([
         ...summaryCards.map((c) => ({ metric: c.label, value: c.value ?? 0 })),
-        { metric: "SuperAdmins", value: roleCounts("SUPERADMIN") ?? 0 },
+        { metric: "Technical Heads", value: roleCounts("SUPERADMIN") ?? 0 },
         { metric: "Open escalations", value: openEscalationsCount },
         { metric: "Prior-day open sessions", value: overview.priorDayOpenCount ?? 0 },
         { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unread },
@@ -201,7 +204,7 @@ function SuperAdminContent() {
       user={user}
       unreadNotifications={unread}
       title={activeMeta.label}
-      subtitle="Executive oversight — accounts, rules, escalations, audit, and lab configuration"
+      subtitle="Institutional oversight — accounts, rules, escalations, audit, and lab configuration"
       actions={tab === "overview" ? (
         <Button type="button" variant="outline" className="min-h-11" onClick={() => void exportOverviewCsv()} disabled={!overview}>
           <FileDown className="size-4" />
@@ -224,7 +227,7 @@ function SuperAdminContent() {
             value={tab}
             onValueChange={(value) => { if (value) selectTab(value); }}
           >
-            <SelectTrigger className="min-h-11 w-full" aria-label="Choose SuperAdmin panel">
+            <SelectTrigger className="min-h-11 w-full" aria-label="Choose Technical Head panel">
               <SelectValue placeholder="Choose a panel" />
             </SelectTrigger>
             <SelectContent>
@@ -235,19 +238,22 @@ function SuperAdminContent() {
 
         {tab === "overview" ? (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
-            <section aria-label="Institution summary" className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4">
-              {summaryCards.map((metric, index) => {
-                const hrefs = ["/admin/students", "/superadmin?tab=admins", "/admin/batches", "/inspections"];
-                return (
-                  <Link key={metric.label} href={hrefs[index]} className="min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                    <SectionCard title={metric.label}>
-                      <p className="font-mono text-2xl font-semibold tabular-ledger sm:text-3xl">{metric.value ?? "—"}</p>
-                      <span className="mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary">Open <ArrowRight className="size-4" aria-hidden="true" /></span>
-                    </SectionCard>
-                  </Link>
-                );
-              })}
-            </section>
+            <DashboardOverview label="Institution summary" metrics={[
+              { ...summaryCards[0], href: "/admin/students", chartTitle: "Attendance activity (7 days)", chart: <MiniBarChart data={activity} metric="completed" compareOpen label="Completed and open attendance sessions by day" /> },
+              { ...summaryCards[1], href: "/superadmin?tab=admins", chartTitle: "Staff accounts by role", chart: overview ? <OutcomeProgressBar label="Staff accounts" segments={[
+                { label: "Technical Staff", value: roleCounts("ADMIN") ?? 0 },
+                { label: "Technical Head", value: roleCounts("SUPERADMIN") ?? 0, tone: "success" },
+              ]} /> : <EmptyState kind="loading" title="Loading staff accounts" /> },
+              { ...summaryCards[2], href: "/admin/batches", chartTitle: "Batch status", chart: overview?.activeBatchCount !== undefined ? <OutcomeProgressBar label="Batch status" segments={[
+                { label: "Active", value: overview.activeBatchCount, tone: "success" },
+                { label: "Inactive", value: overview.batchCount - overview.activeBatchCount },
+              ]} /> : <EmptyState kind="empty" title="Batch status unavailable" /> },
+              { ...summaryCards[3], href: "/inspections", chartTitle: "Lab inspection outcomes", chart: inspectionOutcomes ? <OutcomeProgressBar label="Inspection outcomes" segments={[
+                { label: "Functioning", value: inspectionOutcomes.functioning, tone: "success" },
+                { label: "Maintenance", value: inspectionOutcomes.maintenance, tone: "warning" },
+                { label: "Repair", value: inspectionOutcomes.repair, tone: "destructive" },
+              ]} /> : <EmptyState kind="empty" title="Inspection outcomes unavailable" /> },
+            ]} />
 
             <SectionCard title="Action center" description="Open priority queues that need review.">
               <ul className="grid gap-3 sm:grid-cols-2">
@@ -265,29 +271,15 @@ function SuperAdminContent() {
               </ul>
             </SectionCard>
 
-            <div className="grid min-w-0 gap-5 lg:grid-cols-2">
-              <SectionCard title="Attendance activity (7 days)" description="Daily completed and open sessions.">
-                <MiniBarChart data={activity} metric="completed" compareOpen label="Completed and open attendance sessions by day" />
-              </SectionCard>
-              <div className="grid min-w-0 gap-5">
-                <SectionCard title="Lab inspection outcomes" description="Latest condition totals across inspected equipment.">
-                  {inspectionOutcomes ? <OutcomeProgressBar label="Inspection outcomes" segments={[
-                    { label: "Functioning", value: inspectionOutcomes.functioning, tone: "success" },
-                    { label: "Maintenance", value: inspectionOutcomes.maintenance, tone: "warning" },
-                    { label: "Repair", value: inspectionOutcomes.repair, tone: "destructive" },
-                  ]} /> : <EmptyState kind="empty" title="Inspection outcomes unavailable" />}
-                </SectionCard>
-                <SectionCard title="Task completion" description="Current task status totals.">
+            <DashboardDisclosure title="Task completion" description="Current task status totals.">
                   {taskCompletion ? <OutcomeProgressBar label="Task status" segments={[
                     { label: "Done", value: taskCompletion.done, tone: "success" },
                     { label: "In progress", value: taskCompletion.inProgress, tone: "primary" },
                     { label: "Pending", value: taskCompletion.pending, tone: "warning" },
                   ]} /> : <EmptyState kind="empty" title="Task metrics unavailable" />}
-                </SectionCard>
-              </div>
-            </div>
+            </DashboardDisclosure>
 
-            <SectionCard title="Recent system activity" description="Latest entries from the institutional audit trail." action={<Link href="/superadmin?tab=audit" className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">View audit trail <ArrowRight className="size-4" aria-hidden="true" /></Link>}>
+            <DashboardDisclosure title="Recent system activity" description="Latest entries from the institutional audit trail." action={<Link href="/superadmin?tab=audit" className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">View audit trail <ArrowRight className="size-4" aria-hidden="true" /></Link>}>
               {recentAudit.length === 0 ? <EmptyState kind="empty" title="No recent activity" /> : (
                 <ul className="divide-y divide-border">
                   {recentAudit.map((entry) => (
@@ -298,7 +290,7 @@ function SuperAdminContent() {
                   ))}
                 </ul>
               )}
-            </SectionCard>
+            </DashboardDisclosure>
           </div>
         ) : (
           <section aria-label="Subsystem workspace" className="min-w-0">
@@ -329,7 +321,7 @@ export default function SuperAdminPage() {
     <React.Suspense
       fallback={
         <main className="flex min-h-screen items-center justify-center p-8">
-          <p className="text-sm text-muted-foreground">Loading SuperAdmin console…</p>
+          <p className="text-sm text-muted-foreground">Loading Technical Head console…</p>
         </main>
       }
     >

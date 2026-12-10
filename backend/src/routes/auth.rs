@@ -2,9 +2,10 @@ use crate::audit::{
     queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
 };
 use crate::auth::{
-    create_opaque_token, hash_password_async, hash_token, is_trusted_proxy, password_hash_cost,
-    sign_session_jwt, verify_password_async, SessionPayload, DUMMY_PASSWORD_HASH,
-    LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST, SESSION_MAX_AGE_SECONDS,
+    cookie_str, create_opaque_token, hash_password_async, hash_token, is_trusted_proxy,
+    password_hash_cost, secure_cookie, sign_session_jwt, verify_password_async, SessionPayload,
+    DUMMY_PASSWORD_HASH, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST,
+    SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -23,27 +24,16 @@ use std::net::{IpAddr, SocketAddr};
 use uuid::Uuid;
 use validator::Validate;
 
-pub(crate) fn cookie_str(token: &str, max_age: i64, secure: bool) -> String {
-    let expires = if max_age == 0 {
-        "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
-    } else {
-        ""
-    };
-    format!(
-        "techtracker_session={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}{}",
-        token,
-        max_age,
-        expires,
-        if secure { "; Secure" } else { "" }
-    )
-}
-
-fn secure_cookie(config: &crate::config::Config) -> bool {
-    config.is_prod() || config.app_url.starts_with("https://")
-}
-
 fn auth_source_limit(default: i64) -> i64 {
     std::env::var("TECHTRACKER_AUTH_SOURCE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
+fn auth_login_limit(default: i64) -> i64 {
+    std::env::var("TECHTRACKER_AUTH_LOGIN_LIMIT")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|&v| v > 0)
@@ -148,7 +138,7 @@ async fn register(
     }
     let required_hours = policy.required_pre_ojt_hours;
 
-    let existing = sqlx::query("SELECT id FROM \"User\" WHERE email=$1")
+    let existing = sqlx::query("SELECT user_id AS id FROM \"User\" WHERE email=$1")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?;
@@ -158,7 +148,7 @@ async fn register(
         ));
     }
 
-    let sid = sqlx::query("SELECT id FROM \"User\" WHERE \"studentIdNo\"=$1")
+    let sid = sqlx::query("SELECT user_id AS id FROM \"User\" WHERE \"studentIdNo\"=$1")
         .bind(&input.student_id_no)
         .fetch_optional(&state.db)
         .await?;
@@ -173,7 +163,7 @@ async fn register(
     let user_id = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
     let insert = sqlx::query(
-        "INSERT INTO \"User\" (id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"preOjtCompleted\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,false,0,false)"
+        "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,0,false)"
     )
     .bind(&user_id).bind(&email).bind(&pw_hash).bind(&input.full_name)
     .bind(&input.student_id_no).bind(&input.program).bind(&input.section).bind(&hash_tok).bind(required_hours)
@@ -258,7 +248,7 @@ async fn verify_post(
         .ok_or_else(|| AppError::BadRequest("Invalid or expired verification token.".into()))?;
     let user_id = consume_token(&state, &token).await?;
     // fetch user
-    let row = sqlx::query("SELECT id,email FROM \"User\" WHERE id=$1")
+    let row = sqlx::query("SELECT user_id AS id,email FROM \"User\" WHERE user_id=$1")
         .bind(&user_id)
         .fetch_one(&state.db)
         .await?;
@@ -274,7 +264,7 @@ async fn consume_token(state: &AppState, raw: &str) -> Result<String> {
         "UPDATE \"User\" SET status='ACTIVE', \"verificationToken\"=NULL, \"updatedAt\"=NOW() \
          WHERE \"verificationToken\"=$1 AND status='PENDING_VERIFICATION' \
            AND \"verificationSentAt\" > NOW() - INTERVAL '24 hours' \
-         RETURNING id",
+         RETURNING user_id AS id",
     )
     .bind(&hashed)
     .fetch_optional(&state.db)
@@ -289,8 +279,7 @@ async fn consume_token(state: &AppState, raw: &str) -> Result<String> {
         &id,
         json!({"email": ""}),
     )
-    .await
-    .ok();
+    .await?;
     Ok(id)
 }
 
@@ -325,8 +314,9 @@ async fn login(
     );
     let limit_key = format!("login:{email}");
     let source_limit = auth_source_limit(20);
+    let login_limit = auth_login_limit(20);
 
-    for (key, max_attempts) in [(&source_limit_key, source_limit), (&limit_key, 20)] {
+    for (key, max_attempts) in [(&source_limit_key, source_limit), (&limit_key, login_limit)] {
         if !state
             .rate_limiter
             .allow(&state.db, key, max_attempts, chrono::Duration::seconds(60))
@@ -341,7 +331,7 @@ async fn login(
         }
     }
 
-    let row = match sqlx::query("SELECT id,email,\"passwordHash\",\"fullName\",role::text,status::text,\"batchId\",\"failedLoginCount\",\"lockedUntil\"::timestamptz,\"tokenVersion\",\"mustChangePassword\" FROM \"User\" WHERE email=$1")
+    let row = match sqlx::query("SELECT user_id AS id,email,\"passwordHash\",\"fullName\",role::text,status::text,\"batchId\",\"failedLoginCount\",\"lockedUntil\"::timestamptz,\"tokenVersion\",\"mustChangePassword\" FROM \"User\" WHERE email=$1")
         .bind(&email).fetch_optional(&state.db).await {
         Ok(r) => r,
         Err(e) => return AppError::Db(e).into_response(),
@@ -358,18 +348,33 @@ async fn login(
         }
     };
 
-    let user_id: String = row.try_get("id").unwrap_or_default();
-    let pw_hash: String = row.try_get("passwordHash").unwrap_or_default();
-    let full_name: String = row.try_get("fullName").unwrap_or_default();
-    let role: String = row.try_get("role").unwrap_or_default();
-    let status: String = row.try_get("status").unwrap_or_default();
-    let batch_id: Option<String> = row.try_get("batchId").ok();
-    let failed: i32 = row.try_get("failedLoginCount").unwrap_or(0);
-    let locked_until: Option<chrono::DateTime<Utc>> = row.try_get("lockedUntil").ok();
-    let token_version: i32 = row.try_get("tokenVersion").unwrap_or(0);
-    let must_change_password: bool = match row.try_get("mustChangePassword") {
-        Ok(value) => value,
-        Err(error) => return AppError::Db(error).into_response(),
+    let (
+        user_id,
+        pw_hash,
+        full_name,
+        role,
+        status,
+        batch_id,
+        failed,
+        locked_until,
+        token_version,
+        must_change_password,
+    ) = match (|| -> Result<_> {
+        Ok((
+            row.try_get::<String, _>("id")?,
+            row.try_get::<String, _>("passwordHash")?,
+            row.try_get::<String, _>("fullName")?,
+            row.try_get::<String, _>("role")?,
+            row.try_get::<String, _>("status")?,
+            row.try_get::<Option<String>, _>("batchId")?,
+            row.try_get::<i32, _>("failedLoginCount")?,
+            row.try_get::<Option<chrono::DateTime<Utc>>, _>("lockedUntil")?,
+            row.try_get::<i32, _>("tokenVersion")?,
+            row.try_get::<bool, _>("mustChangePassword")?,
+        ))
+    })() {
+        Ok(values) => values,
+        Err(error) => return error.into_response(),
     };
 
     let (is_locked, mins, _) = crate::auth::evaluate_lockout(failed, locked_until, Utc::now());
@@ -379,7 +384,7 @@ async fn login(
 
     if !verify_password_async(password.clone(), pw_hash.clone()).await {
         let failure_row = match sqlx::query(
-            "UPDATE \"User\" SET \"failedLoginCount\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN 1 ELSE COALESCE(\"failedLoginCount\", 0) + 1 END, \"lockedUntil\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN NULL WHEN COALESCE(\"failedLoginCount\", 0) + 1 >= $1 THEN NOW() + ($2::double precision * INTERVAL '1 millisecond') ELSE NULL END WHERE id=$3 AND \"tokenVersion\"=$4 RETURNING \"failedLoginCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"",
+            "UPDATE \"User\" SET \"failedLoginCount\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN 1 ELSE COALESCE(\"failedLoginCount\", 0) + 1 END, \"lockedUntil\"=CASE WHEN \"lockedUntil\" IS NOT NULL AND \"lockedUntil\" <= NOW() THEN NULL WHEN COALESCE(\"failedLoginCount\", 0) + 1 >= $1 THEN NOW() + ($2::double precision * INTERVAL '1 millisecond') ELSE NULL END WHERE user_id=$3 AND \"tokenVersion\"=$4 RETURNING \"failedLoginCount\", \"lockedUntil\"::timestamptz AS \"lockedUntil\"",
         )
         .bind(MAX_FAILED_LOGIN_ATTEMPTS)
         .bind(LOCKOUT_DURATION_MS)
@@ -398,9 +403,15 @@ async fn login(
             }
             Err(error) => return AppError::Db(error).into_response(),
         };
-        let failed_count: i32 = failure_row.try_get("failedLoginCount").unwrap_or(0);
+        let failed_count: i32 = match failure_row.try_get("failedLoginCount") {
+            Ok(value) => value,
+            Err(error) => return AppError::Db(error).into_response(),
+        };
         let failure_locked_until: Option<chrono::DateTime<Utc>> =
-            failure_row.try_get("lockedUntil").ok();
+            match failure_row.try_get("lockedUntil") {
+                Ok(value) => value,
+                Err(error) => return AppError::Db(error).into_response(),
+            };
         if failed_count == MAX_FAILED_LOGIN_ATTEMPTS {
             let _ = queue_email_outbox(
                 &state,
@@ -410,15 +421,18 @@ async fn login(
                 &format!("Security alert for {} ({}).", full_name, email),
             )
             .await;
-            let _ = write_audit_log(
+            crate::audit::log_audit_failure(
+                write_audit_log(
                 &state,
                 Some(&user_id),
                 "AUTH_LOCKOUT_TRIGGERED",
                 "User",
                 &user_id,
                 json!({"email": email, "failedLoginCount": failed_count}),
-            )
-            .await;
+                )
+                .await,
+                "lock account after failed sign-ins",
+            );
             return (StatusCode::LOCKED, Json(json!({"error": "Account is locked due to 5 consecutive failed sign-in attempts. A security alert has been logged. Try again in 15 minutes.", "remainingMinutes": 15, "remainingAttempts": 0}))).into_response();
         }
         let (is_locked, mins, _) =
@@ -448,7 +462,7 @@ async fn login(
         match hash_password_async(password).await {
             Ok(new_hash) => {
                 if let Err(error) = sqlx::query(
-                    "UPDATE \"User\" SET \"passwordHash\"=$1,\"updatedAt\"=NOW() WHERE id=$2 AND \"tokenVersion\"=$3",
+                    "UPDATE \"User\" SET \"passwordHash\"=$1,\"updatedAt\"=NOW() WHERE user_id=$2 AND \"tokenVersion\"=$3",
                 )
                 .bind(new_hash)
                 .bind(&user_id)
@@ -466,7 +480,7 @@ async fn login(
     }
 
     let _ =
-        sqlx::query("UPDATE \"User\" SET \"failedLoginCount\"=0, \"lockedUntil\"=NULL WHERE id=$1 AND \"tokenVersion\"=$2")
+        sqlx::query("UPDATE \"User\" SET \"failedLoginCount\"=0, \"lockedUntil\"=NULL WHERE user_id=$1 AND \"tokenVersion\"=$2")
             .bind(&user_id)
             .bind(token_version)
             .execute(&state.db)
@@ -494,15 +508,18 @@ async fn login(
         }
     };
 
-    let _ = write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&user_id),
         "AUTH_LOGIN",
         "User",
         &user_id,
         json!({"email": email, "role": role}),
-    )
-    .await;
+        )
+        .await,
+        "sign in",
+    );
 
     let resp = json!({
         "user": {"id": user_id, "email": email, "fullName": full_name, "role": role, "status": status, "batchId": batch_id, "mustChangePassword": must_change_password},
@@ -520,19 +537,23 @@ async fn login(
 
 async fn logout(State(state): State<AppState>, auth: Option<AuthUser>) -> Response {
     if let Some(auth) = auth {
-        let _ = sqlx::query("UPDATE \"User\" SET \"tokenVersion\"=\"tokenVersion\"+1 WHERE id=$1")
-            .bind(&auth.0.sub)
-            .execute(&state.db)
-            .await;
-        let _ = write_audit_log(
+        let _ =
+            sqlx::query("UPDATE \"User\" SET \"tokenVersion\"=\"tokenVersion\"+1 WHERE user_id=$1")
+                .bind(&auth.0.sub)
+                .execute(&state.db)
+                .await;
+        crate::audit::log_audit_failure(
+            write_audit_log(
             &state,
             Some(&auth.0.sub),
             "LOGOUT",
             "User",
             &auth.0.sub,
             json!({}),
-        )
-        .await;
+            )
+            .await,
+            "sign out",
+        );
     }
     let cookie = cookie_str("", 0, secure_cookie(&state.config));
     let mut response = (
@@ -588,7 +609,7 @@ async fn forgot_password(
 
     let generic = "If an account exists for this email address, a password reset link has been sent. The link expires in 1 hour.";
 
-    let row = sqlx::query("SELECT id, \"fullName\" FROM \"User\" WHERE email=$1")
+    let row = sqlx::query("SELECT user_id AS id, \"fullName\" FROM \"User\" WHERE email=$1")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?;
@@ -609,7 +630,7 @@ async fn forgot_password(
         .await?;
         let (raw, hash) = create_opaque_token();
         let expires = Utc::now() + chrono::Duration::hours(1);
-        sqlx::query("INSERT INTO \"PasswordResetToken\" (id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,$4,NOW())")
+        sqlx::query("INSERT INTO \"PasswordResetToken\" (prt_id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,$4,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&user_id).bind(&hash).bind(expires).execute(&mut *tx).await?;
         let reset_url = format!(
             "{}/reset-password?token={}",
@@ -631,6 +652,10 @@ async fn forgot_password(
     }
 
     Ok(Json(json!({"message": generic})).into_response())
+}
+
+fn password_reset_user_update_sql() -> &'static str {
+    "UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, status=CASE WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END, \"verificationToken\"=CASE WHEN status='PENDING_VERIFICATION' THEN NULL ELSE \"verificationToken\" END, \"updatedAt\"=NOW() WHERE user_id=$2"
 }
 
 async fn reset_password(
@@ -661,13 +686,13 @@ async fn reset_password(
     }
 
     let hashed = hash_token(b.token.trim());
-    let row = sqlx::query("SELECT id, \"userId\", \"expiresAt\"::timestamptz, \"usedAt\"::timestamptz FROM \"PasswordResetToken\" WHERE \"tokenHash\"=$1")
+    let row = sqlx::query("SELECT prt_id AS id, \"userId\", \"expiresAt\"::timestamptz, \"usedAt\"::timestamptz FROM \"PasswordResetToken\" WHERE \"tokenHash\"=$1")
         .bind(&hashed).fetch_optional(&state.db).await?
         .ok_or_else(|| AppError::BadRequest("Invalid or expired reset token. Request a new password reset link.".into()))?;
     let rec_id: String = row.try_get("id")?;
     let user_id: String = row.try_get("userId")?;
     let expires: chrono::DateTime<Utc> = row.try_get("expiresAt")?;
-    let used: Option<chrono::DateTime<Utc>> = row.try_get("usedAt").ok();
+    let used: Option<chrono::DateTime<Utc>> = row.try_get("usedAt")?;
     if used.is_some() || expires <= Utc::now() {
         return Err(AppError::BadRequest(
             "Invalid or expired reset token. Request a new password reset link.".into(),
@@ -678,7 +703,7 @@ async fn reset_password(
     let mut tx = state.db.begin().await?;
     // Atomic claim: the token can only be consumed once.
     let claim = sqlx::query(
-        "UPDATE \"PasswordResetToken\" SET \"usedAt\"=NOW() WHERE id=$1 AND \"usedAt\" IS NULL",
+        "UPDATE \"PasswordResetToken\" SET \"usedAt\"=NOW() WHERE prt_id=$1 AND \"usedAt\" IS NULL",
     )
     .bind(&rec_id)
     .execute(&mut *tx)
@@ -689,34 +714,36 @@ async fn reset_password(
         ));
     }
 
-    sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE id=$2")
+    sqlx::query(password_reset_user_update_sql())
         .bind(&pw_hash).bind(&user_id).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    write_audit_log(
+    crate::audit::log_audit_failure(
+        write_audit_log(
         &state,
         Some(&user_id),
         "AUTH_PASSWORD_RESET",
         "User",
         &user_id,
         json!({"via": "RESET_TOKEN"}),
-    )
-    .await
-    .ok();
+        )
+        .await,
+        "reset password",
+    );
     Ok(Json(json!({"message": "Password updated successfully. You can now sign in with your new password."})).into_response())
 }
 
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
     let pre = if auth.0.role == "STUDENT" && !auth.must_change_password() {
-        let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE id=$1")
+        let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE user_id=$1")
             .bind(&auth.0.sub)
             .fetch_optional(&state.db)
             .await?;
         let required_hours: f64 = row
-            .and_then(|r| r.try_get::<f64, _>("requiredHours").ok())
+            .map(|r| r.try_get::<f64, _>("requiredHours"))
+            .transpose()?
             .unwrap_or(100.0);
-        crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours)
-            .await?
+        crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours).await?
     } else {
         false
     };
@@ -737,9 +764,20 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cookie_str, secure_cookie, source_ip};
+    use super::{password_reset_user_update_sql, source_ip};
+    use crate::auth::{cookie_str, secure_cookie};
     use axum::http::HeaderMap;
     use std::net::{IpAddr, SocketAddr};
+
+    #[test]
+    fn auth_password_reset_activates_pending_accounts_and_clears_verification_token() {
+        let sql = password_reset_user_update_sql();
+
+        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE'"));
+        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN NULL"));
+        assert!(sql.contains("ELSE status END"));
+        assert!(sql.contains("ELSE \"verificationToken\" END"));
+    }
 
     #[test]
     fn registration_source_ignores_forwarded_ip_from_public_peer() {

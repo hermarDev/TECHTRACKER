@@ -175,12 +175,11 @@ afterAll(async () => {
 });
 
 describe("P1 F10 live Pre-OJT completion", () => {
-  it("ignores a stale cached flag until hours and tasks actually qualify", async () => {
+  it("has no cached completion columns and derives the API field from live data", async () => {
+    const schema = await fs.readFile(new URL("../../prisma/schema.prisma", import.meta.url), "utf8");
+    expect(schema).not.toMatch(/^\s*preOjtCompleted\s/m);
+    expect(schema).not.toMatch(/^\s*preOjtCompletedAt\s/m);
     const student = await createVerifiedStudent("preojt");
-    await prisma.user.update({
-      where: { id: student.id },
-      data: { preOjtCompleted: true, preOjtCompletedAt: new Date() },
-    });
     const cookie = await login(student.email);
     const me = await api("/api/auth/me", {}, cookie);
     expect(((await jsonOf(me)).user as Record<string, unknown>).preOjtCompleted).toBe(false);
@@ -203,8 +202,8 @@ describe("P1 F10 live Pre-OJT completion", () => {
         timeOut: new Date("2026-11-01T18:00:00Z"),
         photoInKey: "attendance/p1.png",
         status: "APPROVED",
-        recordedHours: 10,
-        creditedHours: 100,
+        recordedMinutes: 600,
+        creditedMinutes: 6000,
       },
     });
     const meAfter = await api("/api/auth/me", {}, cookie);
@@ -255,8 +254,8 @@ describe("P1 F12 review state guards", () => {
         timeOut: new Date("2026-11-02T17:00:00Z"),
         photoInKey: "attendance/p1.png",
         status: "APPROVED",
-        recordedHours: 9,
-        creditedHours: 9,
+        recordedMinutes: 540,
+        creditedMinutes: 540,
       },
     });
     const cookie = await login("coordinator@aclc-mandaue.edu.ph", DEMO_PASSWORD);
@@ -343,7 +342,7 @@ describe("A4 long punch hours", () => {
     const res = await api("/api/attendance", { method: "POST", body: form }, cookie);
     expect(res.status).toBe(200);
     const stored = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: log.id } });
-    expect(stored.recordedHours).toBeLessThanOrEqual(4.5);
+    expect(stored.recordedMinutes).toBeLessThanOrEqual(270);
     expect(stored.isIrregular).toBe(true);
   });
 });
@@ -719,6 +718,57 @@ describe("P1 F16 conversation pagination", () => {
   });
 });
 
+describe("batch chat membership", () => {
+  it("uses current students in list and send responses without writing on GET", async () => {
+    const current = await createVerifiedStudent("chat-current");
+    const former = await createVerifiedStudent("chat-former");
+    const coordinator = await prisma.user.findUniqueOrThrow({
+      where: { email: "coordinator@aclc-mandaue.edu.ph" },
+    });
+    const batch = await prisma.batch.create({
+      data: {
+        name: `P1 Batch Chat ${RUN}`,
+        section: `P1-CHAT-${RUN}`,
+        academicYear: "2026-2027",
+        technicalStaffId: coordinator.id,
+      },
+    });
+    try {
+      await prisma.user.update({ where: { id: current.id }, data: { batchId: batch.id } });
+      const conversation = await prisma.conversation.create({
+        data: {
+          type: "BATCH",
+          batchId: batch.id,
+          members: { create: [{ userId: coordinator.id }, { userId: former.id }] },
+        },
+      });
+      const cookie = await login(current.email);
+      const list = await api("/api/messages", {}, cookie);
+      expect(list.status).toBe(200);
+      type Chat = { id: string; members: Array<{ userId: string }> };
+      const { conversations } = (await jsonOf(list)) as { conversations: Chat[] };
+      const memberIds = [current.id, coordinator.id].sort();
+      const listed = conversations.find(({ id }) => id === conversation.id);
+      expect(listed?.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+      expect(await prisma.conversationMember.count({
+        where: { conversationId: conversation.id, userId: current.id },
+      })).toBe(0);
+
+      const sent = await api("/api/messages", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: conversation.id, body: "Hello batch" }),
+      }, cookie);
+      expect(sent.status).toBe(201);
+      const response = (await jsonOf(sent)) as { conversation: Chat };
+      expect(response.conversation.members.map(({ userId }) => userId).sort()).toEqual(memberIds);
+    } finally {
+      await prisma.conversation.deleteMany({ where: { batchId: batch.id } });
+      await prisma.user.deleteMany({ where: { id: { in: [current.id, former.id] } } });
+      await prisma.batch.delete({ where: { id: batch.id } });
+    }
+  });
+});
+
 describe("C2 message-history cursor pagination", () => {
   it("pages a member's thread newest-first with stable cursors and a 50-message cap", async () => {
     const student = await createVerifiedStudent("msg-cursor");
@@ -858,7 +908,7 @@ describe("Message contacts and student-to-staff chat", () => {
       role: string;
     }>;
     const contactIds = contacts.map((contact) => contact.id);
-    expect(contactIds).toContain(batch.coordinatorId);
+    expect(contactIds).toContain(batch.technicalStaffId);
     expect(contactIds).toContain(otherStudent.id);
     for (const { id } of superadmins) {
       expect(contactIds).toContain(id);
@@ -978,7 +1028,7 @@ describe("Message contacts and student-to-staff chat", () => {
         name: `P1 Other Batch ${RUN}`,
         section: `P1-${RUN}`,
         academicYear: "2026-2027",
-        coordinatorId: otherAdmin.id,
+        technicalStaffId: otherAdmin.id,
       },
     });
     const outsideStudent = await prisma.user.create({
@@ -1231,7 +1281,7 @@ describe("P1 unassigned student tasks", () => {
       expect(key).toBeTruthy();
 
       const coordinator = await prisma.user.findUniqueOrThrow({
-        where: { id: batch.coordinatorId },
+        where: { id: batch.technicalStaffId! },
         select: { email: true },
       });
       const downloaded = await api(`/api/files/${key}`, {}, await login(coordinator.email, DEMO_PASSWORD));
@@ -1258,7 +1308,7 @@ describe("P1 unassigned student tasks", () => {
       }, loggerCookie);
       expect(loggerDenied.status).toBe(403);
 
-      await prisma.attendanceLog.create({
+      const openShift = await prisma.attendanceLog.create({
         data: {
           studentId: logger.id,
           batchId: batch.id,
@@ -1276,6 +1326,19 @@ describe("P1 unassigned student tasks", () => {
         }),
       }, loggerCookie);
       expect(teammateDenied.status).toBe(403);
+
+      await prisma.attendanceLog.update({
+        where: { id: openShift.id },
+        data: { status: "REJECTED" },
+      });
+      const rejectedShiftDenied = await api("/api/tasks/self", {
+        method: "POST",
+        body: selfTaskForm({ title: `Rejected shift ${RUN}`, category: `Rejected shift ${RUN}` }),
+      }, loggerCookie);
+      expect(rejectedShiftDenied.status).toBe(403);
+      const batchmates = await api("/api/tasks/batchmates", {}, await login(teammate.email));
+      const batchmateRows = (await jsonOf(batchmates)).batchmates as Array<{ id: string; onDuty: boolean }>;
+      expect(batchmateRows.find((row) => row.id === logger.id)?.onDuty).toBe(false);
     });
   });
 
@@ -1424,7 +1487,7 @@ describe("P1 admin audit scoping", () => {
         name: `P1 Audit Batch ${RUN}`,
         section: "P1-Audit",
         academicYear: "2026-2027",
-        coordinatorId: adminB.id,
+        technicalStaffId: adminB.id,
       },
     });
     try {
@@ -1498,7 +1561,7 @@ describe("Live duty status", () => {
           section: `P1-LD-${RUN}`,
           academicYear: "2026-2027",
           isActive: true,
-          coordinatorId: testAdmin.id,
+          technicalStaffId: testAdmin.id,
         },
       });
       batchIds.push(ownBatch.id);
@@ -1508,7 +1571,7 @@ describe("Live duty status", () => {
           section: `P1-OTHER-${RUN}`,
           academicYear: "2026-2027",
           isActive: true,
-          coordinatorId: adminB.id,
+          technicalStaffId: adminB.id,
         },
       });
       batchIds.push(otherBatch.id);
@@ -1611,7 +1674,7 @@ describe("Live duty status", () => {
         section: `P1-SUPER-${RUN}`,
         academicYear: "2026-2027",
         isActive: true,
-        coordinatorId: adminB.id,
+        technicalStaffId: adminB.id,
       },
     });
     let studentId: string | null = null;

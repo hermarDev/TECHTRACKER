@@ -166,13 +166,13 @@ export function DutyShiftPanel({ clock }: DutyShiftPanelProps) {
           </div>
 
           {duty.warning && (
-            <p className={`${variant === "compact" ? "mt-2 px-3 py-2 text-xs" : "mt-3 px-3 py-3 text-sm"} rounded-lg border border-warning-surface/35 bg-warning-surface/10 text-warning`} role="status" data-testid="smart-duty-warning">
+            <p className={`${variant === "compact" ? "mt-2 px-3 py-2 text-xs" : "mt-3 px-3 py-3 text-sm"} rounded-lg border border-warning-surface bg-muted text-warning`} role="status" data-testid="smart-duty-warning">
               {duty.warning}
             </p>
           )}
           {selectedSchedule && !eligibleSchedules.some((schedule) => schedule.id === selectedSchedule.id) && !duty.openSession && (
-            <p className="mt-3 rounded-lg border border-warning-surface/35 bg-warning-surface/10 px-3 py-3 text-sm text-warning" role="status">
-              This shift is outside its scheduled window. Your punch may need coordinator review.
+            <p className="mt-3 rounded-lg border border-warning-surface bg-muted px-3 py-3 text-sm text-warning" role="status">
+              This Duty Shift is outside its scheduled window and may need Technical Staff review.
             </p>
           )}
 
@@ -186,7 +186,7 @@ export function DutyShiftPanel({ clock }: DutyShiftPanelProps) {
             </Button>
           )}
           {submitError && (
-            <p className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-3 text-sm text-destructive" role="alert" data-testid="smart-duty-error">
+            <p className="mt-3 rounded-lg border border-destructive bg-destructive-fill px-3 py-3 text-sm text-destructive" role="alert" data-testid="smart-duty-error">
               {submitError}
             </p>
           )}

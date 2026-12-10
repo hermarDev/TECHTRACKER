@@ -14,7 +14,7 @@ test("report filters show labels and stay aligned without overflow", async ({ pa
   await page.route("**/api/auth/me", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({ user: { id: "admin-1", fullName: "Test Coordinator", email: "admin@example.test", role: "ADMIN" } }),
+    body: JSON.stringify({ user: { id: "admin-1", fullName: "Test Technical Staff", email: "admin@example.test", role: "ADMIN" } }),
   }));
   await page.route("**/api/notifications**", (route) => route.fulfill({
     status: 200,

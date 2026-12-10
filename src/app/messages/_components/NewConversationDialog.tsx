@@ -79,7 +79,7 @@ export function NewConversationDialog({ messages, me }: NewConversationDialogPro
           <DialogTitle>{effectivePickerMode === "DIRECT" ? "New Direct Message" : "New Conversation"}</DialogTitle>
           <DialogDescription>
             {me.role === "STUDENT"
-              ? "Message your batchmates, Admin, or any SuperAdmin directly."
+              ? "Message your batchmates, Technical Staff, or the Technical Head directly."
               : "Message eligible contacts directly or send a batch announcement."}
           </DialogDescription>
         </DialogHeader>

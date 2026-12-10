@@ -8,9 +8,12 @@ import {
   Info,
   Laptop,
 } from "lucide-react";
+import { formatMinutesHm, hoursToMinutes } from "@/lib/hours";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { DashboardDisclosure } from "@/components/shell/DashboardDisclosure";
+import { DashboardOverview } from "@/components/shell/DashboardOverview";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { KeyValue } from "@/components/shell/KeyValue";
 import { SectionCard } from "@/components/shell/SectionCard";
@@ -30,6 +33,7 @@ type Metrics = {
   inspectionsPendingReview: number | null;
   defectRooms: number | null;
   flaggedUnits: number | null;
+  dutyMinutes?: number | null;
   dutyHours: number | null;
   dailyActivity: DailyActivity[];
   batchDutyProgress: BatchDutyProgress[];
@@ -131,9 +135,9 @@ export default function AdminDashboardPage() {
     return (
       <main className="flex min-h-screen items-center justify-center p-8">
         {error ? (
-          <EmptyState kind="error" title="Coordinator dashboard unavailable" description={error} />
+          <EmptyState kind="error" title="Technical Staff dashboard unavailable" description={error} />
         ) : (
-          <EmptyState kind="loading" title="Loading coordinator dashboard" />
+          <EmptyState kind="loading" title="Loading Technical Staff dashboard" />
         )}
       </main>
     );
@@ -141,12 +145,12 @@ export default function AdminDashboardPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Admin Dashboard">
-        <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
+      <AppShell user={user} unreadNotifications={unread} title="Technical Staff Dashboard">
+        <Alert variant="destructive" className="border-destructive bg-destructive-fill">
           <CircleAlert />
-          <AlertTitle>Coordinator area</AlertTitle>
+          <AlertTitle>Technical Staff area</AlertTitle>
           <AlertDescription>
-            This dashboard is for Admin accounts. Your student home is at /student.
+            This dashboard is for Technical Staff accounts. Your student home is at /student.
           </AlertDescription>
         </Alert>
       </AppShell>
@@ -154,24 +158,26 @@ export default function AdminDashboardPage() {
   }
 
   const metricValue = (value: number | null) => value === null ? "—" : value.toLocaleString();
+  const completedStudents = metrics.batchDutyProgress.reduce((total, batch) => total + batch.completedCount, 0);
+  const assignedStudents = metrics.batchDutyProgress.reduce((total, batch) => total + batch.totalStudents, 0);
 
   return (
     <AppShell
       user={user}
       unreadNotifications={unread}
-      title="Admin Dashboard"
+      title="Technical Staff Dashboard"
       subtitle="100-hour duty accounting and laboratory condition oversight"
     >
       <div className="grid gap-5">
         {error && (
-          <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
+          <Alert variant="destructive" className="border-destructive bg-destructive-fill">
             <CircleAlert />
             <AlertTitle>Connection problem</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
 
-        <SectionCard title="Pending reviews" description="Priority queues with work waiting for coordinator review.">
+        <SectionCard title="Pending reviews" description="Priority queues with work waiting for Technical Staff review.">
           <ul className="grid gap-2">
               <li>
                 <Link
@@ -235,8 +241,23 @@ export default function AdminDashboardPage() {
           </ul>
         </SectionCard>
 
-        <div className="grid min-w-0 gap-5 lg:grid-cols-2">
-          <SectionCard title="100-hour duty progress by batch" description="Average approved hours and students who have reached the target.">
+        <DashboardOverview label="Program overview" metrics={[
+          { label: "Students", href: "/admin/students", value: metrics.studentsTotal, chartTitle: "Weekly accredited duty hours", chart: <MiniBarChart data={metrics.dailyActivity} metric="hours" label="Accredited hours by day" /> },
+          { label: "Account", href: "/profile", value: 1, chartTitle: "Task review workload", chart: <OutcomeProgressBar label="Tasks" segments={[
+            { label: "Awaiting review", value: metrics.tasksPendingReview ?? 0, tone: "warning" },
+            { label: "Other tasks", value: (metrics.tasksTotal ?? 0) - (metrics.tasksPendingReview ?? 0) },
+          ]} /> },
+          { label: "Batches", href: "/admin/batches", value: metrics.batchesTotal, chartTitle: "Duty-hour targets by batch", chart: <OutcomeProgressBar label="Students in duty batches" segments={[
+            { label: "Target reached", value: completedStudents, tone: "success" },
+            { label: "Below target", value: assignedStudents - completedStudents },
+          ]} /> },
+          { label: "Lab Inspections", href: "/inspections", value: metrics.inspectionsTotal, chartTitle: "Lab inspection review workload", chart: <OutcomeProgressBar label="Lab inspections" segments={[
+            { label: "Awaiting review", value: metrics.inspectionsPendingReview ?? 0, tone: "warning" },
+            { label: "Reviewed", value: (metrics.inspectionsTotal ?? 0) - (metrics.inspectionsPendingReview ?? 0), tone: "success" },
+          ]} /> },
+        ]} />
+
+        <DashboardDisclosure title="100-hour duty progress by batch" description="Average approved hours and students who have reached the target.">
             {metrics.batchDutyProgress.length === 0 ? <EmptyState kind="empty" title="Batch progress unavailable" description="Progress appears when approved duty-hour data is available." /> : (
               <ul className="grid gap-3">
                 {metrics.batchDutyProgress.map((batch) => (
@@ -253,13 +274,9 @@ export default function AdminDashboardPage() {
                 ))}
               </ul>
             )}
-          </SectionCard>
-          <SectionCard title="Weekly duty hours" description="Approved or logged duty hours across the last 7 days.">
-            <MiniBarChart data={metrics.dailyActivity} metric="hours" label="Duty hours by day" />
-          </SectionCard>
-        </div>
+        </DashboardDisclosure>
 
-        <SectionCard title="Live duty" description="Current session summary and students with an open duty session." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
+        <DashboardDisclosure title="Live duty" description="Current session summary and students with an open duty session." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
           {liveDutyError ? <EmptyState kind="error" title="Live duty is unavailable" description="The current summary could not be loaded." /> : !liveDuty ? <EmptyState kind="loading" title="Loading live duty" /> : (
             <>
               <dl className="mb-4 grid grid-cols-3 gap-3">
@@ -279,25 +296,22 @@ export default function AdminDashboardPage() {
               ) : <p className="text-sm text-muted-foreground">No students have an open duty session.</p>}
             </>
           )}
-        </SectionCard>
+        </DashboardDisclosure>
 
-        <SectionCard title="Program snapshot" description="Counts scoped to batches you coordinate">
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
-            <KeyValue label="Duty hours recorded" value={metrics.dutyHours === null ? "—" : `${metrics.dutyHours.toFixed(2)} h`} valueClassName="font-mono tabular-ledger" />
+        <DashboardDisclosure title="Program snapshot" description="Counts scoped to batches you coordinate">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
+            <KeyValue label="Duty time recorded" value={metrics.dutyMinutes != null ? formatMinutesHm(metrics.dutyMinutes) : metrics.dutyHours === null ? "—" : formatMinutesHm(hoursToMinutes(metrics.dutyHours))} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />
-            <KeyValue label="Lab inspections" value={metricValue(metrics.inspectionsTotal)} valueClassName="font-mono tabular-ledger" />
-            <KeyValue label="Students" value={metricValue(metrics.studentsTotal)} valueClassName="font-mono tabular-ledger" />
-            <KeyValue label="Duty batches" value={metricValue(metrics.batchesTotal)} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Assignments" value={metricValue(metrics.assignmentsTotal)} valueClassName="font-mono tabular-ledger" />
           </dl>
           {(metrics.attendanceEscalated !== null || metrics.defectRooms !== null || metrics.flaggedUnits !== null) && (
             <p className="mt-4 border-t border-border pt-3 text-sm text-muted-foreground">
-              {metrics.attendanceEscalated !== null && `${metrics.attendanceEscalated} attendance escalated to SuperAdmin`}
+              {metrics.attendanceEscalated !== null && `${metrics.attendanceEscalated} attendance escalated to the Technical Head`}
               {metrics.defectRooms !== null && ` · ${metrics.defectRooms} rooms with defects`}
               {metrics.flaggedUnits !== null && ` · ${metrics.flaggedUnits} units flagged`}
             </p>
           )}
-        </SectionCard>
+        </DashboardDisclosure>
 
         <Alert className="border-border bg-muted/50 text-muted-foreground">
           <Info aria-hidden="true" />

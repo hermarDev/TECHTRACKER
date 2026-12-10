@@ -22,7 +22,7 @@ pub async fn write_audit_log_db(
     details: Value,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"AuditLog\" (id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
+        "INSERT INTO \"AuditLog\" (audit_log_id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(actor_id)
@@ -44,7 +44,7 @@ pub async fn write_audit_log_tx(
     details: Value,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"AuditLog\" (id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
+        "INSERT INTO \"AuditLog\" (audit_log_id, \"actorId\", action, \"entityType\", \"entityId\", details, \"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(actor_id)
@@ -57,6 +57,12 @@ pub async fn write_audit_log_tx(
     Ok(())
 }
 
+pub fn log_audit_failure(error: Result<(), impl std::fmt::Display>, context: &str) {
+    if let Err(error) = error {
+        tracing::error!(%error, context, "Audit log write failed");
+    }
+}
+
 pub async fn queue_email_outbox(
     state: &AppState,
     to_email: &str,
@@ -65,7 +71,7 @@ pub async fn queue_email_outbox(
     body: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"EmailOutbox\" (id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
+        "INSERT INTO \"EmailOutbox\" (email_outbox_id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(to_email)
@@ -85,7 +91,7 @@ pub async fn queue_email_outbox_tx(
     body: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO \"EmailOutbox\" (id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
+        "INSERT INTO \"EmailOutbox\" (email_outbox_id, \"toEmail\", subject, body, category, \"createdAt\") VALUES ($1,$2,$3,$4,$5,NOW())"
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(to_email)
@@ -95,4 +101,13 @@ pub async fn queue_email_outbox_tx(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn audit_failure_helper_accepts_and_reports_database_errors() {
+        let error = Err(sqlx::Error::RowNotFound);
+        super::log_audit_failure(error, "test audit action");
+    }
 }

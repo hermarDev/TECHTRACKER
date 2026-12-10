@@ -66,10 +66,10 @@ function createTask(
 beforeAll(async () => {
   const batch = await prisma.batch.findUniqueOrThrow({
     where: { name: "BSIT-4A Batch 2026-1" },
-    include: { coordinator: true },
+    include: { technicalStaff: true },
   });
   batchId = batch.id;
-  coordinator = batch.coordinator;
+  coordinator = batch.technicalStaff!;
   const passwordHash = await hash(password, 10);
   async function makeStudent(label: string) {
     const user = await prisma.user.create({

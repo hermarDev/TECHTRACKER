@@ -83,7 +83,7 @@ export function ConversationList({ messages, me }: ConversationListProps) {
             kind="empty"
             title="No conversations yet"
             description={me.role === "STUDENT"
-              ? "Start a direct message with your coordinator or a SuperAdmin."
+              ? "Start a direct message with your Technical Staff contact or the Technical Head."
               : "Use “New Conversation” to start one."}
             className="px-4 py-6"
           />

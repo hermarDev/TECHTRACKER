@@ -90,6 +90,7 @@ export function InspectionPhotoCapture({
   const captureInputRef = React.useRef<HTMLInputElement | null>(null);
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
+  const cameraSessionRef = React.useRef(0);
 
   const [error, setError] = React.useState<string | null>(null);
   const [failedFile, setFailedFile] = React.useState<File | null>(null);
@@ -115,6 +116,7 @@ export function InspectionPhotoCapture({
 
   React.useEffect(() => {
     return () => {
+      cameraSessionRef.current += 1;
       stopCameraStream();
       if (capturedPreviewUrl) URL.revokeObjectURL(capturedPreviewUrl);
     };
@@ -188,6 +190,7 @@ export function InspectionPhotoCapture({
     setCapturedFile(null);
     setCameraError(null);
     setCameraStarting(true);
+    const session = ++cameraSessionRef.current;
 
     if (
       typeof window === "undefined" ||
@@ -205,12 +208,17 @@ export function InspectionPhotoCapture({
         video: { facingMode: { ideal: "environment" } },
         audio: false,
       });
+      if (session !== cameraSessionRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
     } catch (err) {
+      if (session !== cameraSessionRef.current) return;
       const name = err instanceof DOMException ? err.name : "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
         setCameraError("Camera permission was denied. Allow camera access or use Upload photo instead.");
@@ -220,7 +228,7 @@ export function InspectionPhotoCapture({
         setCameraError("Could not start the camera. Use Upload photo instead.");
       }
     } finally {
-      setCameraStarting(false);
+      if (session === cameraSessionRef.current) setCameraStarting(false);
     }
   }, [stopCameraStream, capturedPreviewUrl]);
 
@@ -231,6 +239,7 @@ export function InspectionPhotoCapture({
   };
 
   const handleCloseCamera = () => {
+    cameraSessionRef.current += 1;
     stopCameraStream();
     if (capturedPreviewUrl) {
       URL.revokeObjectURL(capturedPreviewUrl);

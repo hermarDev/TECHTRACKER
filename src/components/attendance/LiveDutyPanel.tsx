@@ -533,7 +533,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
       )}
 
       {Object.keys(selectedStudents).length > 0 && (
-        <div data-testid="live-duty-bulk-actions" className="sticky-action-bar fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-sm lg:sticky lg:bottom-0 lg:mt-4 lg:rounded-lg lg:border lg:pb-3">
+        <div data-testid="live-duty-bulk-actions" className="sticky-action-bar fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-40 border-t border-border bg-card p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-sm lg:sticky lg:bottom-0 lg:mt-4 lg:rounded-lg lg:border lg:pb-3">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
             <span className="font-medium">{Object.keys(selectedStudents).length} selected</span>
             <div className="flex flex-wrap gap-2">

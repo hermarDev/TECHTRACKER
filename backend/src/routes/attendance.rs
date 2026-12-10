@@ -76,10 +76,10 @@ async fn live_duty(
     }
 
     let mut expected_query = QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT COUNT(*)::bigint FROM \"User\" u JOIN \"Batch\" b ON b.id=u.\"batchId\" WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE'",
+        "SELECT COUNT(*)::bigint FROM \"User\" u JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE'",
     );
     let mut open_query = QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT a.id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.id=a.\"studentId\" JOIN \"Batch\" b ON b.id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
+        "SELECT a.attendance_log_id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.batch_id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.schedule_id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.user_id=a.\"studentId\" JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
     );
 
     if actor_scope.role == crate::scope::Role::Admin {
@@ -108,12 +108,12 @@ async fn live_duty(
     if !student_ids.is_empty() {
         let task_rows = sqlx::query(
             "WITH task_candidates AS (\
-               SELECT ta.\"studentId\" AS student_id,t.id,t.title,ta.status::text AS status,t.origin,t.\"targetLab\" AS target_lab,GREATEST(ta.\"updatedAt\",ta.\"createdAt\",t.\"createdAt\") AS activity_at \
-               FROM \"TaskAssignment\" ta JOIN \"Task\" t ON t.id=ta.\"taskId\" \
+               SELECT ta.\"studentId\" AS student_id,t.task_id AS id,t.title,ta.status::text AS status,t.origin,t.\"targetLab\" AS target_lab,GREATEST(ta.\"updatedAt\",ta.\"createdAt\",t.\"createdAt\") AS activity_at \
+               FROM \"TaskAssignment\" ta JOIN \"Task\" t ON t.task_id=ta.\"taskId\" \
                WHERE ta.\"studentId\"=ANY($1) AND ta.status::text='IN_PROGRESS' \
                UNION ALL \
-               SELECT t.\"createdById\" AS student_id,t.id,t.title,ta.status::text AS status,t.origin,t.\"targetLab\" AS target_lab,GREATEST(ta.\"updatedAt\",t.\"createdAt\") AS activity_at \
-               FROM \"Task\" t JOIN \"TaskAssignment\" ta ON ta.\"taskId\"=t.id AND ta.\"studentId\"=t.\"createdById\" \
+               SELECT t.\"createdById\" AS student_id,t.task_id AS id,t.title,ta.status::text AS status,t.origin,t.\"targetLab\" AS target_lab,GREATEST(ta.\"updatedAt\",t.\"createdAt\") AS activity_at \
+               FROM \"Task\" t JOIN \"TaskAssignment\" ta ON ta.\"taskId\"=t.task_id AND ta.\"studentId\"=t.\"createdById\" \
                WHERE t.\"createdById\"=ANY($1) AND t.origin='UNASSIGNED' \
                  AND t.\"createdAt\"::timestamptz >= ($2::date::timestamp AT TIME ZONE 'Asia/Manila') \
                  AND t.\"createdAt\"::timestamptz < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Manila') \
@@ -146,21 +146,6 @@ async fn live_duty(
     let mut prior_day_open_count = 0_i64;
     let mut active_today_count = 0_i64;
     let mut idle_count = 0_i64;
-    for row in &open_rows {
-        let schedule_label: String = row.try_get("schedule_label")?;
-        *by_schedule.entry(schedule_label).or_default() += 1;
-        let shift_date: NaiveDate = row.try_get("shift_date")?;
-        if shift_date < shift_day {
-            prior_day_open_count += 1;
-        } else if shift_date == shift_day {
-            active_today_count += 1;
-        }
-        let student_id: &str = row.try_get("student_id")?;
-        if !active_tasks.contains_key(student_id) {
-            idle_count += 1;
-        }
-    }
-
     let mut items = Vec::new();
     for row in &open_rows {
         let student_id: String = row.try_get("student_id")?;
@@ -180,6 +165,16 @@ async fn live_duty(
         let is_prior_day = shift_date < shift_day;
         if !live_duty_scope_matches(scope, shift_date, shift_day) {
             continue;
+        }
+
+        *by_schedule.entry(schedule_label).or_default() += 1;
+        if is_prior_day {
+            prior_day_open_count += 1;
+        } else if shift_date == shift_day {
+            active_today_count += 1;
+        }
+        if !active_tasks.contains_key(&student_id) {
+            idle_count += 1;
         }
         let end_time: Option<String> = row.try_get("end_time")?;
         let grace_minutes: i32 = row.try_get::<Option<i32>, _>("grace_minutes")?.unwrap_or(0);
@@ -220,7 +215,7 @@ async fn live_duty(
         "serverTime": now.to_rfc3339(),
         "shiftDate": shift_day.format("%Y-%m-%d").to_string(),
         "summary": {
-            "onDutyTotal": open_rows.len(),
+            "onDutyTotal": items.len(),
             "expectedActiveStudents": expected_active_students,
             "priorDayOpenCount": prior_day_open_count,
             "activeTodayCount": active_today_count,
@@ -263,7 +258,7 @@ async fn current_duty_payload(
     let schedules_query = async {
         match batch_id.as_deref() {
         Some(batch_id) => {
-            sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
+            sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
                 .bind(batch_id)
                 .fetch_all(&state.db)
                 .await
@@ -272,19 +267,19 @@ async fn current_duty_payload(
         }
     };
     let open_session_query = sqlx::query(
-        "SELECT a.id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status = 'PENDING' ORDER BY a.\"timeIn\" DESC LIMIT 1",
+        "SELECT a.attendance_log_id AS id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status = 'PENDING' ORDER BY a.\"timeIn\" DESC LIMIT 1",
     )
     .bind(student_id)
     .fetch_optional(&state.db);
     let completed_schedules_query = sqlx::query_scalar(
-        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"=$2 AND (\"timeOut\" IS NOT NULL OR status = 'APPROVED') AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
+        "SELECT DISTINCT \"scheduleId\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND \"shiftDate\"::date=$2 AND (\"timeOut\" IS NOT NULL OR status = 'APPROVED') AND status != 'REJECTED' AND \"scheduleId\" IS NOT NULL",
     )
     .bind(student_id)
-    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+    .bind(shift_day)
     .fetch_all(&state.db);
     let progress_query = sqlx::query(
-        "SELECT COALESCE(SUM(\"creditedHours\") FILTER (WHERE status::text='APPROVED'),0) AS \"creditedHours\", \
-         COALESCE(SUM(\"recordedHours\") FILTER (WHERE status::text IN ('PENDING','ESCALATED')),0) AS \"pendingHours\", \
+        "SELECT COALESCE(SUM(\"creditedMinutes\") FILTER (WHERE status::text='APPROVED'),0)::bigint AS \"creditedMinutes\", \
+         COALESCE(SUM(\"recordedMinutes\") FILTER (WHERE status::text IN ('PENDING','ESCALATED')),0)::bigint AS \"pendingMinutes\", \
          NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" WHERE \"studentId\"=$1 AND status::text<>'ACCEPTED') AS \"allTasksAccepted\" \
          FROM \"AttendanceLog\" WHERE \"studentId\"=$1",
     )
@@ -297,41 +292,45 @@ async fn current_duty_payload(
         progress_query,
     )?;
 
-    let open_session = open_row.as_ref().map(|row| {
-        json!({
-            "id": row.try_get::<String,_>("id").unwrap_or_default(),
-            "scheduleId": row.try_get::<Option<String>,_>("scheduleId").unwrap_or(None),
-            "timeIn": row.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.with_timezone(&duty::manila_tz()).date_naive().format("%Y-%m-%d").to_string()).unwrap_or_default(),
+    let open_session = open_row
+        .as_ref()
+        .map(|row| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "scheduleId": row.try_get::<Option<String>, _>("scheduleId")?,
+                "timeIn": row.try_get::<chrono::DateTime<Utc>, _>("timeIn")?.to_rfc3339(),
+                "shiftDate": row.try_get::<chrono::DateTime<Utc>, _>("shiftDate")?.with_timezone(&duty::manila_tz()).date_naive().format("%Y-%m-%d").to_string(),
+            }))
         })
-    });
-    let has_incomplete_schedule = schedules.iter().any(|row| {
-        let sid = row.try_get::<String, _>("id").unwrap_or_default();
-        !completed_schedule_ids.contains(&sid)
-    });
+        .transpose()?;
+    let mut has_incomplete_schedule = false;
+    for row in &schedules {
+        let sid = row.try_get::<String, _>("id")?;
+        if !completed_schedule_ids.contains(&sid) {
+            has_incomplete_schedule = true;
+            break;
+        }
+    }
     let can_time_in = open_row.is_none() && batch_id.is_some() && has_incomplete_schedule;
     let can_time_out = open_row.is_some();
     let current_minute = now_local.hour() as i32 * 60 + now_local.minute() as i32;
     let warning = if let Some(row) = open_row.as_ref() {
         let prior_shift = row
-            .try_get::<chrono::DateTime<Utc>, _>("shiftDate")
-            .ok()
-            .is_some_and(|date| date.with_timezone(&duty::manila_tz()).date_naive() < shift_day);
-        let start_time = row.try_get::<Option<String>, _>("startTime").ok().flatten();
-        let end_time = row.try_get::<Option<String>, _>("endTime").ok().flatten();
-        let grace = row
-            .try_get::<Option<i32>, _>("graceMinutes")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+            .try_get::<chrono::DateTime<Utc>, _>("shiftDate")?
+            .with_timezone(&duty::manila_tz())
+            .date_naive()
+            < shift_day;
+        let start_time = row.try_get::<Option<String>, _>("startTime")?;
+        let end_time = row.try_get::<Option<String>, _>("endTime")?;
+        let grace = row.try_get::<Option<i32>, _>("graceMinutes")?.unwrap_or(0);
         if prior_shift {
-            Some("An open shift is from an earlier Mandaue date. Complete Time-Out and ask your coordinator to review its hours.".to_string())
+            Some("An open shift is from an earlier Mandaue date. Complete Time-Out and ask your Technical Staff contact to review its hours.".to_string())
         } else if let (Some(start), Some(end)) = (start_time, end_time) {
             (!duty::schedule_window_contains(current_minute, &start, &end, grace)).then(|| {
                 "Time-Out is outside the schedule window; hours may be capped.".to_string()
             })
         } else {
-            Some("The open shift has no matching schedule; ask your coordinator to review its hours.".to_string())
+            Some("The open shift has no matching schedule; ask your Technical Staff contact to review its hours.".to_string())
         }
     } else if batch_id.is_none() {
         Some("A batch assignment is required before Time-In.".to_string())
@@ -339,29 +338,39 @@ async fn current_duty_payload(
         Some("No active schedule is available for your batch.".to_string())
     } else if !has_incomplete_schedule {
         Some("Today's scheduled shift is already completed.".to_string())
-    } else if !schedules.iter().any(|row| {
-        let start = row.try_get::<String, _>("startTime").unwrap_or_default();
-        let end = row.try_get::<String, _>("endTime").unwrap_or_default();
-        let grace = row.try_get::<i32, _>("graceMinutes").unwrap_or(0);
-        duty::schedule_window_contains(current_minute, &start, &end, grace)
-    }) {
-        Some("Time-In is outside the schedule window and will be marked irregular.".to_string())
     } else {
-        None
+        let mut inside_any = false;
+        for row in &schedules {
+            let start = row.try_get::<String, _>("startTime")?;
+            let end = row.try_get::<String, _>("endTime")?;
+            let grace = row.try_get::<i32, _>("graceMinutes")?;
+            if duty::schedule_window_contains(current_minute, &start, &end, grace) {
+                inside_any = true;
+                break;
+            }
+        }
+        if !inside_any {
+            Some("Time-In is outside the schedule window and will be marked irregular.".to_string())
+        } else {
+            None
+        }
     };
-    let schedules_json: Vec<serde_json::Value> = schedules
+    let schedules_json = schedules
         .into_iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<String,_>("id").unwrap_or_default(),
-                "label": row.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": row.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": row.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": row.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": row.try_get::<String,_>("batchId").unwrap_or_default(),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": row.try_get::<String, _>("id")?,
+                "label": row.try_get::<String, _>("label")?,
+                "startTime": row.try_get::<String, _>("startTime")?,
+                "endTime": row.try_get::<String, _>("endTime")?,
+                "graceMinutes": row.try_get::<i32, _>("graceMinutes")?,
+                "batchId": row.try_get::<String, _>("batchId")?,
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    let credited_minutes = progress.try_get::<i64, _>("creditedMinutes").unwrap_or(0);
+    let pending_minutes = progress.try_get::<i64, _>("pendingMinutes").unwrap_or(0);
 
     Ok(json!({
         "serverTime": now.to_rfc3339(),
@@ -369,9 +378,11 @@ async fn current_duty_payload(
         "openSession": open_session,
         "schedules": schedules_json,
         "completedScheduleIds": completed_schedule_ids,
-        "creditedHours": progress.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-        "pendingHours": progress.try_get::<f64,_>("pendingHours").unwrap_or(0.0),
-        "allTasksAccepted": progress.try_get::<bool,_>("allTasksAccepted").unwrap_or(false),
+        "creditedMinutes": credited_minutes,
+        "pendingMinutes": pending_minutes,
+        "creditedHours": duty::minutes_to_hours(credited_minutes),
+        "pendingHours": duty::minutes_to_hours(pending_minutes),
+        "allTasksAccepted": progress.try_get::<bool, _>("allTasksAccepted")?,
         "canTimeIn": can_time_in,
         "canTimeOut": can_time_out,
         "warning": warning,
@@ -399,31 +410,35 @@ async fn discard_field_capped(field: &mut Field<'_>, max_bytes: usize) -> Result
         .map_err(|_| AppError::BadRequest("Multipart field is empty or too large.".into()))
 }
 
-fn attendance_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
-    json!({
-        "id": row.try_get::<String,_>("id").unwrap_or_default(),
-        "studentId": row.try_get::<String,_>("studentId").unwrap_or_default(),
-        "batchId": row.try_get::<String,_>("batchId").unwrap_or_default(),
-        "scheduleId": row.try_get::<Option<String>,_>("scheduleId").unwrap_or(None),
-        "shiftDate": row.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "timeIn": row.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "timeOut": row.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
-        "photoInKey": row.try_get::<String,_>("photoInKey").unwrap_or_default(),
-        "photoOutKey": row.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
-        "isIrregular": row.try_get::<bool,_>("isIrregular").unwrap_or(false),
-        "irregularReason": row.try_get::<Option<String>,_>("irregularReason").unwrap_or(None),
-        "status": row.try_get::<String,_>("status").unwrap_or_default(),
-        "recordedHours": row.try_get::<f64,_>("recordedHours").unwrap_or(0.0),
-        "creditedHours": row.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-        "reviewerId": row.try_get::<Option<String>,_>("reviewerId").unwrap_or(None),
-        "reviewerRemarks": row.try_get::<Option<String>,_>("reviewerRemarks").unwrap_or(None),
-        "reviewedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "correctedById": row.try_get::<Option<String>,_>("correctedById").unwrap_or(None),
-        "correctionReason": row.try_get::<Option<String>,_>("correctionReason").unwrap_or(None),
-        "correctedAt": row.try_get::<Option<chrono::DateTime<Utc>>,_>("correctedAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": row.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "updatedAt": row.try_get::<chrono::DateTime<Utc>,_>("updatedAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-    })
+fn attendance_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value, sqlx::Error> {
+    let recorded_minutes = row.get_opt_i32("recordedMinutes")?.unwrap_or(0);
+    let credited_minutes = row.get_opt_i32("creditedMinutes")?.unwrap_or(0);
+    Ok(json!({
+        "id": row.get_str("id")?,
+        "studentId": row.get_str("studentId")?,
+        "batchId": row.get_str("batchId")?,
+        "scheduleId": row.get_opt_str("scheduleId")?,
+        "shiftDate": row.get_dt("shiftDate")?.to_rfc3339(),
+        "timeIn": row.get_dt("timeIn")?.to_rfc3339(),
+        "timeOut": row.get_opt_dt("timeOut")?.map(|d| d.to_rfc3339()),
+        "photoInKey": row.get_str("photoInKey")?,
+        "photoOutKey": row.get_opt_str("photoOutKey")?,
+        "isIrregular": row.get_bool("isIrregular")?,
+        "irregularReason": row.get_opt_str("irregularReason")?,
+        "status": row.get_str("status")?,
+        "recordedMinutes": recorded_minutes,
+        "creditedMinutes": credited_minutes,
+        "recordedHours": duty::minutes_to_hours(recorded_minutes as i64),
+        "creditedHours": duty::minutes_to_hours(credited_minutes as i64),
+        "reviewerId": row.get_opt_str("reviewerId")?,
+        "reviewerRemarks": row.get_opt_str("reviewerRemarks")?,
+        "reviewedAt": row.get_opt_dt("reviewedAt")?.map(|d| d.to_rfc3339()),
+        "correctedById": row.get_opt_str("correctedById")?,
+        "correctionReason": row.get_opt_str("correctionReason")?,
+        "correctedAt": row.get_opt_dt("correctedAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": row.get_dt("createdAt")?.to_rfc3339(),
+        "updatedAt": row.get_dt("updatedAt")?.to_rfc3339(),
+    }))
 }
 
 async fn list(
@@ -439,37 +454,44 @@ async fn list(
     let irregular = q.irregular.clone();
 
     // schedules
-    let schedules = if auth.0.role == "STUDENT" {
+    let schedules = if scope.role == crate::scope::Role::Student {
         if let Some(bid) = &auth.0.batch_id {
-            sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true AND \"batchId\"=$1 ORDER BY label ASC")
+            sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true AND \"batchId\"=$1 ORDER BY label ASC")
                 .bind(bid).fetch_all(&state.db).await?
         } else {
             Vec::new()
         }
     } else {
-        sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"isActive\"=true ORDER BY label ASC")
-            .fetch_all(&state.db).await?
+        let mut schedules_query = QueryBuilder::new(
+            "SELECT s.schedule_id AS id,s.label,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\",s.\"batchId\" FROM \"Schedule\" s JOIN \"Batch\" b ON b.batch_id=s.\"batchId\" WHERE s.\"isActive\"=true",
+        );
+        scope.push_batch_scope(&mut schedules_query, "b");
+        schedules_query
+            .push(" ORDER BY s.label ASC")
+            .build()
+            .fetch_all(&state.db)
+            .await?
     };
 
-    let schedules_json: Vec<serde_json::Value> = schedules
+    let schedules_json = schedules
         .into_iter()
         .map(|r| {
-            json!({
-                "id": r.try_get::<String,_>("id").unwrap_or_default(),
-                "label": r.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": r.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": r.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": r.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": r.try_get::<Option<String>,_>("batchId").unwrap_or(None),
-            })
+            Ok::<_, sqlx::Error>(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "label": r.try_get::<String, _>("label")?,
+                "startTime": r.try_get::<String, _>("startTime")?,
+                "endTime": r.try_get::<String, _>("endTime")?,
+                "graceMinutes": r.try_get::<i32, _>("graceMinutes")?,
+                "batchId": r.try_get::<Option<String>, _>("batchId")?,
+            }))
         })
-        .collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     let mut count_query = QueryBuilder::new(
-        "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id JOIN \"User\" u ON a.\"studentId\"=u.id WHERE TRUE",
+        "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT a.id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedHours\", a.\"creditedHours\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.id JOIN \"User\" u ON a.\"studentId\"=u.id WHERE TRUE",
+        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     if scope.role == crate::scope::Role::Student {
         count_query
@@ -509,13 +531,12 @@ async fn list(
         .build()
         .fetch_one(&state.db)
         .await?
-        .try_get("c")
-        .unwrap_or(0);
+        .try_get("c")?;
     let clean_pending_count: i64 = if scope.role == crate::scope::Role::Student {
         0
     } else {
         let mut clean_query = QueryBuilder::new(
-            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
+            "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false",
         );
         scope.push_batch_scope(&mut clean_query, "b");
         clean_query
@@ -539,58 +560,66 @@ async fn list(
             page_schedule_ids.push(id);
         }
     }
-    let scheds = sqlx::query("SELECT id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\",\"isActive\",\"createdAt\"::timestamptz FROM \"Schedule\" WHERE id = ANY($1)")
+    let scheds = sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\",\"isActive\",\"createdAt\"::timestamptz FROM \"Schedule\" WHERE schedule_id = ANY($1)")
         .bind(&page_schedule_ids)
         .fetch_all(&state.db)
         .await?;
     let mut sched_map = HashMap::new();
     for s in scheds {
-        let id: String = s.try_get("id").unwrap_or_default();
+        let id: String = s.try_get("id")?;
         sched_map.insert(
             id.clone(),
             json!({
                 "id": id,
-                "label": s.try_get::<String,_>("label").unwrap_or_default(),
-                "startTime": s.try_get::<String,_>("startTime").unwrap_or_default(),
-                "endTime": s.try_get::<String,_>("endTime").unwrap_or_default(),
-                "graceMinutes": s.try_get::<i32,_>("graceMinutes").unwrap_or(0),
-                "batchId": s.try_get::<String,_>("batchId").unwrap_or_default(),
-                "isActive": s.try_get::<bool,_>("isActive").unwrap_or(true),
-                "createdAt": s.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+                "label": s.try_get::<String, _>("label")?,
+                "startTime": s.try_get::<String, _>("startTime")?,
+                "endTime": s.try_get::<String, _>("endTime")?,
+                "graceMinutes": s.try_get::<i32, _>("graceMinutes")?,
+                "batchId": s.try_get::<String, _>("batchId")?,
+                "isActive": s.try_get::<bool, _>("isActive")?,
+                "createdAt": s.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
             }),
         );
     }
 
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| {
-        let sid: Option<String> = r.try_get("scheduleId").ok();
-        let sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
-        json!({
-            "id": r.try_get::<String,_>("id").unwrap_or_default(),
-            "studentId": r.try_get::<String,_>("studentId").unwrap_or_default(),
-            "batchId": r.try_get::<String,_>("batchId").unwrap_or_default(),
-            "scheduleId": sid,
-            "schedule": sched,
-            "shiftDate": r.try_get::<chrono::DateTime<Utc>,_>("shiftDate").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "timeIn": r.try_get::<chrono::DateTime<Utc>,_>("timeIn").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "timeOut": r.try_get::<Option<chrono::DateTime<Utc>>,_>("timeOut").ok().flatten().map(|d| d.to_rfc3339()),
-            "photoInKey": r.try_get::<String,_>("photoInKey").unwrap_or_default(),
-            "photoOutKey": r.try_get::<Option<String>,_>("photoOutKey").unwrap_or(None),
-            "isIrregular": r.try_get::<bool,_>("isIrregular").unwrap_or(false),
-            "irregularReason": r.try_get::<Option<String>,_>("irregularReason").unwrap_or(None),
-            "status": r.try_get::<String,_>("status").unwrap_or_default(),
-            "recordedHours": r.try_get::<f64,_>("recordedHours").unwrap_or(0.0),
-            "creditedHours": r.try_get::<f64,_>("creditedHours").unwrap_or(0.0),
-            "reviewerId": r.try_get::<Option<String>,_>("reviewerId").unwrap_or(None),
-            "reviewerRemarks": r.try_get::<Option<String>,_>("reviewerRemarks").unwrap_or(None),
-            "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>,_>("reviewedAt").ok().flatten().map(|d| d.to_rfc3339()),
-            "createdAt": r.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
-            "student": {
-                "id": r.try_get::<String,_>("studentId").unwrap_or_default(),
-                "fullName": r.try_get::<String,_>("student_name").unwrap_or_default(),
-                "studentIdNo": r.try_get::<Option<String>,_>("student_no").unwrap_or(None),
-            }
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            let sid: Option<String> = r.try_get("scheduleId")?;
+            let sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
+            let student_id: String = r.try_get("studentId")?;
+            let recorded_minutes = r.try_get::<i32, _>("recordedMinutes")?;
+            let credited_minutes = r.try_get::<i32, _>("creditedMinutes")?;
+            Ok::<_, sqlx::Error>(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "studentId": student_id,
+                "batchId": r.try_get::<String, _>("batchId")?,
+                "scheduleId": sid,
+                "schedule": sched,
+                "shiftDate": r.try_get::<chrono::DateTime<Utc>, _>("shiftDate")?.to_rfc3339(),
+                "timeIn": r.try_get::<chrono::DateTime<Utc>, _>("timeIn")?.to_rfc3339(),
+                "timeOut": r.try_get::<Option<chrono::DateTime<Utc>>, _>("timeOut")?.map(|d| d.to_rfc3339()),
+                "photoInKey": r.try_get::<String, _>("photoInKey")?,
+                "photoOutKey": r.try_get::<Option<String>, _>("photoOutKey")?,
+                "isIrregular": r.try_get::<bool, _>("isIrregular")?,
+                "irregularReason": r.try_get::<Option<String>, _>("irregularReason")?,
+                "status": r.try_get::<String, _>("status")?,
+                "recordedMinutes": recorded_minutes,
+                "creditedMinutes": credited_minutes,
+                "recordedHours": duty::minutes_to_hours(recorded_minutes as i64),
+                "creditedHours": duty::minutes_to_hours(credited_minutes as i64),
+                "reviewerId": r.try_get::<Option<String>, _>("reviewerId")?,
+                "reviewerRemarks": r.try_get::<Option<String>, _>("reviewerRemarks")?,
+                "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+                "student": {
+                    "id": student_id,
+                    "fullName": r.try_get::<String, _>("student_name")?,
+                    "studentIdNo": r.try_get::<Option<String>, _>("student_no")?,
+                }
+            }))
         })
-    }).collect();
+        .collect::<std::result::Result<Vec<_>, _>>()?;
 
     Ok(Json(json!({
         "items": items,
@@ -736,7 +765,7 @@ async fn handle_time_in(
         StatusCode::CREATED,
         Json(json!({
             "receipt": {"id": outcome.id, "action": "TIME_IN", "confirmedAt": outcome.confirmed_at.to_rfc3339()},
-            "attendance": attendance_json(&outcome.row),
+            "attendance": attendance_json(&outcome.row)?,
             "currentDuty": current_duty
         })),
     )
@@ -769,7 +798,7 @@ async fn handle_time_out(
         current_duty_payload(&state, &auth.0.sub, auth.0.batch_id.as_deref()).await?;
     Ok(Json(json!({
         "receipt": {"id": outcome.id, "action": "TIME_OUT", "confirmedAt": outcome.confirmed_at.to_rfc3339()},
-        "attendance": attendance_json(&outcome.row),
+        "attendance": attendance_json(&outcome.row)?,
         "currentDuty": current_duty
     }))
     .into_response())
@@ -798,7 +827,7 @@ async fn review(
         b.remarks.as_deref().unwrap_or(""),
     )
     .await?;
-    Ok(Json(json!({"attendance": attendance_json(&updated)})))
+    Ok(Json(json!({"attendance": attendance_json(&updated)?})))
 }
 
 async fn approve_clean(
@@ -849,7 +878,7 @@ async fn correct(
         None
     };
     let updated = duty::correct(&state.db, &scope, &id, time_in, time_out, &b.reason).await?;
-    Ok(Json(json!({"attendance": attendance_json(&updated)})))
+    Ok(Json(json!({"attendance": attendance_json(&updated)?})))
 }
 
 async fn escalate(
@@ -870,18 +899,18 @@ async fn escalate(
         .map_err(|_| AppError::BadRequest("Summary and policy details are required.".into()))?;
     let esc = duty::escalate(&state.db, &scope, &id, &b.summary, &b.policy_details).await?;
     Ok((StatusCode::CREATED, Json(json!({"escalation": {
-        "id": esc.try_get::<String,_>("id").unwrap_or_default(),
-        "sourceType": esc.try_get::<String,_>("sourceType").unwrap_or_default(),
-        "sourceId": esc.try_get::<String,_>("sourceId").unwrap_or_default(),
-        "raisedById": esc.try_get::<String,_>("raisedById").unwrap_or_default(),
-        "studentId": esc.try_get::<String,_>("studentId").unwrap_or_default(),
-        "summary": esc.try_get::<String,_>("summary").unwrap_or_default(),
-        "policyDetails": esc.try_get::<String,_>("policyDetails").unwrap_or_default(),
-        "status": esc.try_get::<String,_>("status").unwrap_or_default(),
-        "rulingNote": esc.try_get::<Option<String>,_>("rulingNote").unwrap_or(None),
-        "ruledById": esc.try_get::<Option<String>,_>("ruledById").unwrap_or(None),
-        "ruledAt": esc.try_get::<Option<chrono::DateTime<Utc>>,_>("ruledAt").ok().flatten().map(|d| d.to_rfc3339()),
-        "createdAt": esc.try_get::<chrono::DateTime<Utc>,_>("createdAt").map(|d| d.to_rfc3339()).unwrap_or_default(),
+        "id": esc.try_get::<String, _>("id")?,
+        "sourceType": esc.try_get::<String, _>("sourceType")?,
+        "sourceId": esc.try_get::<String, _>("sourceId")?,
+        "raisedById": esc.try_get::<String, _>("raisedById")?,
+        "studentId": esc.try_get::<String, _>("studentId")?,
+        "summary": esc.try_get::<String, _>("summary")?,
+        "policyDetails": esc.try_get::<String, _>("policyDetails")?,
+        "status": esc.try_get::<String, _>("status")?,
+        "rulingNote": esc.try_get::<Option<String>, _>("rulingNote")?,
+        "ruledById": esc.try_get::<Option<String>, _>("ruledById")?,
+        "ruledAt": esc.try_get::<Option<chrono::DateTime<Utc>>, _>("ruledAt")?.map(|d| d.to_rfc3339()),
+        "createdAt": esc.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
     }}))).into_response())
 }
 
@@ -892,55 +921,82 @@ async fn accreditation_pdf(
 ) -> Result<Response> {
     let scope = auth.scope()?;
     let student_id = q.student_id.unwrap_or_else(|| auth.0.sub.clone());
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     // access check
     let student = sqlx::query(
-        "SELECT id,\"fullName\",\"studentIdNo\",program,section,\"requiredHours\",role::text, \
-         (SELECT \"coordinatorId\" FROM \"Batch\" WHERE id = \"User\".\"batchId\") AS coord \
-         FROM \"User\" WHERE id=$1",
+        r#"SELECT u."fullName", u."studentIdNo", u.program, u.section, u."requiredHours",
+                  u.role::text, u.status = 'ACTIVE' AS active, b.technical_staff_id
+           FROM "User" u LEFT JOIN "Batch" b ON b.batch_id = u."batchId" WHERE u.user_id = $1"#,
     )
     .bind(&student_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
     let role: String = student.try_get("role")?;
-    if role != "STUDENT" {
+    if crate::scope::Role::parse(&role) != Some(crate::scope::Role::Student) {
         return Err(AppError::NotFound);
     }
-    let coord: Option<String> = student.try_get("coord").ok().flatten();
+    let coord: Option<String> = student.try_get("technical_staff_id")?;
     if !scope.can_access_attendance_record(&student_id, coord.as_deref()) {
         return Err(AppError::NotFound);
     }
     let full_name: String = student.try_get("fullName")?;
-    let student_id_no: Option<String> = student.try_get("studentIdNo").ok().flatten();
-    let program: Option<String> = student.try_get("program").ok().flatten();
-    let section: Option<String> = student.try_get("section").ok().flatten();
-    let required_hours: f64 = student.try_get("requiredHours").unwrap_or(100.0);
-    if !duty::is_pre_ojt_completed(&state.db, &student_id, required_hours).await? {
+    let student_id_no: Option<String> = student.try_get("studentIdNo")?;
+    let program: Option<String> = student.try_get("program")?;
+    let section: Option<String> = student.try_get("section")?;
+    let required_hours: f64 = student.try_get("requiredHours")?;
+    if duty::scoped_completion(
+        &mut tx,
+        &scope,
+        &student_id,
+        student.try_get("active")?,
+        required_hours,
+    )
+    .await?
+    .is_none()
+    {
         return Err(AppError::Conflict(
             "Accreditation is available only for completed students.".into(),
         ));
     }
 
-    let logs = sqlx::query(
-        "SELECT \"shiftDate\"::date::text, \"timeIn\"::timestamptz, \"timeOut\"::timestamptz, \"creditedHours\", \"isIrregular\" \
-         FROM \"AttendanceLog\" WHERE \"studentId\"=$1 AND status::text='APPROVED' ORDER BY \"shiftDate\" ASC",
-    )
-    .bind(&student_id)
-    .fetch_all(&state.db)
-    .await?;
+    let mut logs = QueryBuilder::new(
+        r#"SELECT a."shiftDate"::date::text AS "shiftDate", a."timeIn"::timestamptz, a."timeOut"::timestamptz,
+                  a."creditedMinutes", a."isIrregular"
+           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId" WHERE a."studentId" = "#,
+    );
+    logs.push_bind(&student_id)
+        .push(r#" AND a.status = 'APPROVED' AND a."timeOut" IS NOT NULL"#);
+    scope.push_batch_scope(&mut logs, "b");
+    let logs = logs
+        .push(r#" ORDER BY a."shiftDate" ASC"#)
+        .build()
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     let mut log_list = Vec::new();
     for r in logs {
-        let shift: String = r.try_get("shiftDate").unwrap_or_default();
+        let shift: String = r.try_get("shiftDate")?;
         let ti: chrono::DateTime<Utc> = r.try_get("timeIn")?;
-        let to: Option<chrono::DateTime<Utc>> = r.try_get("timeOut").ok();
-        let credited: f64 = r.try_get("creditedHours").unwrap_or(0.0);
-        let irregular: bool = r.try_get("isIrregular").unwrap_or(false);
+        let to: Option<chrono::DateTime<Utc>> = r.try_get("timeOut")?;
+        let credited_minutes: i32 = r.try_get("creditedMinutes")?;
+        let irregular: bool = r.try_get("isIrregular")?;
         log_list.push(crate::pdf::AccreditationLog {
             shift_date: shift,
-            time_in: ti.with_timezone(&duty::manila_tz()).format("%H:%M").to_string(),
-            time_out: to.map(|d| d.with_timezone(&duty::manila_tz()).format("%H:%M").to_string()),
-            credited_hours: credited,
+            time_in: ti
+                .with_timezone(&duty::manila_tz())
+                .format("%H:%M")
+                .to_string(),
+            time_out: to.map(|d| {
+                d.with_timezone(&duty::manila_tz())
+                    .format("%H:%M")
+                    .to_string()
+            }),
+            credited_minutes,
             is_irregular: irregular,
         });
     }
@@ -949,16 +1005,17 @@ async fn accreditation_pdf(
         "accreditation-{}.pdf",
         sanitize_pdf_filename_component(student_id_no.as_deref().unwrap_or(&student_id))
     );
-    let pdf_bytes = crate::pdf::generate_accreditation_pdf(
-        &crate::pdf::AccreditationStudent {
+    let pdf_bytes = generate_accreditation_pdf_async(
+        crate::pdf::AccreditationStudent {
             full_name,
             student_id_no,
             program,
             section,
             required_hours,
         },
-        &log_list,
-    );
+        log_list,
+    )
+    .await?;
     let resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/pdf")
@@ -969,6 +1026,15 @@ async fn accreditation_pdf(
         .body(Body::from(pdf_bytes))
         .map_err(|e| AppError::Internal(e.to_string()))?;
     Ok(resp)
+}
+
+async fn generate_accreditation_pdf_async(
+    student: crate::pdf::AccreditationStudent,
+    logs: Vec<crate::pdf::AccreditationLog>,
+) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || crate::pdf::generate_accreditation_pdf(&student, &logs))
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))
 }
 
 fn sanitize_pdf_filename_component(value: &str) -> String {
@@ -986,12 +1052,110 @@ fn sanitize_pdf_filename_component(value: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    use super::live_duty_scope_matches;
+    use super::{accreditation_pdf, live_duty_scope_matches, AccredPdfQuery};
     use crate::duty::{
         apply_credit_rounding, ensure_approval_has_time_out, is_overdue_time_out, manila_tz,
-        require_pending_attendance, resolve_credited_hours, schedule_capped_recorded_hours,
+        require_pending_attendance, resolve_credited_minutes, schedule_capped_recorded_minutes,
     };
     use crate::error::AppError;
+    use axum::extract::Query;
+
+    #[tokio::test]
+    async fn accreditation_requires_active_student_and_credit_within_staff_scope() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let staff = uuid::Uuid::new_v4().to_string();
+        let student = uuid::Uuid::new_v4().to_string();
+        let batch = uuid::Uuid::new_v4().to_string();
+        let former_batch = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "updatedAt")
+               VALUES ($1, $1 || '@test.local', 'hash', 'Staff', 'ADMIN', 'ACTIVE', NOW())"#,
+        ).bind(&staff).execute(&db).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO "Batch" (batch_id, name, section, "academicYear", technical_staff_id, "updatedAt")
+               VALUES ($1, $1, 'A', '2026-2027', $3, NOW()), ($2, $2, 'A', '2026-2027', NULL, NOW())"#,
+        ).bind(&batch).bind(&former_batch).bind(&staff).execute(&db).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "passwordHash", "fullName", status, "batchId", "requiredHours", "updatedAt")
+               VALUES ($1, $1 || '@test.local', 'hash', 'Student', 'SUSPENDED', $2, 1, NOW())"#,
+        ).bind(&student).bind(&batch).execute(&db).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO "AttendanceLog" (attendance_log_id, "studentId", "batchId", "shiftDate", "timeIn", "timeOut", "photoInKey", status, "creditedMinutes", "updatedAt")
+               VALUES ($1 || '-old', $1, $2, '2026-01-01', '2026-01-01 08:00', '2026-01-01 09:00', 'test', 'APPROVED', 60, NOW()),
+                      ($1 || '-current', $1, $3, '2026-01-02', '2026-01-02 08:00', '2026-01-02 09:00', 'test', 'APPROVED', 60, NOW())"#,
+        ).bind(&student).bind(&former_batch).bind(&batch).execute(&db).await.unwrap();
+
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), &staff, "ADMIN").await;
+        let request = || {
+            accreditation_pdf(
+                state.clone(),
+                auth.clone(),
+                Query(AccredPdfQuery {
+                    student_id: Some(student.clone()),
+                }),
+            )
+        };
+        let suspended = request().await;
+        sqlx::query(r#"UPDATE "User" SET status = 'ACTIVE' WHERE user_id = $1"#)
+            .bind(&student)
+            .execute(&db)
+            .await
+            .unwrap();
+        let eligible = request().await;
+        sqlx::query(r#"DELETE FROM "AttendanceLog" WHERE attendance_log_id = $1 || '-current'"#)
+            .bind(&student)
+            .execute(&db)
+            .await
+            .unwrap();
+        let only_former_batch_credit = request().await;
+
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = $1"#)
+            .bind(&student)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(r#"DELETE FROM "Batch" WHERE batch_id IN ($1, $2)"#)
+            .bind(&batch)
+            .bind(&former_batch)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = $1"#)
+            .bind(&staff)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        assert!(matches!(suspended, Err(AppError::Conflict(_))));
+        assert!(eligible.unwrap().status().is_success());
+        assert!(matches!(
+            only_former_batch_credit,
+            Err(AppError::Conflict(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn accreditation_pdf_is_built_on_blocking_pool() {
+        let bytes = super::generate_accreditation_pdf_async(
+            crate::pdf::AccreditationStudent {
+                full_name: "Test Student".into(),
+                student_id_no: Some("ID-1".into()),
+                program: Some("BSIT".into()),
+                section: Some("4A".into()),
+                required_hours: 100.0,
+            },
+            vec![crate::pdf::AccreditationLog {
+                shift_date: "2026-12-01".into(),
+                time_in: "08:00".into(),
+                time_out: Some("17:00".into()),
+                credited_minutes: 480,
+                is_irregular: false,
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+    }
 
     #[test]
     fn live_duty_scope_matches_today_prior_and_all_dates() {
@@ -1009,31 +1173,33 @@ mod tests {
     }
 
     #[test]
-    fn exact_minutes_rounds_to_two_decimals() {
-        assert_eq!(apply_credit_rounding("EXACT_MINUTES", 1.2345), 1.23);
-        assert_eq!(apply_credit_rounding("EXACT_MINUTES", 0.0), 0.0);
+    fn exact_minutes_preserves_whole_minutes() {
+        assert_eq!(apply_credit_rounding("EXACT_MINUTES", 74), 74);
+        assert_eq!(apply_credit_rounding("EXACT_MINUTES", 20), 20);
+        assert_eq!(apply_credit_rounding("EXACT_MINUTES", 0), 0);
     }
 
     #[test]
     fn round_down_15_floors_to_quarter() {
-        assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 1.1), 1.0);
-        assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 1.25), 1.25);
+        assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 66), 60);
+        assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 75), 75);
     }
 
     #[test]
     fn round_up_15_ceils_to_quarter() {
-        assert_eq!(apply_credit_rounding("ROUND_UP_15", 1.1), 1.25);
+        assert_eq!(apply_credit_rounding("ROUND_UP_15", 66), 75);
+        assert_eq!(apply_credit_rounding("ROUND_UP_15", 0), 0);
     }
 
     #[test]
     fn nearest_quarter_rounds() {
-        assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 1.1), 1.0);
-        assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 1.13), 1.25);
+        assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 67), 60);
+        assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 68), 75);
     }
 
     #[test]
     fn unknown_rule_defaults_exact() {
-        assert_eq!(apply_credit_rounding("NOPE", 2.3456), 2.35);
+        assert_eq!(apply_credit_rounding("NOPE", 141), 141);
     }
 
     #[test]
@@ -1058,32 +1224,32 @@ mod tests {
     }
 
     #[test]
-    fn approval_uses_capped_recorded_hours_with_rounding() {
+    fn approval_uses_capped_recorded_minutes_with_rounding() {
         let time_in = chrono::DateTime::parse_from_rfc3339("2026-11-26T00:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        // Late Time-Out 10h later, but recordedHours was capped at 4.10h.
+        // Late Time-Out 10h later, but recordedMinutes was capped at 246m (4h 06m).
         let time_out = Some(time_in + chrono::Duration::hours(10));
         assert_eq!(
-            resolve_credited_hours("ROUND_DOWN_15", time_in, time_out, 4.10, false),
-            4.0
+            resolve_credited_minutes("ROUND_DOWN_15", time_in, time_out, 246, false),
+            240
         );
         assert_eq!(
-            resolve_credited_hours("EXACT_MINUTES", time_in, time_out, 4.10, false),
-            4.1
+            resolve_credited_minutes("EXACT_MINUTES", time_in, time_out, 246, false),
+            246
         );
         // A reviewed zero remains zero; a just-set Time-Out can recover elapsed time.
         assert_eq!(
-            resolve_credited_hours("NEAREST_QUARTER", time_in, time_out, 0.0, false),
-            0.0
+            resolve_credited_minutes("NEAREST_QUARTER", time_in, time_out, 0, false),
+            0
         );
         assert_eq!(
-            resolve_credited_hours("NEAREST_QUARTER", time_in, time_out, 0.0, true),
-            10.0
+            resolve_credited_minutes("NEAREST_QUARTER", time_in, time_out, 0, true),
+            600
         );
         assert_eq!(
-            resolve_credited_hours("NEAREST_QUARTER", time_in, time_out, -1.0, false),
-            10.0
+            resolve_credited_minutes("NEAREST_QUARTER", time_in, time_out, -1, false),
+            600
         );
     }
 
@@ -1107,30 +1273,38 @@ mod tests {
     }
 
     #[test]
-    fn schedule_window_caps_recorded_and_credited_hours() {
+    fn schedule_window_caps_recorded_and_credited_minutes() {
         let time_in = chrono::DateTime::parse_from_rfc3339("2026-11-26T08:00:00+08:00")
             .unwrap()
             .with_timezone(&chrono::Utc);
         let time_out = chrono::DateTime::parse_from_rfc3339("2026-11-26T14:00:00+08:00")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let (recorded, outside_window) = schedule_capped_recorded_hours(
-            time_in,
-            Some(time_out),
-            Some(("08:00", "12:00", 0)),
-        );
+        let (recorded, outside_window) =
+            schedule_capped_recorded_minutes(time_in, Some(time_out), Some(("08:00", "12:00", 0)));
 
         assert!(outside_window);
-        assert_eq!(recorded, 4.0);
+        assert_eq!(recorded, 240);
         assert_eq!(
-            resolve_credited_hours(
-                "EXACT_MINUTES",
+            resolve_credited_minutes("EXACT_MINUTES", time_in, Some(time_out), recorded, false),
+            240
+        );
+        // Sub-minute seconds floor to whole completed minutes (20m 59s -> 20m, 45s -> 0m).
+        assert_eq!(
+            schedule_capped_recorded_minutes(
                 time_in,
-                Some(time_out),
-                recorded,
-                false
+                Some(time_in + chrono::Duration::seconds(20 * 60 + 59)),
+                None
             ),
-            4.0
+            (20, false)
+        );
+        assert_eq!(
+            schedule_capped_recorded_minutes(
+                time_in,
+                Some(time_in + chrono::Duration::seconds(45)),
+                None
+            ),
+            (0, false)
         );
     }
 
@@ -1145,12 +1319,12 @@ mod tests {
         let schedule = Some(("08:00", "12:00", 15));
 
         assert_eq!(
-            schedule_capped_recorded_hours(time_in, Some(manila_time("12:15")), schedule),
-            (4.25, false)
+            schedule_capped_recorded_minutes(time_in, Some(manila_time("12:15")), schedule),
+            (255, false)
         );
         assert_eq!(
-            schedule_capped_recorded_hours(time_in, Some(manila_time("18:00")), schedule),
-            (4.0, true)
+            schedule_capped_recorded_minutes(time_in, Some(manila_time("18:00")), schedule),
+            (240, true)
         );
     }
 
@@ -1161,5 +1335,53 @@ mod tests {
             "ID-42_7evilpdf"
         );
         assert_eq!(super::sanitize_pdf_filename_component("/😈\n"), "student");
+    }
+
+    #[test]
+    fn attendance_json_preserves_nulls_and_errors_on_bad_columns() {
+        use super::super::row_test_support::{MockCol, MockRow};
+        use super::attendance_json;
+        use chrono::Utc;
+
+        let now = Utc::now();
+        let mut row = MockRow::from_pairs([
+            ("id", MockCol::Str("att1".into())),
+            ("studentId", MockCol::Str("s1".into())),
+            ("batchId", MockCol::Str("b1".into())),
+            ("scheduleId", MockCol::OptStr(None)),
+            ("shiftDate", MockCol::Dt(now)),
+            ("timeIn", MockCol::Dt(now)),
+            ("timeOut", MockCol::OptDt(None)),
+            ("photoInKey", MockCol::Str("k1".into())),
+            ("photoOutKey", MockCol::OptStr(None)),
+            ("isIrregular", MockCol::Bool(false)),
+            ("irregularReason", MockCol::OptStr(None)),
+            ("status", MockCol::Str("PENDING".into())),
+            ("recordedMinutes", MockCol::OptI32(Some(240))),
+            ("creditedMinutes", MockCol::OptI32(Some(0))),
+            ("reviewerId", MockCol::OptStr(None)),
+            ("reviewerRemarks", MockCol::OptStr(None)),
+            ("reviewedAt", MockCol::OptDt(None)),
+            ("correctedById", MockCol::OptStr(None)),
+            ("correctionReason", MockCol::OptStr(None)),
+            ("correctedAt", MockCol::OptDt(None)),
+            ("createdAt", MockCol::Dt(now)),
+            ("updatedAt", MockCol::Dt(now)),
+        ]);
+        let mapped = attendance_json(&row).expect("valid attendance row should map");
+        assert!(mapped["timeOut"].is_null());
+        assert_eq!(mapped["recordedMinutes"], 240);
+        assert_eq!(mapped["recordedHours"], 4.0);
+
+        row.insert("recordedMinutes", MockCol::Str("bad".into()));
+        assert!(matches!(
+            attendance_json(&row),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+        row.remove("recordedMinutes");
+        assert!(matches!(
+            attendance_json(&row),
+            Err(sqlx::Error::ColumnNotFound(col)) if col == "recordedMinutes"
+        ));
     }
 }

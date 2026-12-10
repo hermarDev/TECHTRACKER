@@ -1,3 +1,5 @@
+name: techtracker
+
 services:
   db:
     image: postgres:19-alpine
@@ -7,7 +9,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-techtracker_dev}
       POSTGRES_DB: ${POSTGRES_DB:-techtracker}
     ports:
-      - "5444:5432"
+      - "127.0.0.1:5444:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:

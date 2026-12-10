@@ -95,6 +95,13 @@ test("Live Duty bulk assignment supports mobile selection and preserves per-stud
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await page.setViewportSize({ width: 320, height: 720 });
   await assertNoOverflow(page);
+  const bulkAssign = page.getByTestId("live-duty-bulk-actions").getByRole("button", { name: "Assign task" });
+  await expect(bulkAssign).toBeVisible();
+  const navBox = await page.getByTestId("mobile-navigation").boundingBox();
+  const bulkBox = await page.getByTestId("live-duty-bulk-actions").boundingBox();
+  expect(bulkBox).not.toBeNull();
+  expect(navBox).not.toBeNull();
+  expect(bulkBox!.y + bulkBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
   const checkboxes = page.getByRole("checkbox");
   for (let index = 0; index < await checkboxes.count(); index += 1) {
     const box = checkboxes.nth(index);

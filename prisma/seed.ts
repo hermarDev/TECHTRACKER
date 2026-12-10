@@ -91,7 +91,7 @@ async function main() {
       section: "BSIT-4A",
       academicYear: "2026-2027",
       isActive: true,
-      coordinatorId: admin1.id,
+      technicalStaffId: admin1.id,
     },
   });
 
@@ -103,7 +103,7 @@ async function main() {
       section: "BSIT-4B",
       academicYear: "2026-2027",
       isActive: true,
-      coordinatorId: admin2.id,
+      technicalStaffId: admin2.id,
     },
   });
 
@@ -170,10 +170,7 @@ async function main() {
 
   const student3 = await prisma.user.upsert({
     where: { email: "joan.inting@student.aclc.edu.ph" },
-    update: {
-      preOjtCompleted: true,
-      preOjtCompletedAt: new Date("2026-11-14T17:00:00Z"),
-    },
+    update: {},
     create: {
       email: "joan.inting@student.aclc.edu.ph",
       passwordHash: demoPassHash,
@@ -185,8 +182,6 @@ async function main() {
       section: "BSIT-4B",
       batchId: batchB.id,
       requiredHours: 100,
-      preOjtCompleted: true,
-      preOjtCompletedAt: new Date("2026-11-14T17:00:00Z"),
     },
   });
 
@@ -208,8 +203,8 @@ async function main() {
           photoInKey: "attendance/seed-timein.png",
           photoOutKey: "attendance/seed-timein.png",
           status: "APPROVED",
-          recordedHours: 8,
-          creditedHours: 8,
+          recordedMinutes: 480,
+          creditedMinutes: 480,
           reviewerId: admin1.id,
           reviewerRemarks: "Verified lab shift attendance",
           reviewedAt: tOut,
@@ -254,8 +249,8 @@ async function main() {
           photoInKey: "attendance/seed-timein.png",
           photoOutKey: "attendance/seed-timein.png",
           status: "APPROVED",
-          recordedHours: 8,
-          creditedHours: 8,
+          recordedMinutes: 480,
+          creditedMinutes: 480,
           reviewerId: admin1.id,
           reviewerRemarks: "Verified lab shift attendance",
           reviewedAt: tOut,
@@ -275,8 +270,8 @@ async function main() {
         isIrregular: true,
         irregularReason: "Arrived 25 minutes after 13:00 shift start",
         status: "PENDING",
-        recordedHours: 4,
-        creditedHours: 0,
+        recordedMinutes: 240,
+        creditedMinutes: 0,
       },
     });
 
@@ -438,7 +433,7 @@ async function main() {
     });
   }
 
-  // Sample conversation (Student <-> Admin; SuperAdmin never included)
+  // Sample conversation between a Student and Technical Staff
   const convCount = await prisma.conversation.count();
   if (convCount === 0) {
     const conv = await prisma.conversation.create({
@@ -483,8 +478,8 @@ async function main() {
         {
           userId: superadmin.id,
           type: "SYSTEM_ALERT",
-          title: "Escalation case awaiting SuperAdmin ruling",
-          body: "Coordinator Donald Francisco escalated an irregular shift case for policy review.",
+          title: "Escalation case awaiting Technical Head ruling",
+          body: "Technical Staff member Donald Francisco escalated an irregular shift case for policy review.",
           link: "/superadmin",
         },
       ],
