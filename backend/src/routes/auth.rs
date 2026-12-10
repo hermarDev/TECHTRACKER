@@ -1,11 +1,9 @@
-use crate::audit::{
-    queue_email_outbox, queue_email_outbox_tx, write_audit_log, write_audit_log_tx,
-};
+use crate::audit::{queue_email_outbox, queue_email_outbox_tx, write_audit_log};
 use crate::auth::{
     cookie_str, create_opaque_token, hash_password_async, hash_token, is_trusted_proxy,
-    password_hash_cost, secure_cookie, sign_session_jwt, verify_password_async, SessionPayload,
-    DUMMY_PASSWORD_HASH, LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST,
-    SESSION_MAX_AGE_SECONDS,
+    password_hash_cost, register_student, secure_cookie, sign_session_jwt, verify_email,
+    verify_password_async, SessionPayload, DUMMY_PASSWORD_HASH, LOCKOUT_DURATION_MS,
+    MAX_FAILED_LOGIN_ATTEMPTS, PASSWORD_HASH_COST, SESSION_MAX_AGE_SECONDS,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -131,81 +129,9 @@ async fn register(
             .into_response());
     }
 
-    // system config
-    let policy = crate::policy::SystemPolicy::load(&state.db).await?;
-    if !policy.allow_self_registration {
-        return Err(AppError::Forbidden);
-    }
-    let required_hours = policy.required_pre_ojt_hours;
-
-    let existing = sqlx::query("SELECT user_id AS id FROM \"User\" WHERE email=$1")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?;
-    if existing.is_some() {
-        return Err(AppError::Conflict(
-            "An account with this email address already exists.".into(),
-        ));
-    }
-
-    let sid = sqlx::query("SELECT user_id AS id FROM \"User\" WHERE \"studentIdNo\"=$1")
-        .bind(&input.student_id_no)
-        .fetch_optional(&state.db)
-        .await?;
-    if sid.is_some() {
-        return Err(AppError::Conflict(
-            "This student ID number is already registered.".into(),
-        ));
-    }
-
-    let (raw_tok, hash_tok) = create_opaque_token();
-    let pw_hash = hash_password_async(input.password).await?;
-    let user_id = Uuid::new_v4().to_string();
-    let mut tx = state.db.begin().await?;
-    let insert = sqlx::query(
-        "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\", \"requiredHours\", \"failedLoginCount\",\"mustChangePassword\") VALUES ($1,$2,$3,$4,'STUDENT','PENDING_VERIFICATION',$5,$6,$7,$8,NOW(),NOW(),NOW(),$9,0,false)"
-    )
-    .bind(&user_id).bind(&email).bind(&pw_hash).bind(&input.full_name)
-    .bind(&input.student_id_no).bind(&input.program).bind(&input.section).bind(&hash_tok).bind(required_hours)
-    .execute(&mut *tx).await;
-    match insert {
-        Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
-            return Err(AppError::Conflict(
-                "An account with this email address or student ID number already exists.".into(),
-            ));
-        }
-        result => {
-            result?;
-        }
-    }
-
-    let verify_url = format!(
-        "{}/api/auth/verify?token={}",
-        state.config.app_url.trim_end_matches('/'),
-        raw_tok
-    );
-    queue_email_outbox_tx(
-        &mut tx,
-        &email,
-        "TechTracker — Verify Your Student Account",
-        "VERIFICATION",
-        &format!("Hello {},\n\nVerify: {}\n", input.full_name, verify_url),
-    )
-    .await?;
-
-    write_audit_log_tx(
-        &mut tx,
-        Some(&user_id),
-        "AUTH_REGISTER",
-        "User",
-        &user_id,
-        json!({"email": email, "studentIdNo": input.student_id_no}),
-    )
-    .await?;
-    tx.commit().await?;
-
+    let student = register_student(&state.db, &state.config, input, Utc::now()).await?;
     let resp = json!({
-        "user": {"id": user_id, "email": email, "fullName": input.full_name, "role": "STUDENT", "status": "PENDING_VERIFICATION"},
+        "user": {"id": student.user_id, "email": student.email, "fullName": student.full_name, "role": "STUDENT", "status": "PENDING_VERIFICATION"},
         "message": "Registration received. Check your email for the verification link."
     });
     Ok((StatusCode::CREATED, Json(resp)).into_response())
@@ -222,7 +148,7 @@ async fn verify_get(State(state): State<AppState>, Query(q): Query<VerifyQuery>)
             .into_response();
         }
     };
-    if consume_token(&state, &token).await.is_err() {
+    if verify_email(&state.db, &token, Utc::now()).await.is_err() {
         return Redirect::temporary(&format!(
             "{}/login?verified=invalid",
             state.config.app_url.trim_end_matches('/')
@@ -246,41 +172,9 @@ async fn verify_post(
         .map(|s| s.trim().to_string())
         .filter(|s| s.len() >= 10)
         .ok_or_else(|| AppError::BadRequest("Invalid or expired verification token.".into()))?;
-    let user_id = consume_token(&state, &token).await?;
-    // fetch user
-    let row = sqlx::query("SELECT user_id AS id,email FROM \"User\" WHERE user_id=$1")
-        .bind(&user_id)
-        .fetch_one(&state.db)
-        .await?;
-    let email: String = row.try_get("email")?;
+    let (user_id, email) = verify_email(&state.db, &token, Utc::now()).await?;
     let resp = json!({"message": "Email verified. Your account is now active — you can sign in.", "user": {"id": user_id, "email": email, "status": "ACTIVE"}});
     Ok(Json(resp).into_response())
-}
-
-async fn consume_token(state: &AppState, raw: &str) -> Result<String> {
-    let hashed = hash_token(raw);
-    // Atomic claim: only the first request can flip PENDING -> ACTIVE.
-    let row = sqlx::query(
-        "UPDATE \"User\" SET status='ACTIVE', \"verificationToken\"=NULL, \"updatedAt\"=NOW() \
-         WHERE \"verificationToken\"=$1 AND status='PENDING_VERIFICATION' \
-           AND \"verificationSentAt\" > NOW() - INTERVAL '24 hours' \
-         RETURNING user_id AS id",
-    )
-    .bind(&hashed)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::BadRequest("Invalid or expired verification token.".into()))?;
-    let id: String = row.try_get("id")?;
-    write_audit_log(
-        state,
-        Some(&id),
-        "AUTH_EMAIL_VERIFIED",
-        "User",
-        &id,
-        json!({"email": ""}),
-    )
-    .await?;
-    Ok(id)
 }
 
 async fn login(
