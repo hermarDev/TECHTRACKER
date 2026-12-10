@@ -18,6 +18,7 @@ mod attendance_integrity_tests;
 
 use crate::error::AppError;
 use crate::state::AppState;
+pub(crate) use crate::validation::{like_pattern, normalize_pagination};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -91,26 +92,6 @@ pub fn router() -> Router<AppState> {
         .merge(superadmin::router())
         .merge(uploads::router())
         .merge(files::router())
-}
-
-pub(crate) fn like_pattern(value: &str) -> String {
-    format!(
-        "%{}%",
-        value
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    )
-}
-
-pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
-    let page = page.unwrap_or(1).max(1);
-    let mut ps = page_size.unwrap_or(15);
-    if ![15, 25, 50].contains(&ps) {
-        ps = 15;
-    }
-    let skip = (page - 1) * ps;
-    (page, ps, skip)
 }
 
 #[derive(Deserialize, Default)]

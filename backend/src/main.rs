@@ -14,6 +14,7 @@ mod routes;
 mod scope;
 mod state;
 mod storage;
+mod tasks;
 mod validation;
 
 use axum::{

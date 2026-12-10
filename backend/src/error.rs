@@ -11,6 +11,8 @@ pub enum AppError {
     Unauthorized,
     #[error("forbidden")]
     Forbidden,
+    #[error("forbidden: {0}")]
+    ForbiddenMessage(String),
     #[error("not found")]
     NotFound,
     #[error("conflict: {0}")]
@@ -27,6 +29,7 @@ impl IntoResponse for AppError {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, json!({"error": m})),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, json!({"error": "Unauthorized"})),
             AppError::Forbidden => (StatusCode::FORBIDDEN, json!({"error": "Forbidden"})),
+            AppError::ForbiddenMessage(m) => (StatusCode::FORBIDDEN, json!({"error": m})),
             AppError::NotFound => (StatusCode::NOT_FOUND, json!({"error": "Not found"})),
             AppError::Conflict(m) => (StatusCode::CONFLICT, json!({"error": m})),
             AppError::Internal(m) => {

@@ -1,6 +1,6 @@
 use crate::error::{AppError, Result};
 use crate::scope::ActorScope;
-use crate::storage::{EvidenceStorage, UploadGuard};
+use crate::storage::EvidenceStorage;
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,20 @@ const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier punch. Take a fresh photo.";
 
 pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
+
+/// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
+pub const ACTIVE_DUTY_TODAY_SQL: &str =
+    "a.\"timeOut\" IS NULL AND a.status='PENDING' AND a.\"shiftDate\"::date=(NOW() AT TIME ZONE 'Asia/Manila')::date";
+
+pub async fn is_student_on_duty_today(db: &PgPool, student_id: &str) -> Result<bool> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM \"AttendanceLog\" a WHERE a.\"studentId\"=$1 AND {ACTIVE_DUTY_TODAY_SQL})"
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(student_id)
+        .fetch_one(db)
+        .await?)
+}
 
 pub struct TimeInInput<'a> {
     pub student_id: &'a str,
@@ -413,25 +427,6 @@ async fn ensure_fresh_photo(
     Ok(())
 }
 
-async fn finish_evidence_tx(
-    tx: sqlx::Transaction<'_, sqlx::Postgres>,
-    upload: UploadGuard,
-    result: Result<()>,
-) -> Result<()> {
-    if let Err(err) = result {
-        let _ = tx.rollback().await;
-        upload.rollback().await;
-        return Err(err);
-    }
-    let mut upload = upload;
-    if let Err(err) = tx.commit().await {
-        upload.rollback().await;
-        return Err(err.into());
-    }
-    upload.commit();
-    Ok(())
-}
-
 pub async fn time_in(
     db: &PgPool,
     storage: &EvidenceStorage,
@@ -527,7 +522,7 @@ pub async fn time_in(
         }
         e.into()
     });
-    finish_evidence_tx(tx, upload, insert).await?;
+    upload.finish_tx(tx, insert).await?;
 
     crate::audit::log_audit_failure(
         crate::audit::write_audit_log_db(
@@ -671,7 +666,7 @@ pub async fn time_out(
         Ok(())
     }
     .await;
-    finish_evidence_tx(tx, upload, op_res).await?;
+    upload.finish_tx(tx, op_res).await?;
 
     crate::audit::log_audit_failure(
         crate::audit::write_audit_log_db(
@@ -1378,49 +1373,6 @@ pub(crate) mod tests {
             .sum();
         assert_eq!(three_twenty_min, 60);
         assert_eq!(three_twenty_min * 100, required_hours_to_minutes(100.0));
-    }
-
-    #[tokio::test]
-    #[ignore = "requires local Postgres"]
-    async fn orphan_evidence_is_cleaned_up_on_tx_failure() {
-        let pool = test_pool(2).await;
-        let (storage, dir) = temp_storage("orphan");
-        let key = format!("attendance/{}.png", Uuid::new_v4());
-        let tx = pool.begin().await.unwrap();
-        let upload = storage.save_one(&key, b"orphan-bytes").await.unwrap();
-        assert!(dir.0.join(&key).exists());
-
-        let res = finish_evidence_tx(
-            tx,
-            upload,
-            Err(AppError::Internal("simulated tx failure".into())),
-        )
-        .await;
-        assert!(res.is_err());
-        assert!(!dir.0.join(&key).exists());
-
-        // Verify upload is also rolled back if result is Ok(()) but tx.commit() fails.
-        let key2 = format!("attendance/{}.png", Uuid::new_v4());
-        let mut tx2 = pool.begin().await.unwrap();
-        sqlx::query(
-            "CREATE TEMP TABLE _tt_defer_check (id int PRIMARY KEY, parent_id int REFERENCES _tt_defer_check(id) DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP",
-        )
-        .execute(&mut *tx2)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO _tt_defer_check VALUES (1, 999)")
-            .execute(&mut *tx2)
-            .await
-            .unwrap();
-        let upload2 = storage
-            .save_one(&key2, b"orphan-commit-fail")
-            .await
-            .unwrap();
-        assert!(dir.0.join(&key2).exists());
-
-        let res2 = finish_evidence_tx(tx2, upload2, Ok(())).await;
-        assert!(res2.is_err());
-        assert!(!dir.0.join(&key2).exists());
     }
 
     #[test]
