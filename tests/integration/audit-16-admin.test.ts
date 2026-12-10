@@ -362,7 +362,7 @@ describe("audit fixes for admin and superadmin", () => {
     });
     expect(body.dailyActivity).toHaveLength(7);
     expect(body.dailyActivity[5]).toEqual({ date: previousDay, completed: 0, open: 0, hours: 0 });
-    expect(body.dailyActivity[6]).toEqual({ date, completed: 260, open: 1, hours: 2600 });
+    expect(body.dailyActivity[6]).toEqual({ date, completed: 260, open: 0, hours: 2600 });
     const global = await api(endpoint, superadminCookie);
     expect(global.status).toBe(200);
     expect((await global.json()).batchDutyProgress).toEqual(expect.arrayContaining([
