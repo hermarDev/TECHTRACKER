@@ -1,7 +1,6 @@
-use crate::audit::{queue_email_outbox_tx, write_audit_log};
 use crate::auth::{
-    create_opaque_token, hash_password_async, hash_token, is_trusted_proxy, register_student,
-    sign_in, sign_out, verify_email, SignInOutcome,
+    complete_password_reset, is_trusted_proxy, register_student, request_password_reset, sign_in,
+    sign_out, verify_email, SignInOutcome,
 };
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
@@ -17,7 +16,6 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 use std::net::{IpAddr, SocketAddr};
-use uuid::Uuid;
 use validator::Validate;
 
 fn auth_source_limit(default: i64) -> i64 {
@@ -333,53 +331,9 @@ async fn forgot_password(
 
     let generic = "If an account exists for this email address, a password reset link has been sent. The link expires in 1 hour.";
 
-    let row = sqlx::query("SELECT user_id AS id, \"fullName\" FROM \"User\" WHERE email=$1")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?;
-    if let Some(r) = row {
-        let user_id: String = r.try_get("id")?;
-        let full_name: String = r.try_get("fullName")?;
-        let mut tx = state.db.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
-            .bind("password-reset")
-            .bind(&user_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "DELETE FROM \"PasswordResetToken\" WHERE \"userId\"=$1 AND \"usedAt\" IS NULL",
-        )
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
-        let (raw, hash) = create_opaque_token();
-        let expires = Utc::now() + chrono::Duration::hours(1);
-        sqlx::query("INSERT INTO \"PasswordResetToken\" (prt_id, \"userId\", \"tokenHash\", \"expiresAt\", \"createdAt\") VALUES ($1,$2,$3,$4,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&user_id).bind(&hash).bind(expires).execute(&mut *tx).await?;
-        let reset_url = format!(
-            "{}/reset-password?token={}",
-            state.config.app_url.trim_end_matches('/'),
-            raw
-        );
-        queue_email_outbox_tx(
-            &mut tx,
-            &email,
-            "TechTracker — Reset Your Password",
-            "PASSWORD_RESET",
-            &format!(
-                "Hello {},\n\nReset your password (valid for 1 hour): {}\n",
-                full_name, reset_url
-            ),
-        )
-        .await?;
-        tx.commit().await?;
-    }
+    request_password_reset(&state.db, &state.config, &email, Utc::now()).await?;
 
     Ok(Json(json!({"message": generic})).into_response())
-}
-
-fn password_reset_user_update_sql() -> &'static str {
-    "UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"failedLoginCount\"=0, \"lockedUntil\"=NULL, \"tokenVersion\"=\"tokenVersion\"+1, status=CASE WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END, \"verificationToken\"=CASE WHEN status='PENDING_VERIFICATION' THEN NULL ELSE \"verificationToken\" END, \"updatedAt\"=NOW() WHERE user_id=$2"
 }
 
 async fn reset_password(
@@ -403,57 +357,14 @@ async fn reset_password(
     if b.password != b.confirm_password {
         return Err(AppError::BadRequest("Passwords do not match".into()));
     }
-    if b.token.trim().len() < 16 {
+    let token = b.token.trim();
+    if token.len() < 16 {
         return Err(AppError::BadRequest(
             "Invalid or expired reset token".into(),
         ));
     }
 
-    let hashed = hash_token(b.token.trim());
-    let row = sqlx::query("SELECT prt_id AS id, \"userId\", \"expiresAt\"::timestamptz, \"usedAt\"::timestamptz FROM \"PasswordResetToken\" WHERE \"tokenHash\"=$1")
-        .bind(&hashed).fetch_optional(&state.db).await?
-        .ok_or_else(|| AppError::BadRequest("Invalid or expired reset token. Request a new password reset link.".into()))?;
-    let rec_id: String = row.try_get("id")?;
-    let user_id: String = row.try_get("userId")?;
-    let expires: chrono::DateTime<Utc> = row.try_get("expiresAt")?;
-    let used: Option<chrono::DateTime<Utc>> = row.try_get("usedAt")?;
-    if used.is_some() || expires <= Utc::now() {
-        return Err(AppError::BadRequest(
-            "Invalid or expired reset token. Request a new password reset link.".into(),
-        ));
-    }
-
-    let pw_hash = hash_password_async(b.password).await?;
-    let mut tx = state.db.begin().await?;
-    // Atomic claim: the token can only be consumed once.
-    let claim = sqlx::query(
-        "UPDATE \"PasswordResetToken\" SET \"usedAt\"=NOW() WHERE prt_id=$1 AND \"usedAt\" IS NULL",
-    )
-    .bind(&rec_id)
-    .execute(&mut *tx)
-    .await?;
-    if claim.rows_affected() == 0 {
-        return Err(AppError::BadRequest(
-            "Invalid or expired reset token. Request a new password reset link.".into(),
-        ));
-    }
-
-    sqlx::query(password_reset_user_update_sql())
-        .bind(&pw_hash).bind(&user_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    crate::audit::log_audit_failure(
-        write_audit_log(
-        &state,
-        Some(&user_id),
-        "AUTH_PASSWORD_RESET",
-        "User",
-        &user_id,
-        json!({"via": "RESET_TOKEN"}),
-        )
-        .await,
-        "reset password",
-    );
+    complete_password_reset(&state.db, token, b.password, Utc::now()).await?;
     Ok(Json(json!({"message": "Password updated successfully. You can now sign in with your new password."})).into_response())
 }
 
@@ -488,20 +399,10 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{password_reset_user_update_sql, source_ip};
+    use super::source_ip;
     use crate::auth::{cookie_str, secure_cookie};
     use axum::http::HeaderMap;
     use std::net::{IpAddr, SocketAddr};
-
-    #[test]
-    fn auth_password_reset_activates_pending_accounts_and_clears_verification_token() {
-        let sql = password_reset_user_update_sql();
-
-        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN 'ACTIVE'"));
-        assert!(sql.contains("WHEN status='PENDING_VERIFICATION' THEN NULL"));
-        assert!(sql.contains("ELSE status END"));
-        assert!(sql.contains("ELSE \"verificationToken\" END"));
-    }
 
     #[test]
     fn registration_source_ignores_forwarded_ip_from_public_peer() {
