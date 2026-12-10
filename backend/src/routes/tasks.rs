@@ -2,13 +2,12 @@ use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use crate::storage::{read_field_capped, AllowedMedia, EvidenceStorage, MAX_UPLOAD_BYTES};
-use crate::tasks::{self, TasksQuery};
+use crate::tasks::{self, PreparedAttachment, TasksQuery, MAX_TASK_ATTACHMENTS};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
@@ -28,7 +27,6 @@ async fn on_duty_today(db: &sqlx::PgPool, student_id: &str) -> Result<bool> {
         .await?)
 }
 
-const MAX_TASK_ATTACHMENTS: usize = 5;
 const TASK_UPLOAD_BODY_LIMIT_BYTES: usize = 27 * 1024 * 1024;
 
 fn ensure_task_attachment_capacity(uploads: &[(Vec<u8>, &'static str)]) -> Result<()> {
@@ -611,62 +609,18 @@ async fn get_one(
     Ok(Json(TaskResponse { task }))
 }
 
+#[derive(Serialize)]
+struct AssignmentResponse {
+    assignment: tasks::TaskAssignmentRecord,
+}
+
 async fn start(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
-) -> Result<axum::response::Response> {
-    if auth.0.role != "STUDENT" {
-        return Err(AppError::Forbidden);
-    }
-    // find assignment
-    let assign = sqlx::query(
-        "SELECT ta.task_assignment_id AS id,ta.status::text,t.origin FROM \"TaskAssignment\" ta JOIN \"Task\" t ON t.task_id=ta.\"taskId\" WHERE ta.\"taskId\"=$1 AND ta.\"studentId\"=$2",
-    )
-    .bind(&id)
-    .bind(&auth.0.sub)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let aid: String = assign.try_get("id")?;
-    let assignment_status: String = assign.try_get("status")?;
-    let origin: String = assign.try_get("origin")?;
-    if origin == "UNASSIGNED" {
-        // Tagged teammates must confirm participation before starting; the
-        // ASSIGNED row is only an invitation, not consent.
-        if assignment_status == "ASSIGNED" {
-            return Err(AppError::Conflict(
-                "Confirm participation before starting this task.".into(),
-            ));
-        }
-        let policy = crate::policy::SystemPolicy::load(&state.db).await?;
-        if policy.require_active_shift_for_unassigned
-            && !on_duty_today(&state.db, &auth.0.sub).await?
-        {
-            return Ok((
-                StatusCode::FORBIDDEN,
-                Json(
-                    json!({"error": "You must be timed in on an active shift to start this task."}),
-                ),
-            )
-                .into_response());
-        }
-    }
-    // conditional update prevents concurrent starts (only ASSIGNED/RETURNED may start)
-    let res = sqlx::query(
-        "UPDATE \"TaskAssignment\" SET status='IN_PROGRESS',\"startedAt\"=COALESCE(\"startedAt\",NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$1 AND status IN ('ASSIGNED','RETURNED')",
-    )
-    .bind(&aid)
-    .execute(&state.db)
-    .await?;
-    if res.rows_affected() == 0 {
-        return Err(AppError::Conflict(
-            "Task cannot be started in its current state.".into(),
-        ));
-    }
-    let updated = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1")
-        .bind(&aid).fetch_one(&state.db).await?;
-    Ok(Json(json!({"assignment": assignment_json(&updated)?})).into_response())
+) -> Result<Json<AssignmentResponse>> {
+    let assignment = tasks::start(&state.db, &auth.scope()?, &id).await?;
+    Ok(Json(AssignmentResponse { assignment }))
 }
 
 fn task_row_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value, sqlx::Error> {
@@ -713,31 +667,22 @@ fn assignment_with_student_json(
     Ok(item)
 }
 
+#[derive(Serialize)]
+struct SubmissionResponse {
+    submission: tasks::TaskSubmissionRecord,
+}
+
 async fn submit(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
     mut multipart: Multipart,
-) -> Result<axum::response::Response> {
-    if auth.0.role != "STUDENT" {
-        return Err(AppError::Forbidden);
-    }
-    // Reject an unsubmittable assignment before writing any attachment to disk.
-    let assign = sqlx::query("SELECT task_assignment_id AS id,status::text AS assignment_status FROM \"TaskAssignment\" WHERE \"taskId\"=$1 AND \"studentId\"=$2")
-        .bind(&id)
-        .bind(&auth.0.sub)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let assignment_status: String = assign.try_get("assignment_status")?;
-    if !["IN_PROGRESS", "RETURNED"].contains(&assignment_status.as_str()) {
-        return Err(AppError::Conflict(
-            "Task is not ready for submission.".into(),
-        ));
-    }
-    let aid: String = assign.try_get("id")?;
+) -> Result<(StatusCode, Json<SubmissionResponse>)> {
+    let scope = auth.scope()?;
+    // Preserve authorization and state errors before reading the multipart body.
+    tasks::submittable_assignment(&state.db, &scope, &id).await?;
     let mut summary: Option<String> = None;
-    let mut uploads: Vec<(Vec<u8>, &'static str)> = Vec::new();
+    let mut uploads: Vec<PreparedAttachment> = Vec::new();
     let mut too_many_attachments = false;
     while let Some(mut field) = multipart
         .next_field()
@@ -748,7 +693,7 @@ async fn submit(
         if name == "summary" {
             summary = field.text().await.ok();
         } else if name == "attachments" {
-            if ensure_task_attachment_capacity(&uploads).is_err() {
+            if uploads.len() == MAX_TASK_ATTACHMENTS {
                 too_many_attachments = true;
                 let _ = read_field_capped(&mut field, MAX_UPLOAD_BYTES)
                     .await
@@ -761,94 +706,13 @@ async fn submit(
                 "Unsupported file type. Attach a JPEG, PNG, WebP, or PDF file.",
             )
             .await?;
-            uploads.push((prepared.bytes, prepared.ext));
+            uploads.push(prepared);
         }
     }
-    if too_many_attachments {
-        return Err(AppError::BadRequest(
-            "Maximum of 5 attachments allowed per submission.".into(),
-        ));
-    }
-    let summary = summary.unwrap_or_default().trim().to_string();
-    if summary.is_empty() {
-        return Err(AppError::BadRequest(
-            "Completion summary is required.".into(),
-        ));
-    }
-    let items = uploads
-        .into_iter()
-        .map(|(bytes, ext)| (format!("tasks/{}{}", Uuid::new_v4(), ext), bytes))
-        .collect::<Vec<_>>();
-    let keys = items.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
-    let mut upload = state.storage.save_batch(&items).await?;
-    let keys_val = serde_json::json!(&keys);
-    let sid = Uuid::new_v4().to_string();
-    let mut tx = match state.db.begin().await {
-        Ok(tx) => tx,
-        Err(error) => {
-            upload.rollback().await;
-            return Err(error.into());
-        }
-    };
-    let submit_result: Result<()> = async {
-        let upd = sqlx::query(
-            "UPDATE \"TaskAssignment\" SET status='SUBMITTED',\"updatedAt\"=NOW() WHERE task_assignment_id=$1 AND status IN ('IN_PROGRESS','RETURNED')",
-        )
-        .bind(&aid)
-        .execute(&mut *tx)
-        .await?;
-        if upd.rows_affected() == 0 {
-            return Err(AppError::Conflict(
-                "Task is not ready for submission.".into(),
-            ));
-        }
-        let v: i32 = sqlx::query(
-            "SELECT COALESCE(MAX(version),0) as v FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1",
-        )
-        .bind(&aid)
-        .fetch_one(&mut *tx)
-        .await?
-        .try_get("v")?;
-        let new_v = v + 1;
-        sqlx::query("INSERT INTO \"TaskSubmission\" (task_submission_id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\") VALUES ($1,$2,$3,$4,$5,NOW())")
-            .bind(&sid).bind(&aid).bind(new_v).bind(&summary).bind(&keys_val).execute(&mut *tx).await?;
-        crate::audit::write_audit_log_tx(
-            &mut tx,
-            Some(&auth.0.sub),
-            "TASK_SUBMITTED",
-            "TaskAssignment",
-            &aid,
-            json!({"submissionId": sid, "version": new_v}),
-        ).await?;
-        Ok(())
-    }
-    .await;
-    if let Err(error) = submit_result {
-        let _ = tx.rollback().await;
-        upload.rollback().await;
-        return Err(error);
-    }
-    if let Err(error) = tx.commit().await {
-        upload.rollback().await;
-        return Err(error.into());
-    }
-    upload.commit();
-    let submission = sqlx::query("SELECT task_submission_id AS id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE task_submission_id=$1").bind(&sid).fetch_one(&state.db).await?;
-    Ok((StatusCode::CREATED, Json(json!({"submission": {
-        "id": submission.try_get::<String,_>("id")?,
-        "assignmentId": submission.try_get::<String,_>("assignmentId")?,
-        "version": submission.try_get::<i32,_>("version")?,
-        "summary": submission.try_get::<String,_>("summary")?,
-        "attachmentKeys": submission.try_get::<serde_json::Value,_>("attachmentKeys")?,
-        "submittedAt": submission.try_get::<chrono::DateTime<Utc>,_>("submittedAt")?.to_rfc3339(),
-    }}))).into_response())
-}
-
-fn review_notification_body(remark: Option<&str>) -> &str {
-    remark
-        .map(str::trim)
-        .filter(|remark| !remark.is_empty())
-        .unwrap_or("Your task review was updated.")
+    tasks::validate_attachment_count(uploads.len() + usize::from(too_many_attachments))?;
+    let submission =
+        tasks::submit(&state.db, &state.storage, &scope, &id, summary, uploads).await?;
+    Ok((StatusCode::CREATED, Json(SubmissionResponse { submission })))
 }
 
 async fn review(
@@ -856,142 +720,14 @@ async fn review(
     auth: AuthUser,
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
-) -> Result<Json<serde_json::Value>> {
-    let scope = auth.scope()?;
-    scope.require_staff()?;
-    #[derive(Deserialize)]
-    struct B {
-        #[serde(rename = "assignmentId")]
-        assignment_id: Option<String>,
-        status: String,
-        #[serde(rename = "studentRemark", alias = "studentVisibleRemark")]
-        student_visible_remark: Option<String>,
-        #[serde(rename = "internalNote")]
-        internal_note: Option<String>,
-    }
-    let b: B =
-        serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid review.".into()))?;
-    if b.status != "ACCEPTED" && b.status != "RETURNED" {
-        return Err(AppError::BadRequest("Invalid status.".into()));
-    }
-    if b.status == "RETURNED"
-        && b.student_visible_remark
-            .as_ref()
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true)
-    {
-        return Err(AppError::BadRequest("Return remarks are mandatory.".into()));
-    }
-    if b.student_visible_remark
-        .as_deref()
-        .is_some_and(|remark| remark.chars().count() > 4000)
-        || b.internal_note
-            .as_deref()
-            .is_some_and(|note| note.chars().count() > 4000)
-    {
-        return Err(AppError::BadRequest("Invalid review.".into()));
-    }
-    // verify task ownership for admin
-    let task =
-        sqlx::query("SELECT \"createdById\",origin,\"batchId\" FROM \"Task\" WHERE task_id=$1")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or(AppError::NotFound)?;
-    let created_by: String = task.try_get("createdById")?;
-    let batch_id: Option<String> = task.try_get("batchId")?;
-    let origin: String = task.try_get("origin")?;
-    let mut conn = state.db.acquire().await?;
-    if !scope
-        .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
-        .await?
-    {
-        return Err(AppError::Forbidden);
-    }
-    drop(conn);
-    let assignment_id = b
-        .assignment_id
-        .ok_or_else(|| AppError::BadRequest("Assignment ID is required.".into()))?;
-    let assignment = sqlx::query("SELECT task_assignment_id AS id,\"studentId\",status::text AS assignment_status FROM \"TaskAssignment\" WHERE task_assignment_id=$1 AND \"taskId\"=$2")
-        .bind(&assignment_id)
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let assignment_status: String = assignment.try_get("assignment_status")?;
-    if assignment_status != "SUBMITTED" {
-        return Err(AppError::Conflict(
-            "Only submitted assignments can be reviewed.".into(),
-        ));
-    }
-    let aid: String = assignment.try_get("id")?;
-    let student_id: String = assignment.try_get("studentId")?;
-    let new_status = if b.status == "ACCEPTED" {
-        "ACCEPTED"
-    } else {
-        "RETURNED"
-    };
-    let mut tx = state.db.begin().await?;
-    let updated_rows = sqlx::query("UPDATE \"TaskAssignment\" SET status=$1::\"TaskAssignmentStatus\",\"acceptedAt\"=CASE WHEN $1::text='ACCEPTED' THEN COALESCE(\"acceptedAt\", NOW()) ELSE \"acceptedAt\" END,\"updatedAt\"=NOW() WHERE task_assignment_id=$2 AND status='SUBMITTED'")
-        .bind(new_status)
-        .bind(&aid)
-        .execute(&mut *tx)
-        .await?;
-    if updated_rows.rows_affected() == 0 {
-        return Err(AppError::Conflict(
-            "Only submitted assignments can be reviewed.".into(),
-        ));
-    }
-    if let Some(r) = &b.student_visible_remark {
-        if !r.trim().is_empty() {
-            sqlx::query("INSERT INTO \"TaskRemark\" (task_remark_id,\"assignmentId\",\"authorId\",visibility,body,\"createdAt\") VALUES ($1,$2,$3,'STUDENT_VISIBLE',$4,NOW())")
-                .bind(Uuid::new_v4().to_string())
-                .bind(&aid)
-                .bind(&auth.0.sub)
-                .bind(r.trim())
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-    if let Some(n) = &b.internal_note {
-        if !n.trim().is_empty() {
-            sqlx::query("INSERT INTO \"TaskRemark\" (task_remark_id,\"assignmentId\",\"authorId\",visibility,body,\"createdAt\") VALUES ($1,$2,$3,'INTERNAL_STAFF_ONLY',$4,NOW())")
-                .bind(Uuid::new_v4().to_string())
-                .bind(&aid)
-                .bind(&auth.0.sub)
-                .bind(n.trim())
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "TASK_REVIEW",
-        "TaskAssignment",
-        &aid,
-        json!({"status": new_status}),
-    ).await?;
-    let student_body = review_notification_body(b.student_visible_remark.as_deref());
-    let notification_title = if new_status == "ACCEPTED" {
-        "Task accepted"
-    } else {
-        "Task returned for revision"
-    };
-    sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'TASK_REVIEW',$3,$4,$5,false,NOW())")
-        .bind(Uuid::new_v4().to_string()).bind(&student_id).bind(notification_title).bind(student_body).bind(format!("/tasks/{id}")).execute(&mut *tx).await?;
-    tx.commit().await?;
-    let updated = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1").bind(&aid).fetch_one(&state.db).await?;
-    Ok(Json(json!({"assignment": assignment_json(&updated)?})))
+) -> Result<Json<AssignmentResponse>> {
+    let assignment = tasks::review(&state.db, &auth.scope()?, &id, body).await?;
+    Ok(Json(AssignmentResponse { assignment }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ensure_task_attachment_capacity, review_notification_body, MAX_TASK_ATTACHMENTS,
-        TASK_UPLOAD_BODY_LIMIT_BYTES,
-    };
-    use crate::error::AppError;
+    use super::{MAX_TASK_ATTACHMENTS, TASK_UPLOAD_BODY_LIMIT_BYTES};
     use crate::storage::MAX_UPLOAD_BYTES;
 
     #[test]
@@ -999,35 +735,6 @@ mod tests {
         let max_combined_files = MAX_TASK_ATTACHMENTS * MAX_UPLOAD_BYTES;
         assert!(TASK_UPLOAD_BODY_LIMIT_BYTES > max_combined_files);
         assert_eq!(TASK_UPLOAD_BODY_LIMIT_BYTES, 27 * 1024 * 1024);
-    }
-
-    #[test]
-    fn task_upload_allows_five_attachments_and_rejects_the_sixth() {
-        let mut uploads = Vec::new();
-        for _ in 0..MAX_TASK_ATTACHMENTS {
-            ensure_task_attachment_capacity(&uploads).unwrap();
-            uploads.push((Vec::new(), ".jpg"));
-        }
-        assert_eq!(uploads.len(), MAX_TASK_ATTACHMENTS);
-        assert!(matches!(
-            ensure_task_attachment_capacity(&uploads),
-            Err(AppError::BadRequest(message))
-                if message == "Maximum of 5 attachments allowed per submission."
-        ));
-    }
-
-    #[test]
-    fn review_notification_uses_default_for_missing_or_blank_remarks() {
-        for remark in [None, Some(""), Some(" \t\n")] {
-            assert_eq!(
-                review_notification_body(remark),
-                "Your task review was updated."
-            );
-        }
-        assert_eq!(
-            review_notification_body(Some("  Please clarify.  ")),
-            "Please clarify."
-        );
     }
 
     #[test]
