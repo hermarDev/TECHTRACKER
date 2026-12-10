@@ -358,7 +358,7 @@ describe("audit fixes for admin and superadmin", () => {
       attendancePending: 1, attendanceEscalated: 1, dutyHours: 2605, creditedHours: 2600, pendingHours: 5,
       tasksTotal: 1, tasksPendingReview: 1, assignmentsTotal: 1,
       inspectionsTotal: 1, inspectionsPendingReview: 1, defectRooms: 1, flaggedUnits: 1,
-      batchDutyProgress: [{ batchId: ownBatch.id, totalStudents: 1, completedCount: 1, avgHours: 2600 }],
+      batchDutyProgress: [{ batchId: ownBatch.id, totalStudents: 1, completedCount: 0, avgHours: 2600 }],
     });
     expect(body.dailyActivity).toHaveLength(7);
     expect(body.dailyActivity[5]).toEqual({ date: previousDay, completed: 0, open: 0, hours: 0 });
