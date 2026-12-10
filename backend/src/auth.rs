@@ -4,6 +4,7 @@ use bcrypt::{hash, verify};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
@@ -175,7 +176,7 @@ pub fn sign_session_jwt(config: &Config, payload: &SessionPayload) -> Result<Str
     encode(&Header::default(), &claims, &key).map_err(|e| AppError::Internal(e.to_string()))
 }
 
-pub fn verify_session_jwt(config: &Config, token: &str) -> Option<SessionPayload> {
+fn verify_session_jwt(config: &Config, token: &str) -> Option<SessionPayload> {
     let key = DecodingKey::from_secret(config.jwt_secret.as_bytes());
     let mut validation = Validation::default();
     validation.validate_exp = true;
@@ -204,6 +205,36 @@ pub fn verify_session_jwt(config: &Config, token: &str) -> Option<SessionPayload
         batch_id,
         token_version,
     })
+}
+
+pub(crate) async fn authenticate_session(
+    db: &PgPool,
+    config: &Config,
+    token: &str,
+) -> Result<(SessionPayload, bool), AppError> {
+    let mut payload = verify_session_jwt(config, token).ok_or(AppError::Unauthorized)?;
+
+    // A valid signature is not enough: suspended or deleted users must lose access immediately,
+    // and identity/role/batch claims must match the database rather than a stale token.
+    let row = sqlx::query(
+        r#"SELECT status::text, role::text, "fullName", email, "batchId", "tokenVersion",
+                  "mustChangePassword" FROM "User" WHERE user_id = $1"#,
+    )
+    .bind(&payload.sub)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+    let status: String = row.try_get("status")?;
+    if status != "ACTIVE" || row.try_get::<i32, _>("tokenVersion")? != payload.token_version {
+        return Err(AppError::Unauthorized);
+    }
+
+    let must_change_password = row.try_get("mustChangePassword")?;
+    payload.email = row.try_get("email")?;
+    payload.full_name = row.try_get("fullName")?;
+    payload.role = row.try_get("role")?;
+    payload.batch_id = row.try_get("batchId").unwrap_or(None);
+    Ok((payload, must_change_password))
 }
 
 /// Returns (locked, minutes_remaining, effective_failed_count). An expired
@@ -251,6 +282,117 @@ mod tests {
             mail: None,
             storage_root: std::path::PathBuf::from(".storage"),
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn session_authentication_tracks_live_account_state() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let config = test_config();
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        let email = format!("{user_id}@example.test");
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "passwordHash", "fullName", status, "updatedAt")
+               VALUES ($1, $2, 'unused', 'Original Name', 'ACTIVE', NOW())"#,
+        )
+        .bind(&user_id)
+        .bind(&email)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let claims = SessionPayload {
+            sub: user_id.clone(),
+            email,
+            full_name: "Original Name".into(),
+            role: "STUDENT".into(),
+            batch_id: None,
+            token_version: 0,
+        };
+        let token = sign_session_jwt(&config, &claims).unwrap();
+        let (session, must_change_password) =
+            authenticate_session(&db, &config, &token).await.unwrap();
+        assert_eq!(session.sub, user_id);
+        assert_eq!(session.token_version, 0);
+        assert!(!must_change_password);
+
+        let other_config = Config {
+            jwt_secret: "different-test-secret".into(),
+            ..test_config()
+        };
+        let invalid_token = sign_session_jwt(&other_config, &claims).unwrap();
+        assert!(matches!(
+            authenticate_session(&db, &config, &invalid_token).await,
+            Err(AppError::Unauthorized)
+        ));
+
+        sqlx::query(
+            r#"INSERT INTO "Batch" (batch_id, name, section, "academicYear", "updatedAt")
+               VALUES ($1, $1, 'A', '2026-2027', NOW())"#,
+        )
+        .bind(&batch_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let current_email = format!("updated-{user_id}@example.test");
+        sqlx::query(
+            r#"UPDATE "User" SET email = $2, "fullName" = 'Updated Name', role = 'ADMIN',
+               "batchId" = $3, "mustChangePassword" = TRUE WHERE user_id = $1"#,
+        )
+        .bind(&user_id)
+        .bind(&current_email)
+        .bind(&batch_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (session, must_change_password) =
+            authenticate_session(&db, &config, &token).await.unwrap();
+        assert_eq!(session.email, current_email);
+        assert_eq!(session.full_name, "Updated Name");
+        assert_eq!(session.role, "ADMIN");
+        assert_eq!(session.batch_id.as_deref(), Some(batch_id.as_str()));
+        assert!(must_change_password);
+
+        for status in ["SUSPENDED", "DEACTIVATED", "PENDING_VERIFICATION"] {
+            sqlx::query(r#"UPDATE "User" SET status = $2::"UserStatus" WHERE user_id = $1"#)
+                .bind(&user_id)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    authenticate_session(&db, &config, &token).await,
+                    Err(AppError::Unauthorized)
+                ),
+                "session accepted for {status} account"
+            );
+        }
+
+        sqlx::query(
+            r#"UPDATE "User" SET status = 'ACTIVE', "tokenVersion" = 1 WHERE user_id = $1"#,
+        )
+        .bind(&user_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert!(matches!(
+            authenticate_session(&db, &config, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = $1"#)
+            .bind(&user_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(r#"DELETE FROM "Batch" WHERE batch_id = $1"#)
+            .bind(&batch_id)
+            .execute(&db)
+            .await
+            .unwrap();
     }
 
     #[test]
