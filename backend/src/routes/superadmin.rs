@@ -937,13 +937,6 @@ fn validate_temporary_password(password: &str) -> Result<()> {
     Ok(())
 }
 
-fn require_resettable_role(role: &str) -> Result<()> {
-    if !matches!(role, "ADMIN" | "STUDENT") {
-        return Err(AppError::Forbidden);
-    }
-    Ok(())
-}
-
 async fn reset_user_password(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -953,42 +946,7 @@ async fn reset_user_password(
     auth.scope()?.require_superadmin()?;
     validate_temporary_password(&input.temporary_password)?;
 
-    let role: String = sqlx::query_scalar(r#"SELECT role::text FROM "User" WHERE user_id=$1"#)
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    require_resettable_role(&role)?;
-
-    let hash = crate::auth::hash_password_async(input.temporary_password).await?;
-    let mut tx = state.db.begin().await?;
-    let target = sqlx::query(
-        r#"UPDATE "User"
-           SET "passwordHash"=$1, "mustChangePassword"=true, "tokenVersion"="tokenVersion"+1,
-               "failedLoginCount"=0, "lockedUntil"=NULL, "updatedAt"=NOW()
-           WHERE user_id=$2 AND role IN ('ADMIN', 'STUDENT')
-           RETURNING email, role::text"#,
-    )
-    .bind(&hash)
-    .bind(&id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::Conflict(
-        "Target account changed. Refresh and try again.".into(),
-    ))?;
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "AUTH_TEMPORARY_PASSWORD_SET",
-        "User",
-        &id,
-        json!({
-            "email": target.try_get::<String, _>("email")?,
-            "role": target.try_get::<String, _>("role")?,
-        }),
-    )
-    .await?;
-    tx.commit().await?;
+    crate::auth::set_temporary_password(&state.db, &auth.0.sub, &id, input.temporary_password).await?;
 
     Ok(Json(json!({
         "ok": true,
@@ -999,16 +957,6 @@ async fn reset_user_password(
 #[cfg(test)]
 mod reset_user_password_tests {
     use super::*;
-
-    #[test]
-    fn only_technical_staff_and_student_passwords_can_be_reset() {
-        assert!(matches!(
-            require_resettable_role("SUPERADMIN"),
-            Err(AppError::Forbidden)
-        ));
-        assert!(require_resettable_role("ADMIN").is_ok());
-        assert!(require_resettable_role("STUDENT").is_ok());
-    }
 
     #[test]
     fn temporary_password_requires_eight_characters_and_at_most_seventy_two_bytes() {
@@ -1110,7 +1058,7 @@ async fn admins_patch(
     }
     if let Some(status) = status {
         if matches!(status, "DEACTIVATED" | "SUSPENDED") {
-            sqlx::query("UPDATE \"User\" SET status=$1::\"UserStatus\",\"tokenVersion\"=\"tokenVersion\"+CASE WHEN status::text<>$1 THEN 1 ELSE 0 END,\"lockedUntil\"=NULL,\"failedLoginCount\"=0,\"updatedAt\"=NOW() WHERE user_id=$2").bind(status).bind(admin_id).execute(&mut *tx).await?;
+            crate::auth::revoke_staff_credentials(&mut tx, admin_id, status).await?;
         } else {
             sqlx::query(
                 "UPDATE \"User\" SET status=$1::\"UserStatus\",\"updatedAt\"=NOW() WHERE user_id=$2",

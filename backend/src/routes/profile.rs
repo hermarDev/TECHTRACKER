@@ -1,7 +1,4 @@
 use crate::audit::write_audit_log;
-use crate::auth::{
-    cookie_str, hash_password_async, secure_cookie, verify_password_async, SESSION_MAX_AGE_SECONDS,
-};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
@@ -51,10 +48,6 @@ fn normalize_ph_phone(phone: &str) -> Option<String> {
 
 fn can_update_student_details(role: &str, input: &ProfileUpdateInput) -> bool {
     role == "STUDENT" || (input.program.is_none() && input.section.is_none())
-}
-
-fn password_change_cookie(token: &str, config: &crate::config::Config) -> String {
-    cookie_str(token, SESSION_MAX_AGE_SECONDS, secure_cookie(config))
 }
 
 pub fn router() -> Router<AppState> {
@@ -218,41 +211,14 @@ async fn change_password(
         ));
     }
 
-    let row = sqlx::query("SELECT \"passwordHash\" FROM \"User\" WHERE user_id=$1")
-        .bind(&auth.0.sub)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound)?;
-    let hash: String = row.try_get("passwordHash")?;
-    if !verify_password_async(input.current_password, hash).await {
-        return Err(AppError::BadRequest(
-            "Current password is incorrect.".into(),
-        ));
-    }
-    let new_hash = hash_password_async(input.new_password).await?;
-    let updated_row = sqlx::query("UPDATE \"User\" SET \"passwordHash\"=$1, \"mustChangePassword\"=false, \"tokenVersion\"=\"tokenVersion\"+1, \"updatedAt\"=NOW() WHERE user_id=$2 AND \"tokenVersion\"=$3 RETURNING \"tokenVersion\"")
-        .bind(&new_hash)
-        .bind(&auth.0.sub)
-        .bind(auth.0.token_version)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-    let token_version: i32 = updated_row.try_get("tokenVersion")?;
-    let mut refreshed_payload = auth.0.clone();
-    refreshed_payload.token_version = token_version;
-    let new_token = crate::auth::sign_session_jwt(&state.config, &refreshed_payload)?;
-    let cookie = password_change_cookie(&new_token, &state.config);
-    crate::audit::log_audit_failure(
-        write_audit_log(
-        &state,
-        Some(&auth.0.sub),
-        "AUTH_PASSWORD_CHANGED",
-        "User",
-        &auth.0.sub,
-        json!({"email": auth.0.email, "via": "PROFILE"}),
-    ).await,
-        "change profile password",
-    );
+    let cookie = crate::auth::change_password(
+        &state.db,
+        &state.config,
+        &auth.0,
+        input.current_password,
+        input.new_password,
+    )
+    .await?;
     let mut response = Json(json!({"message": "Password changed successfully."})).into_response();
     response
         .headers_mut()
@@ -260,31 +226,10 @@ async fn change_password(
     Ok(response)
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        can_update_student_details, normalize_ph_phone, password_change_cookie, ProfileUpdateInput,
-    };
+    use super::{can_update_student_details, normalize_ph_phone, ProfileUpdateInput};
     use crate::validation::is_valid_password_length;
-
-    #[test]
-    fn password_change_keeps_the_cookie_secure_over_https_in_development() {
-        let mut config = crate::config::Config {
-            database_url: String::new(),
-            jwt_secret: String::new(),
-            app_url: "https://tracker.example.test".into(),
-            env: "development".into(),
-            mail: None,
-            storage_root: ".storage".into(),
-        };
-        let cookie = super::password_change_cookie("test-token", &config);
-        assert!(cookie.split("; ").any(|part| part == "Secure"));
-
-        config.app_url = "http://localhost:3000".into();
-        let cookie = super::password_change_cookie("test-token", &config);
-        assert!(!cookie.split("; ").any(|part| part == "Secure"));
-    }
 
     #[test]
     fn normalizes_supported_ph_phone_formats() {
@@ -343,37 +288,5 @@ mod tests {
             "ADMIN",
             &ordinary_profile_update
         ));
-    }
-
-    #[test]
-    fn password_change_cookie_secure_flag_matches_env_and_app_url() {
-        let config = |env: &str, app_url: &str| crate::config::Config {
-            database_url: String::new(),
-            jwt_secret: String::new(),
-            app_url: app_url.into(),
-            env: env.into(),
-            mail: None,
-            storage_root: std::path::PathBuf::from(".storage"),
-        };
-        assert!(password_change_cookie(
-            "token",
-            &config("development", "https://tracker.example.test")
-        )
-        .contains("; Secure"));
-        assert!(!password_change_cookie(
-            "token",
-            &config("development", "http://tracker.example.test")
-        )
-        .contains("; Secure"));
-        assert!(password_change_cookie(
-            "token",
-            &config("production", "http://tracker.example.test")
-        )
-        .contains("; Secure"));
-        assert!(password_change_cookie(
-            "token",
-            &config("production", "https://tracker.example.test")
-        )
-        .contains("; Secure"));
     }
 }

@@ -63,8 +63,8 @@ pub fn log_audit_failure(error: Result<(), impl std::fmt::Display>, context: &st
     }
 }
 
-pub async fn queue_email_outbox(
-    state: &AppState,
+pub async fn queue_email_outbox_db(
+    db: &sqlx::PgPool,
     to_email: &str,
     subject: &str,
     category: &str,
@@ -78,7 +78,7 @@ pub async fn queue_email_outbox(
     .bind(subject)
     .bind(body)
     .bind(category)
-    .execute(&state.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -105,6 +105,33 @@ pub async fn queue_email_outbox_tx(
 
 #[cfg(test)]
 mod tests {
+    use super::queue_email_outbox_db;
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn pool_outbox_queue_creates_pending_email() {
+        let db = crate::duty::tests::test_pool(1).await;
+        let to_email = format!("{}@example.test", uuid::Uuid::new_v4());
+        queue_email_outbox_db(&db, &to_email, "Test subject", "TEST", "Test body")
+            .await
+            .unwrap();
+
+        let (subject, category, body, attempts, pending): (String, String, String, i32, bool) =
+            sqlx::query_as(
+                r#"DELETE FROM "EmailOutbox" WHERE "toEmail" = $1
+                   RETURNING subject, category, body, attempts, "sentAt" IS NULL"#,
+            )
+            .bind(&to_email)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(subject, "Test subject");
+        assert_eq!(category, "TEST");
+        assert_eq!(body, "Test body");
+        assert_eq!(attempts, 0);
+        assert!(pending);
+    }
+
     #[test]
     fn audit_failure_helper_accepts_and_reports_database_errors() {
         let error = Err(sqlx::Error::RowNotFound);
