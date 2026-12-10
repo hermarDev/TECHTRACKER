@@ -614,6 +614,130 @@ pub(crate) async fn verify_email(
     Ok((user_id, email))
 }
 
+pub(crate) async fn request_password_reset(
+    db: &PgPool,
+    config: &Config,
+    email: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    let Some((user_id, full_name)) = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT user_id, "fullName" FROM "User" WHERE email = $1"#,
+    )
+    .bind(email)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(());
+    };
+
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind("password-reset")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(r#"DELETE FROM "PasswordResetToken" WHERE "userId" = $1 AND "usedAt" IS NULL"#)
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    let (raw, hash) = create_opaque_token();
+    sqlx::query(
+        r#"INSERT INTO "PasswordResetToken" (prt_id, "userId", "tokenHash", "expiresAt", "createdAt")
+           VALUES ($1, $2, $3, $4, NOW())"#,
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&user_id)
+    .bind(hash)
+    .bind((now + Duration::hours(1)).naive_utc())
+    .execute(&mut *tx)
+    .await?;
+    let reset_url = format!(
+        "{}/reset-password?token={}",
+        config.app_url.trim_end_matches('/'),
+        raw
+    );
+    queue_email_outbox_tx(
+        &mut tx,
+        email,
+        "TechTracker — Reset Your Password",
+        "PASSWORD_RESET",
+        &format!(
+            "Hello {},\n\nReset your password (valid for 1 hour): {}\n",
+            full_name, reset_url
+        ),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn complete_password_reset(
+    db: &PgPool,
+    token: &str,
+    password: String,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    let invalid_token = || {
+        AppError::BadRequest(
+            "Invalid or expired reset token. Request a new password reset link.".into(),
+        )
+    };
+    let now = now.naive_utc();
+    // Reject invalid tokens before paying the bcrypt cost.
+    let token_id: String = sqlx::query_scalar(
+        r#"SELECT prt_id FROM "PasswordResetToken"
+           WHERE "tokenHash" = $1 AND "usedAt" IS NULL AND "expiresAt" > $2"#,
+    )
+    .bind(hash_token(token))
+    .bind(now)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(invalid_token)?;
+
+    let password_hash = hash_password_async(password).await?;
+    let mut tx = db.begin().await?;
+    // Atomic claim: the token can only be consumed once.
+    let user_id: String = sqlx::query_scalar(
+        r#"UPDATE "PasswordResetToken" SET "usedAt" = NOW()
+           WHERE prt_id = $1 AND "usedAt" IS NULL AND "expiresAt" > $2
+           RETURNING "userId""#,
+    )
+    .bind(token_id)
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(invalid_token)?;
+
+    sqlx::query(
+        r#"UPDATE "User" SET "passwordHash" = $1, "mustChangePassword" = FALSE,
+               "failedLoginCount" = 0, "lockedUntil" = NULL, "tokenVersion" = "tokenVersion" + 1,
+               status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
+               "verificationToken" = CASE WHEN status = 'PENDING_VERIFICATION' THEN NULL
+                                          ELSE "verificationToken" END,
+               "updatedAt" = NOW()
+           WHERE user_id = $2"#,
+    )
+    .bind(password_hash)
+    .bind(&user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    log_audit_failure(
+        write_audit_log_db(
+            db,
+            Some(&user_id),
+            "AUTH_PASSWORD_RESET",
+            "User",
+            &user_id,
+            json!({"via": "RESET_TOKEN"}),
+        )
+        .await,
+        "reset password",
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +787,185 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn forgot_password_serializes_replacement_and_queues_one_hour_links() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let config = test_config();
+        let (id, email) = login_fixture(&db).await;
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let unknown_email = format!("unknown-{email}");
+        request_password_reset(&db, &config, &unknown_email, now)
+            .await
+            .unwrap();
+
+        let (first, second) = tokio::join!(
+            request_password_reset(&db, &config, &email, now),
+            request_password_reset(&db, &config, &email, now),
+        );
+        first.unwrap();
+        second.unwrap();
+
+        let invalid_outbox_config = Config {
+            app_url: "http://localhost\0".into(),
+            ..config
+        };
+        assert!(matches!(
+            request_password_reset(&db, &invalid_outbox_config, &email, now).await,
+            Err(AppError::Db(_))
+        ));
+
+        let emails: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "toEmail", body FROM "EmailOutbox"
+               WHERE "toEmail" IN ($1, $2) AND category = 'PASSWORD_RESET'"#,
+        )
+        .bind(&email)
+        .bind(&unknown_email)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(emails.len(), 2);
+        let hashes: Vec<_> = emails
+            .iter()
+            .map(|(recipient, body)| {
+                assert_eq!(recipient, &email);
+                let (_, raw_token) = body
+                    .split_once("http://localhost/reset-password?token=")
+                    .unwrap();
+                hash_token(raw_token.trim())
+            })
+            .collect();
+        assert_ne!(hashes[0], hashes[1]);
+
+        let tokens: Vec<(String, chrono::NaiveDateTime)> = sqlx::query_as(
+            r#"SELECT "tokenHash", "expiresAt" FROM "PasswordResetToken"
+               WHERE "userId" = $1 AND "usedAt" IS NULL"#,
+        )
+        .bind(&id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert!(hashes.contains(&tokens[0].0));
+        assert_eq!(tokens[0].1.and_utc(), now + Duration::hours(1));
+
+        remove_login_fixture(&db, &id, &email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn reset_password_claims_once_activates_account_and_revokes_prior_session() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let config = test_config();
+        let (id, email) = login_fixture(&db).await;
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let prior_session = sign_session_jwt(
+            &config,
+            &SessionPayload {
+                sub: id.clone(),
+                email: email.clone(),
+                full_name: "Test Student".into(),
+                role: "STUDENT".into(),
+                batch_id: None,
+                token_version: 0,
+            },
+        )
+        .unwrap();
+        authenticate_session(&db, &config, &prior_session)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"UPDATE "User" SET status = 'PENDING_VERIFICATION', "verificationToken" = $2,
+                   "verificationSentAt" = $3, "mustChangePassword" = TRUE,
+                   "failedLoginCount" = 5, "lockedUntil" = $4 WHERE user_id = $1"#,
+        )
+        .bind(&id)
+        .bind(hash_token("email-verification-token"))
+        .bind(now.naive_utc())
+        .bind((now + Duration::minutes(15)).naive_utc())
+        .execute(&db)
+        .await
+        .unwrap();
+        request_password_reset(&db, &config, &email, now)
+            .await
+            .unwrap();
+        let body: String = sqlx::query_scalar(
+            r#"SELECT body FROM "EmailOutbox" WHERE "toEmail" = $1 AND category = 'PASSWORD_RESET'"#,
+        )
+        .bind(&email)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let token = body.split_once("token=").unwrap().1.trim();
+        let new_password = "ReplacementPassword1";
+        let invalid_token = |result: Result<(), AppError>| {
+            assert!(matches!(
+                result,
+                Err(AppError::BadRequest(message))
+                    if message == "Invalid or expired reset token. Request a new password reset link."
+            ));
+        };
+        invalid_token(
+            complete_password_reset(&db, token, new_password.into(), now + Duration::hours(1))
+                .await,
+        );
+
+        let (first, second) = tokio::join!(
+            complete_password_reset(&db, token, new_password.into(), now),
+            complete_password_reset(&db, token, new_password.into(), now),
+        );
+        match (first, second) {
+            (Ok(()), rejected) | (rejected, Ok(())) => invalid_token(rejected),
+            _ => panic!("exactly one reset must succeed"),
+        }
+        invalid_token(complete_password_reset(&db, token, new_password.into(), now).await);
+
+        let (hash, status, verification_token, must_change, failures, unlocked, version): (
+            String,
+            String,
+            Option<String>,
+            bool,
+            i32,
+            bool,
+            i32,
+        ) = sqlx::query_as(
+            r#"SELECT "passwordHash", status::text, "verificationToken", "mustChangePassword",
+                      "failedLoginCount", "lockedUntil" IS NULL, "tokenVersion"
+               FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(verify_password(new_password, &hash));
+        assert_eq!(
+            (
+                status.as_str(),
+                verification_token,
+                must_change,
+                failures,
+                unlocked,
+                version
+            ),
+            ("ACTIVE", None, false, 0, true, 1),
+        );
+        assert!(matches!(
+            authenticate_session(&db, &config, &prior_session).await,
+            Err(AppError::Unauthorized)
+        ));
+        let audit: Vec<serde_json::Value> = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "actorId" = $1 AND "entityId" = $1
+                 AND action = 'AUTH_PASSWORD_RESET'"#,
+        )
+        .bind(&id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(audit, vec![json!({"via": "RESET_TOKEN"})]);
+
+        remove_login_fixture(&db, &id, &email).await;
     }
 
     fn student_registration(student_id_no: String) -> crate::validation::RegisterInput {
