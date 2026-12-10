@@ -42,6 +42,27 @@ impl UploadGuard {
             }
         }
     }
+
+    pub async fn finish_tx<T>(
+        mut self,
+        tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        result: crate::error::Result<T>,
+    ) -> crate::error::Result<T> {
+        let value = match result {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                self.rollback().await;
+                return Err(err);
+            }
+        };
+        if let Err(err) = tx.commit().await {
+            self.rollback().await;
+            return Err(err.into());
+        }
+        self.commit();
+        Ok(value)
+    }
 }
 
 impl Drop for UploadGuard {
@@ -426,6 +447,7 @@ fn mime_from_extension(key: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::duty::tests::test_pool;
     use uuid::Uuid;
 
     struct TestDir(PathBuf);
@@ -442,6 +464,67 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn orphan_evidence_is_cleaned_up_on_tx_failure() {
+        let pool = test_pool(1).await;
+        let dir = TestDir::new();
+        let storage = EvidenceStorage::new(dir.0.clone());
+        let key = format!("attendance/{}.png", Uuid::new_v4());
+        sqlx::query("CREATE TEMP TABLE _tt_rollback_check (id int)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO _tt_rollback_check VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let upload = storage.save_one(&key, b"orphan-bytes").await.unwrap();
+        assert!(dir.0.join(&key).exists());
+
+        let result = upload
+            .finish_tx::<()>(tx, Err(AppError::Internal("simulated tx failure".into())))
+            .await;
+        assert!(
+            matches!(result, Err(AppError::Internal(message)) if message == "simulated tx failure")
+        );
+        assert!(!dir.0.join(&key).exists());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _tt_rollback_check")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn orphan_evidence_is_cleaned_up_on_commit_failure() {
+        let pool = test_pool(1).await;
+        let dir = TestDir::new();
+        let storage = EvidenceStorage::new(dir.0.clone());
+        let key = format!("attendance/{}.png", Uuid::new_v4());
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "CREATE TEMP TABLE _tt_defer_check (id int PRIMARY KEY, parent_id int REFERENCES _tt_defer_check(id) DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO _tt_defer_check VALUES (1, 999)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let upload = storage.save_one(&key, b"orphan-commit-fail").await.unwrap();
+        assert!(dir.0.join(&key).exists());
+
+        // Verify upload is also rolled back if result is Ok(()) but tx.commit() fails.
+        let result = upload.finish_tx(tx, Ok(())).await;
+        assert!(matches!(result, Err(AppError::Db(sqlx::Error::Database(err)))
+            if err.code().as_deref() == Some("23503")));
+        assert!(!dir.0.join(&key).exists());
     }
 
     fn minimal_png_with_exif() -> (Vec<u8>, Vec<u8>) {
