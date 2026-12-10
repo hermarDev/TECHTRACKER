@@ -1,4 +1,6 @@
+use crate::duty::{self, ACTIVE_DUTY_TODAY_SQL};
 use crate::error::{AppError, Result};
+use crate::policy::SystemPolicy;
 use crate::scope::{ActorScope, Role};
 use crate::storage::EvidenceStorage;
 pub use crate::storage::PreparedUpload as PreparedAttachment;
@@ -7,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub const MAX_TASK_ATTACHMENTS: usize = 5;
@@ -506,6 +508,358 @@ pub async fn get_one(db: &PgPool, scope: &ActorScope<'_>, id: &str) -> Result<Ta
     })
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchmateRecord {
+    pub id: String,
+    pub full_name: String,
+    pub student_id_no: Option<String>,
+    pub on_duty: bool,
+}
+
+pub async fn batchmates(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    batch_id: Option<&str>,
+) -> Result<Vec<BatchmateRecord>> {
+    scope.require_student()?;
+    let Some(batch_id) = batch_id else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        r#"SELECT u.user_id AS id,u."fullName" AS full_name,u."studentIdNo" AS student_id_no,
+                  EXISTS (SELECT 1 FROM "AttendanceLog" a WHERE a."studentId"=u.user_id AND {ACTIVE_DUTY_TODAY_SQL}) AS on_duty
+           FROM "User" u WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE' AND u."batchId"=$1 AND u.user_id<>$2
+           ORDER BY u."fullName" ASC"#
+    );
+    Ok(sqlx::query_as(&sql)
+        .bind(batch_id)
+        .bind(scope.user_id)
+        .fetch_all(db)
+        .await?)
+}
+
+pub struct SelfTaskInput {
+    pub title: Option<String>,
+    pub category: Option<String>,
+    pub summary: Option<String>,
+    pub target_lab: Option<String>,
+    pub target_units: Option<String>,
+    pub teammate_ids: Vec<String>,
+}
+
+pub async fn create_self(
+    db: &PgPool,
+    storage: &EvidenceStorage,
+    scope: &ActorScope<'_>,
+    batch_id: Option<&str>,
+    full_name: &str,
+    input: SelfTaskInput,
+    uploads: Vec<PreparedAttachment>,
+) -> Result<TaskListItem> {
+    scope.require_student()?;
+    validate_attachment_count(uploads.len())?;
+    let SelfTaskInput {
+        title,
+        category,
+        summary,
+        target_lab,
+        target_units,
+        teammate_ids,
+    } = input;
+    let title = title.unwrap_or_default().trim().to_string();
+    let category = category.unwrap_or_default().trim().to_string();
+    let summary = summary.unwrap_or_default().trim().to_string();
+    let target_lab = target_lab
+        .map(|value: String| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let target_units = target_units
+        .map(|value: String| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if title.is_empty()
+        || title.chars().count() > 160
+        || category.is_empty()
+        || category.chars().count() > 80
+        || summary.is_empty()
+        || summary.chars().count() > 5000
+        || target_lab
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 120)
+        || target_units
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 500)
+    {
+        return Err(AppError::BadRequest("Invalid self-task details.".into()));
+    }
+    let mut unique_ids = HashSet::new();
+    let teammate_ids = teammate_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && id != scope.user_id)
+        .filter(|id| unique_ids.insert(id.clone()))
+        .collect::<Vec<_>>();
+    if teammate_ids.iter().any(|id| id.chars().count() > 160) {
+        return Err(AppError::BadRequest("Invalid teammate IDs.".into()));
+    }
+
+    let config = SystemPolicy::load(db).await?;
+    if !config.allow_student_self_tasks {
+        return Err(AppError::Forbidden);
+    }
+    let batch_id = batch_id
+        .ok_or_else(|| AppError::BadRequest("Student is not assigned to a batch.".into()))?;
+    if config.require_active_shift_for_unassigned
+        && !duty::is_student_on_duty_today(db, scope.user_id).await?
+    {
+        return Err(AppError::ForbiddenMessage(
+            "You must be timed in on an active shift to log an unassigned task.".into(),
+        ));
+    }
+    if config.require_self_task_evidence && uploads.is_empty() {
+        return Err(AppError::BadRequest(
+            "At least one attachment is required for this task.".into(),
+        ));
+    }
+
+    if !teammate_ids.is_empty() {
+        let sql = format!(
+            r#"SELECT EXISTS (SELECT 1 FROM "AttendanceLog" a WHERE a."studentId"=u.user_id AND {ACTIVE_DUTY_TODAY_SQL})
+               FROM "User" u WHERE u.user_id=ANY($1) AND u.role::text='STUDENT' AND u.status::text='ACTIVE' AND u."batchId"=$2"#
+        );
+        let teammate_duty: Vec<bool> = sqlx::query_scalar(&sql)
+            .bind(&teammate_ids)
+            .bind(batch_id)
+            .fetch_all(db)
+            .await?;
+        if teammate_duty.len() != teammate_ids.len() {
+            return Err(AppError::BadRequest(
+                "All teammates must be active students in your batch.".into(),
+            ));
+        }
+        if config.require_active_shift_for_unassigned && teammate_duty.contains(&false) {
+            return Err(AppError::ForbiddenMessage(
+                "Every tagged teammate must be timed in on an active shift to log this task."
+                    .into(),
+            ));
+        }
+    }
+    let technical_staff_id: Option<String> =
+        sqlx::query_scalar("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
+            .bind(batch_id)
+            .fetch_optional(db)
+            .await?
+            .ok_or(AppError::BadRequest(
+                "Student is not assigned to an active batch.".into(),
+            ))?;
+
+    let mut tx = db.begin().await?;
+    let lock_key = format!("{category}\u{1f}{}", target_lab.as_deref().unwrap_or(""));
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind(batch_id)
+        .bind(lock_key)
+        .execute(&mut *tx)
+        .await?;
+    let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM \"Task\" WHERE origin='UNASSIGNED' AND \"batchId\"=$1 AND category=$2 AND COALESCE(\"targetLab\",'')=COALESCE($3,'') AND \"createdAt\">=NOW()-INTERVAL '60 minutes')")
+        .bind(batch_id).bind(&category).bind(target_lab.as_deref()).fetch_one(&mut *tx).await?;
+    if duplicate {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(
+            "A similar unassigned task was logged in this batch within the last 60 minutes.".into(),
+        ));
+    }
+
+    let task_id = Uuid::new_v4().to_string();
+    let attachment_items = uploads
+        .into_iter()
+        .map(|attachment| {
+            (
+                format!("tasks/{}{}", Uuid::new_v4(), attachment.ext),
+                attachment.bytes,
+            )
+        })
+        .collect::<Vec<_>>();
+    let attachment_keys = attachment_items
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    let upload = storage.save_batch(&attachment_items).await?;
+
+    let create_result: Result<()> = async {
+        sqlx::query("INSERT INTO \"Task\" (task_id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline,\"batchId\",\"createdById\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,'UNASSIGNED',$5,$6,NOW(),$7,$8,NOW(),NOW())")
+            .bind(&task_id).bind(&title).bind(&summary).bind(&category)
+            .bind(target_lab.as_deref()).bind(target_units.as_deref()).bind(batch_id).bind(scope.user_id)
+            .execute(&mut *tx).await?;
+        let logger_status = if config.auto_accept_self_tasks { "ACCEPTED" } else { "SUBMITTED" };
+        sqlx::query("INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"startedAt\",\"acceptedAt\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4::\"TaskAssignmentStatus\",NOW(),CASE WHEN $4='ACCEPTED' THEN NOW() ELSE NULL END,NOW(),NOW())")
+            .bind(Uuid::new_v4().to_string()).bind(&task_id).bind(scope.user_id).bind(logger_status)
+            .execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO \"TaskSubmission\" (task_submission_id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\") SELECT $1,task_assignment_id AS id,1,$2,$3,NOW() FROM \"TaskAssignment\" WHERE \"taskId\"=$4 AND \"studentId\"=$5")
+            .bind(Uuid::new_v4().to_string()).bind(&summary).bind(json!(attachment_keys)).bind(&task_id).bind(scope.user_id)
+            .execute(&mut *tx).await?;
+        for teammate_id in &teammate_ids {
+            sqlx::query("INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,'ASSIGNED',NOW(),NOW())")
+                .bind(Uuid::new_v4().to_string()).bind(&task_id).bind(teammate_id)
+                .execute(&mut *tx).await?;
+            insert_notification_tx(
+                &mut tx,
+                teammate_id,
+                "ASSIGNMENT",
+                "Confirm task participation",
+                &format!("{full_name} tagged you in '{title}'. Confirm or decline participation."),
+                &format!("/tasks/{task_id}"),
+            )
+            .await?;
+        }
+        if let Some(technical_staff_id) = technical_staff_id.as_deref() {
+            insert_notification_tx(
+                &mut tx,
+                technical_staff_id,
+                "ASSIGNMENT",
+                "Student logged an unassigned task",
+                &format!("{full_name} logged '{title}'."),
+                &format!("/admin/tasks/{task_id}"),
+            )
+            .await?;
+        }
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(scope.user_id),
+            "UNASSIGNED_TASK_LOGGED",
+            "Task",
+            &task_id,
+            json!({"origin": "UNASSIGNED", "teammateCount": teammate_ids.len(), "category": category, "targetLab": target_lab}),
+        ).await?;
+        Ok(())
+    }.await;
+    upload.finish_tx(tx, create_result).await?;
+
+    let task = sqlx::query("SELECT task_id AS id,title,instructions,category,origin,\"targetLab\",\"targetUnits\",deadline::timestamptz,\"batchId\",\"createdById\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Task\" WHERE task_id=$1")
+        .bind(&task_id).fetch_one(db).await?;
+    let assignment_rows = sqlx::query("SELECT ta.task_assignment_id AS id,ta.\"taskId\",ta.\"studentId\",ta.status::text,ta.\"startedAt\"::timestamptz,ta.\"acceptedAt\"::timestamptz,ta.\"createdAt\"::timestamptz,ta.\"updatedAt\"::timestamptz,u.\"fullName\",u.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"User\" u ON u.user_id=ta.\"studentId\" WHERE ta.\"taskId\"=$1 ORDER BY ta.\"createdAt\" ASC")
+        .bind(&task_id).fetch_all(db).await?;
+    let assignments = assignment_rows
+        .iter()
+        .map(TaskAssignmentWithStudentRecord::from_row)
+        .collect::<sqlx::Result<Vec<_>>>()?;
+    Ok(TaskListItem {
+        task: TaskRecord::from_row(&task)?,
+        assignments,
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SelfTaskConfirmation {
+    Declined { declined: bool },
+    Confirmed { assignment: TaskAssignmentRecord },
+}
+
+pub async fn confirm_self_task(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    id: &str,
+    action: &str,
+) -> Result<SelfTaskConfirmation> {
+    scope.require_student()?;
+    if !["CONFIRM", "DECLINE"].contains(&action) {
+        return Err(AppError::BadRequest("Invalid confirmation action.".into()));
+    }
+    let origin: Option<String> = sqlx::query_scalar("SELECT origin FROM \"Task\" WHERE task_id=$1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    if origin.as_deref() != Some("UNASSIGNED") {
+        return Err(AppError::NotFound);
+    }
+    let assignment = sqlx::query(
+        "SELECT task_assignment_id AS id,status::text FROM \"TaskAssignment\" WHERE \"taskId\"=$1 AND \"studentId\"=$2",
+    )
+    .bind(id)
+    .bind(scope.user_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let assignment_id: String = assignment.try_get("id")?;
+    let status: String = assignment.try_get("status")?;
+    if status != "ASSIGNED" {
+        return Err(AppError::Conflict(
+            "Task assignment is no longer awaiting confirmation.".into(),
+        ));
+    }
+
+    let config = if action == "CONFIRM" {
+        Some(SystemPolicy::load(db).await?)
+    } else {
+        None
+    };
+    if config
+        .as_ref()
+        .is_some_and(|config| config.require_active_shift_for_unassigned)
+        && !duty::is_student_on_duty_today(db, scope.user_id).await?
+    {
+        return Err(AppError::ForbiddenMessage(
+            "You must be timed in on an active shift to confirm this task.".into(),
+        ));
+    }
+
+    let mut tx = db.begin().await?;
+    if action == "DECLINE" {
+        let deleted = sqlx::query(
+            "DELETE FROM \"TaskAssignment\" WHERE task_assignment_id=$1 AND status='ASSIGNED'",
+        )
+        .bind(&assignment_id)
+        .execute(&mut *tx)
+        .await?;
+        if deleted.rows_affected() == 0 {
+            return Err(AppError::Conflict(
+                "Task assignment is no longer awaiting confirmation.".into(),
+            ));
+        }
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(scope.user_id),
+            "UNASSIGNED_TASK_DECLINED",
+            "TaskAssignment",
+            &assignment_id,
+            json!({"taskId": id}),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(SelfTaskConfirmation::Declined { declined: true });
+    }
+
+    let config = config.expect("confirmation settings were loaded");
+    // Non-auto-accepted teammates still owe a submission; keep them out of the
+    // review queue until they submit work (SUBMITTED requires a TaskSubmission).
+    let new_status = if config.auto_accept_self_tasks {
+        "ACCEPTED"
+    } else {
+        "IN_PROGRESS"
+    };
+    let updated = sqlx::query("UPDATE \"TaskAssignment\" SET status=$1::\"TaskAssignmentStatus\",\"acceptedAt\"=CASE WHEN $1='ACCEPTED' THEN NOW() ELSE \"acceptedAt\" END,\"startedAt\"=COALESCE(\"startedAt\",NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$2 AND status='ASSIGNED'")
+        .bind(new_status).bind(&assignment_id).execute(&mut *tx).await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "Task assignment is no longer awaiting confirmation.".into(),
+        ));
+    }
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(scope.user_id),
+        "UNASSIGNED_TASK_CONFIRMED",
+        "TaskAssignment",
+        &assignment_id,
+        json!({"taskId": id, "status": new_status}),
+    )
+    .await?;
+    tx.commit().await?;
+    let assignment = sqlx::query("SELECT task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"TaskAssignment\" WHERE task_assignment_id=$1")
+        .bind(&assignment_id).fetch_one(db).await?;
+    Ok(SelfTaskConfirmation::Confirmed {
+        assignment: TaskAssignmentRecord::from_row(&assignment)?,
+    })
+}
+
 pub async fn start(db: &PgPool, scope: &ActorScope<'_>, id: &str) -> Result<TaskAssignmentRecord> {
     scope.require_student()?;
     // find assignment
@@ -950,6 +1304,61 @@ mod tests {
                 "deadline": (Utc::now() + offset).to_rfc3339(),
                 "studentIds": students,
             })
+        }
+
+        async fn isolate_self_task_policy(&self) {
+            sqlx::raw_sql(
+                r#"CREATE TEMP TABLE "SystemConfig" (LIKE "SystemConfig" INCLUDING ALL);
+                   INSERT INTO "SystemConfig" (system_config_id, "allowStudentSelfTasks",
+                       "requireActiveShiftForUnassigned", "requireSelfTaskEvidence", "autoAcceptSelfTasks", "updatedAt")
+                   VALUES ('singleton', true, false, false, false, NOW());"#,
+            )
+            .execute(&self.db)
+            .await
+            .unwrap();
+        }
+
+        async fn attendance(&self, student_id: &str, days_ago: i32, ended: bool) {
+            sqlx::query(
+                r#"INSERT INTO "AttendanceLog" (attendance_log_id, "studentId", "batchId",
+                       "shiftDate", "timeIn", "timeOut", "photoInKey", "updatedAt")
+                   VALUES ($1, $2, $3, (NOW() AT TIME ZONE 'Asia/Manila')::date - $4,
+                       NOW(), CASE WHEN $5 THEN NOW() END, 'test', NOW())"#,
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(student_id)
+            .bind(&self.batch)
+            .bind(days_ago)
+            .bind(ended)
+            .execute(&self.db)
+            .await
+            .unwrap();
+        }
+
+        async fn log_self(
+            &self,
+            storage: &EvidenceStorage,
+            category: &str,
+            teammates: &[&str],
+            uploads: Vec<PreparedAttachment>,
+        ) -> Result<TaskListItem> {
+            create_self(
+                &self.db,
+                storage,
+                &self.student(),
+                Some(&self.batch),
+                &self.student,
+                SelfTaskInput {
+                    title: Some("  Repair  ".into()),
+                    category: Some(category.into()),
+                    summary: Some("  Fixed workstation.  ".into()),
+                    target_lab: None,
+                    target_units: None,
+                    teammate_ids: teammates.iter().map(|id| (*id).to_owned()).collect(),
+                },
+                uploads,
+            )
+            .await
         }
 
         async fn cleanup(self) {
@@ -1726,6 +2135,412 @@ mod tests {
         );
         assert!(detail.assignments[0].submissions.is_empty());
 
+        sqlx::query(r#"DROP TABLE pg_temp."AuditLog""#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn self_task_creation_enforces_policy_and_notifies_batch_participants() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        let storage = dir.storage();
+        f.isolate_self_task_policy().await;
+        let teammates = [f.classmate.as_str()];
+
+        sqlx::query(r#"UPDATE "SystemConfig" SET "allowStudentSelfTasks" = false"#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &teammates, vec![]).await,
+            Err(AppError::Forbidden)
+        ));
+
+        sqlx::query(r#"UPDATE "SystemConfig" SET "allowStudentSelfTasks" = true, "requireActiveShiftForUnassigned" = true, "requireSelfTaskEvidence" = true, "autoAcceptSelfTasks" = true"#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &teammates, vec![pdf_attachment()]).await,
+            Err(AppError::ForbiddenMessage(message))
+                if message == "You must be timed in on an active shift to log an unassigned task."
+        ));
+        f.attendance(&f.student, 0, false).await;
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &teammates, vec![]).await,
+            Err(AppError::BadRequest(message))
+                if message == "At least one attachment is required for this task."
+        ));
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &teammates, vec![pdf_attachment()]).await,
+            Err(AppError::ForbiddenMessage(message))
+                if message == "Every tagged teammate must be timed in on an active shift to log this task."
+        ));
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &[&f.outsider], vec![pdf_attachment()]).await,
+            Err(AppError::BadRequest(message))
+                if message == "All teammates must be active students in your batch."
+        ));
+        f.attendance(&f.classmate, 0, false).await;
+        assert!(matches!(
+            f.log_self(&storage, "Repair", &teammates, (0..6).map(|_| pdf_attachment()).collect()).await,
+            Err(AppError::BadRequest(message))
+                if message == "Maximum of 5 attachments allowed per submission."
+        ));
+        let logged = f
+            .log_self(&storage, "Repair", &teammates, vec![pdf_attachment()])
+            .await
+            .unwrap();
+        let id = &logged.task.id;
+        let payload = serde_json::to_value(&logged).unwrap();
+        assert_eq!(payload["title"], "Repair");
+        assert_eq!(payload["instructions"], "Fixed workstation.");
+        assert_eq!(payload["origin"], "UNASSIGNED");
+        assert_eq!(payload["batchId"], f.batch);
+        assert!(payload["targetLab"].is_null());
+        assert_eq!(payload.as_object().unwrap().len(), 13);
+        let logger = logged
+            .assignments
+            .iter()
+            .find(|row| row.student.id == f.student)
+            .unwrap();
+        assert_eq!(logger.assignment.status, "ACCEPTED");
+        assert!(logger.assignment.started_at.is_some());
+        assert!(logger.assignment.accepted_at.is_some());
+        let tagged = payload["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["studentId"] == f.classmate)
+            .unwrap();
+        assert_eq!(tagged["status"], "ASSIGNED");
+        assert_eq!(tagged["student"]["id"], f.classmate);
+        assert!(tagged["startedAt"].is_null());
+        assert_eq!(logged.assignments.len(), 2);
+
+        let detail = get_one(&f.db, &f.student(), id).await.unwrap();
+        let submissions = &detail.assignments[0].submissions;
+        assert_eq!(submissions.len(), 1);
+        assert_eq!(submissions[0].version, 1);
+        let keys = submissions[0].attachment_keys.as_array().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            std::fs::read(dir.0.join(keys[0].as_str().unwrap())).unwrap(),
+            b"%PDF-1.4\n"
+        );
+
+        let notifications: Vec<(String, String, String, String)> = sqlx::query_as(
+            r#"SELECT "userId", title, body, link FROM "Notification"
+               WHERE link = ANY($1) AND type = 'ASSIGNMENT' AND NOT "isRead" ORDER BY "userId""#,
+        )
+        .bind([format!("/tasks/{id}"), format!("/admin/tasks/{id}")])
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            notifications,
+            [
+                (
+                    f.classmate.clone(),
+                    "Confirm task participation".into(),
+                    format!(
+                        "{} tagged you in 'Repair'. Confirm or decline participation.",
+                        f.student
+                    ),
+                    format!("/tasks/{id}"),
+                ),
+                (
+                    f.staff.clone(),
+                    "Student logged an unassigned task".into(),
+                    format!("{} logged 'Repair'.", f.student),
+                    format!("/admin/tasks/{id}"),
+                ),
+            ]
+        );
+        let audit: Value = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "actorId" = $1 AND "entityId" = $2
+               AND "entityType" = 'Task' AND action = 'UNASSIGNED_TASK_LOGGED'"#,
+        )
+        .bind(&f.student)
+        .bind(id)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit,
+            json!({"origin": "UNASSIGNED", "teammateCount": 1, "category": "Repair", "targetLab": null})
+        );
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn self_task_duplicate_check_waits_for_batch_lock_and_expires_after_an_hour() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        let storage = dir.storage();
+        f.isolate_self_task_policy().await;
+        let logged = f.log_self(&storage, "Repair", &[], vec![]).await.unwrap();
+        sqlx::query(r#"UPDATE "Task" SET "createdAt" = NOW() - INTERVAL '59 minutes' WHERE task_id = $1"#)
+            .bind(&logged.task.id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+
+        {
+            let lock_pool = test_pool(1).await;
+            let mut lock = lock_pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+                .bind(&f.batch)
+                .bind("Repair\u{1f}")
+                .execute(&mut *lock)
+                .await
+                .unwrap();
+            let duplicate = f.log_self(&storage, "Repair", &[], vec![]);
+            tokio::pin!(duplicate);
+            tokio::select! {
+                result = &mut duplicate => panic!("Duplicate check bypassed the lock: {result:?}"),
+                blocked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar(
+                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                             AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                        )
+                        .fetch_one(&mut *lock)
+                        .await
+                        .unwrap();
+                        if waiting {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }) => blocked.expect("duplicate check must wait for the batch lock"),
+            }
+            lock.commit().await.unwrap();
+            assert!(matches!(
+                duplicate.await,
+                Err(AppError::Conflict(message))
+                    if message == "A similar unassigned task was logged in this batch within the last 60 minutes."
+            ));
+        }
+        sqlx::query(
+            r#"UPDATE "Task" SET "createdAt" = NOW() - INTERVAL '61 minutes' WHERE task_id = $1"#,
+        )
+        .bind(&logged.task.id)
+        .execute(&f.db)
+        .await
+        .unwrap();
+        let fresh = f.log_self(&storage, "Repair", &[], vec![]).await.unwrap();
+        assert_ne!(fresh.task.id, logged.task.id);
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn tagged_teammates_confirm_under_policy_or_decline_with_audit() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        let storage = dir.storage();
+        f.isolate_self_task_policy().await;
+        let teammate = ActorScope {
+            user_id: &f.classmate,
+            role: Role::Student,
+        };
+        let mut expected_audit = Vec::new();
+        for (category, action, expected) in [
+            ("Decline", "DECLINE", None),
+            ("Manual", "CONFIRM", Some("IN_PROGRESS")),
+            ("Auto", "CONFIRM", Some("ACCEPTED")),
+        ] {
+            let auto = expected == Some("ACCEPTED");
+            let require_shift = category != "Manual";
+            sqlx::query(r#"UPDATE "SystemConfig" SET "autoAcceptSelfTasks" = $1, "requireActiveShiftForUnassigned" = false"#)
+                .bind(auto)
+                .execute(&f.db)
+                .await
+                .unwrap();
+            let logged = f
+                .log_self(&storage, category, &[&f.classmate], vec![])
+                .await
+                .unwrap();
+            let logger = logged
+                .assignments
+                .iter()
+                .find(|row| row.student.id == f.student)
+                .unwrap();
+            assert_eq!(
+                logger.assignment.status,
+                if auto { "ACCEPTED" } else { "SUBMITTED" }
+            );
+            let assignment = &logged
+                .assignments
+                .iter()
+                .find(|row| row.student.id == f.classmate)
+                .unwrap()
+                .assignment;
+            let id = &logged.task.id;
+
+            sqlx::query(r#"UPDATE "SystemConfig" SET "requireActiveShiftForUnassigned" = $1"#)
+                .bind(require_shift)
+                .execute(&f.db)
+                .await
+                .unwrap();
+            if auto {
+                assert!(matches!(
+                    confirm_self_task(&f.db, &teammate, id, action).await,
+                    Err(AppError::ForbiddenMessage(message))
+                        if message == "You must be timed in on an active shift to confirm this task."
+                ));
+                f.attendance(&f.classmate, 0, false).await;
+            }
+            let result = confirm_self_task(&f.db, &teammate, id, action)
+                .await
+                .unwrap();
+            let payload = serde_json::to_value(result).unwrap();
+            let stored: Option<String> = sqlx::query_scalar(
+                r#"SELECT status::text FROM "TaskAssignment" WHERE task_assignment_id = $1"#,
+            )
+            .bind(&assignment.id)
+            .fetch_optional(&f.db)
+            .await
+            .unwrap();
+            assert_eq!(stored.as_deref(), expected);
+            if let Some(status) = expected {
+                assert_eq!(payload.as_object().unwrap().len(), 1);
+                assert_eq!(payload["assignment"]["status"], status);
+                assert_eq!(payload["assignment"]["id"], assignment.id);
+                assert!(payload["assignment"]["startedAt"].is_string());
+                assert_eq!(payload["assignment"]["acceptedAt"].is_string(), auto);
+                assert!(matches!(
+                    confirm_self_task(&f.db, &teammate, id, action).await,
+                    Err(AppError::Conflict(message))
+                        if message == "Task assignment is no longer awaiting confirmation."
+                ));
+                expected_audit.push((
+                    "UNASSIGNED_TASK_CONFIRMED".into(),
+                    assignment.id.clone(),
+                    json!({"taskId": id, "status": status}),
+                ));
+            } else {
+                assert_eq!(payload, json!({"declined": true}));
+                expected_audit.push((
+                    "UNASSIGNED_TASK_DECLINED".into(),
+                    assignment.id.clone(),
+                    json!({"taskId": id}),
+                ));
+            }
+        }
+        let mut audit: Vec<(String, String, Value)> = sqlx::query_as(
+            r#"SELECT action, "entityId", details FROM "AuditLog"
+               WHERE "actorId" = $1 AND "entityType" = 'TaskAssignment'"#,
+        )
+        .bind(&f.classmate)
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        audit.sort_by(|a, b| a.1.cmp(&b.1));
+        expected_audit.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(audit, expected_audit);
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn batchmates_lists_active_students_in_own_batch_with_live_duty() {
+        let f = Fixture::new().await;
+        let closed = format!("{}-closed", f.key);
+        let previous_day = format!("{}-previous", f.key);
+        let inactive = format!("{}-inactive", f.key);
+        let batch_staff = format!("{}-batch-staff", f.key);
+        for (id, role) in [
+            (&closed, "STUDENT"),
+            (&previous_day, "STUDENT"),
+            (&inactive, "STUDENT"),
+            (&batch_staff, "ADMIN"),
+        ] {
+            f.insert_user(id, role, Some(&f.batch)).await;
+        }
+        sqlx::query(r#"UPDATE "User" SET status = 'SUSPENDED' WHERE user_id = $1"#)
+            .bind(&inactive)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        f.attendance(&f.classmate, 0, false).await;
+        f.attendance(&closed, 0, true).await;
+        f.attendance(&previous_day, 1, false).await;
+
+        let rows = batchmates(&f.db, &f.student(), Some(&f.batch))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(rows).unwrap(),
+            json!([
+                {"id": f.classmate, "fullName": f.classmate, "studentIdNo": null, "onDuty": true},
+                {"id": closed, "fullName": closed, "studentIdNo": null, "onDuty": false},
+                {"id": previous_day, "fullName": previous_day, "studentIdNo": null, "onDuty": false},
+            ])
+        );
+        sqlx::query(r#"UPDATE "AttendanceLog" SET status = 'ESCALATED' WHERE "studentId" = $1"#)
+            .bind(&f.classmate)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let rows = batchmates(&f.db, &f.student(), Some(&f.batch))
+            .await
+            .unwrap();
+        assert!(rows.iter().all(|row| !row.on_duty));
+        assert!(batchmates(&f.db, &f.student(), None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            batchmates(&f.db, &f.staff(), Some(&f.batch)).await,
+            Err(AppError::Forbidden)
+        ));
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn self_task_creation_removes_evidence_and_rolls_back_writes_on_db_error() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        f.isolate_self_task_policy().await;
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+               ALTER TABLE "AuditLog" ADD CONSTRAINT reject_self_task CHECK (action <> 'UNASSIGNED_TASK_LOGGED');"#,
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+        let err = f
+            .log_self(
+                &dir.storage(),
+                "Repair",
+                &[&f.classmate],
+                vec![pdf_attachment()],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Db(sqlx::Error::Database(error)) if error.constraint() == Some("reject_self_task")
+        ));
+        assert_eq!(std::fs::read_dir(dir.0.join("tasks")).unwrap().count(), 0);
+        let writes: (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT COUNT(*) FROM "Task" WHERE "createdById" = $1),
+                      (SELECT COUNT(*) FROM "Notification" WHERE "userId" = ANY($2))"#,
+        )
+        .bind(&f.student)
+        .bind([f.classmate.as_str(), f.staff.as_str()])
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(writes, (0, 0));
         sqlx::query(r#"DROP TABLE pg_temp."AuditLog""#)
             .execute(&f.db)
             .await
