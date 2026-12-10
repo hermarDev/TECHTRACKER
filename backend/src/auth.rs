@@ -1,6 +1,11 @@
-use crate::audit::{log_audit_failure, queue_email_outbox_db, write_audit_log_db};
+use crate::audit::{
+    log_audit_failure, queue_email_outbox_db, queue_email_outbox_tx, write_audit_log_db,
+    write_audit_log_tx,
+};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::policy::SystemPolicy;
+use crate::validation::RegisterInput;
 use bcrypt::{hash, verify};
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
@@ -9,6 +14,7 @@ use serde_json::json;
 use sqlx::{FromRow, PgPool, Row};
 use std::net::IpAddr;
 use std::sync::OnceLock;
+use uuid::Uuid;
 
 pub const SESSION_COOKIE_NAME: &str = "techtracker_session";
 pub const SESSION_MAX_AGE_SECONDS: i64 = 12 * 60 * 60;
@@ -470,6 +476,144 @@ pub fn hash_token(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 
+pub(crate) struct RegisteredStudent {
+    pub user_id: String,
+    pub email: String,
+    pub full_name: String,
+}
+
+pub(crate) async fn register_student(
+    db: &PgPool,
+    config: &Config,
+    input: RegisterInput,
+    now: DateTime<Utc>,
+) -> Result<RegisteredStudent, AppError> {
+    let email = input.email.to_lowercase();
+    let policy = SystemPolicy::load(db).await?;
+    if !policy.allow_self_registration {
+        return Err(AppError::Forbidden);
+    }
+    let required_hours = policy.required_pre_ojt_hours;
+
+    let existing = sqlx::query("SELECT user_id FROM \"User\" WHERE email=$1")
+        .bind(&email)
+        .fetch_optional(db)
+        .await?;
+    if existing.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email address already exists.".into(),
+        ));
+    }
+
+    let sid = sqlx::query("SELECT user_id FROM \"User\" WHERE \"studentIdNo\"=$1")
+        .bind(&input.student_id_no)
+        .fetch_optional(db)
+        .await?;
+    if sid.is_some() {
+        return Err(AppError::Conflict(
+            "This student ID number is already registered.".into(),
+        ));
+    }
+
+    let (raw_token, hashed_token) = create_opaque_token();
+    let password_hash = hash_password_async(input.password).await?;
+    let user_id = Uuid::new_v4().to_string();
+    let mut tx = db.begin().await?;
+    let insert = sqlx::query(
+        r#"INSERT INTO "User" (
+               user_id, email, "passwordHash", "fullName", role, status, "studentIdNo",
+               program, section, "verificationToken", "verificationSentAt", "createdAt",
+               "updatedAt", "requiredHours", "failedLoginCount", "mustChangePassword"
+           ) VALUES ($1, $2, $3, $4, 'STUDENT', 'PENDING_VERIFICATION', $5, $6, $7, $8,
+                     $9, $9, $9, $10, 0, FALSE)"#,
+    )
+    .bind(&user_id)
+    .bind(&email)
+    .bind(password_hash)
+    .bind(&input.full_name)
+    .bind(&input.student_id_no)
+    .bind(&input.program)
+    .bind(&input.section)
+    .bind(hashed_token)
+    .bind(now.naive_utc())
+    .bind(required_hours)
+    .execute(&mut *tx)
+    .await;
+    match insert {
+        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
+            return Err(AppError::Conflict(
+                "An account with this email address or student ID number already exists.".into(),
+            ));
+        }
+        result => {
+            result?;
+        }
+    }
+
+    let verify_url = format!(
+        "{}/api/auth/verify?token={}",
+        config.app_url.trim_end_matches('/'),
+        raw_token
+    );
+    queue_email_outbox_tx(
+        &mut tx,
+        &email,
+        "TechTracker — Verify Your Student Account",
+        "VERIFICATION",
+        &format!("Hello {},\n\nVerify: {}\n", input.full_name, verify_url),
+    )
+    .await?;
+
+    write_audit_log_tx(
+        &mut tx,
+        Some(&user_id),
+        "AUTH_REGISTER",
+        "User",
+        &user_id,
+        json!({"email": email, "studentIdNo": input.student_id_no}),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(RegisteredStudent {
+        user_id,
+        email,
+        full_name: input.full_name,
+    })
+}
+
+pub(crate) async fn verify_email(
+    db: &PgPool,
+    token: &str,
+    now: DateTime<Utc>,
+) -> Result<(String, String), AppError> {
+    // Atomic claim: only the first request can flip PENDING -> ACTIVE.
+    let (user_id, email): (String, String) = sqlx::query_as(
+        r#"UPDATE "User" SET status = 'ACTIVE', "verificationToken" = NULL, "updatedAt" = $2
+           WHERE "verificationToken" = $1 AND status = 'PENDING_VERIFICATION'
+             AND "verificationSentAt" > $3
+           RETURNING user_id, email"#,
+    )
+    .bind(hash_token(token))
+    .bind(now.naive_utc())
+    .bind((now - Duration::hours(24)).naive_utc())
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::BadRequest("Invalid or expired verification token.".into()))?;
+
+    write_audit_log_db(
+        db,
+        Some(&user_id),
+        "AUTH_EMAIL_VERIFIED",
+        "User",
+        &user_id,
+        json!({ "email": email }),
+    )
+    .await?;
+
+    Ok((user_id, email))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +663,18 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    fn student_registration(student_id_no: String) -> crate::validation::RegisterInput {
+        crate::validation::RegisterInput {
+            email: format!("{student_id_no}@EXAMPLE.TEST"),
+            password: "student-password".into(),
+            confirm_password: None,
+            full_name: "Test Student".into(),
+            student_id_no,
+            program: "BSIT".into(),
+            section: "A".into(),
+        }
     }
 
     #[tokio::test]
@@ -739,6 +895,222 @@ mod tests {
             "techtracker_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
         );
         remove_login_fixture(&db, &id, &email).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn student_registration_enforces_policy_and_writes_outbox_and_audit_atomically() {
+        let db = crate::duty::tests::test_pool(1).await;
+        // Session-local copies isolate changes to the singleton policy and injected constraint.
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "SystemConfig" (LIKE "SystemConfig" INCLUDING ALL);
+               CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+               INSERT INTO "SystemConfig"
+                   (system_config_id, "allowSelfRegistration", "requiredPreOjtHours", "updatedAt")
+                   VALUES ('singleton', FALSE, 135, NOW());"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let config = test_config();
+        let student_id_no = uuid::Uuid::new_v4().to_string();
+        let email = format!("{student_id_no}@example.test");
+        let now = Utc::now();
+        let error = register_student(
+            &db,
+            &config,
+            student_registration(student_id_no.clone()),
+            now,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(error, AppError::Forbidden));
+
+        sqlx::raw_sql(
+            r#"UPDATE "SystemConfig" SET "allowSelfRegistration" = TRUE;
+               ALTER TABLE "AuditLog" ADD CONSTRAINT reject_registration CHECK (action <> 'AUTH_REGISTER');"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let error = register_student(
+            &db,
+            &config,
+            student_registration(student_id_no.clone()),
+            now,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(error, AppError::Db(_)));
+        let rolled_back: (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT COUNT(*) FROM "User" WHERE email = $1),
+                      (SELECT COUNT(*) FROM "EmailOutbox" WHERE "toEmail" = $1)"#,
+        )
+        .bind(&email)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(rolled_back, (0, 0));
+
+        sqlx::query(r#"ALTER TABLE "AuditLog" DROP CONSTRAINT reject_registration"#)
+            .execute(&db)
+            .await
+            .unwrap();
+        let student = register_student(
+            &db,
+            &config,
+            student_registration(student_id_no.clone()),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(student.email, email);
+        let account: (String, String, f64) = sqlx::query_as(
+            r#"SELECT role::text, status::text, "requiredHours" FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            account,
+            ("STUDENT".into(), "PENDING_VERIFICATION".into(), 135.0)
+        );
+        let email_body: String = sqlx::query_scalar(
+            r#"SELECT body FROM "EmailOutbox" WHERE "toEmail" = $1 AND category = 'VERIFICATION'"#,
+        )
+        .bind(&email)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(email_body.contains("http://localhost/api/auth/verify?token="));
+        let audit: serde_json::Value = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "entityId" = $1 AND "actorId" = $1 AND action = 'AUTH_REGISTER'"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit,
+            serde_json::json!({ "email": email, "studentIdNo": student_id_no })
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn student_registration_rejects_duplicate_email_and_student_id() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let config = test_config();
+        let now = Utc::now();
+        let student_id_no = uuid::Uuid::new_v4().to_string();
+        let first = student_registration(student_id_no.clone());
+        let second = student_registration(student_id_no.clone());
+        let (first, second) = tokio::join!(
+            register_student(&db, &config, first, now),
+            register_student(&db, &config, second, now),
+        );
+        let (student, error) = match (first, second) {
+            (Ok(student), Err(error)) | (Err(error), Ok(student)) => (student, error),
+            _ => panic!("exactly one concurrent registration must succeed"),
+        };
+        assert!(matches!(error, AppError::Conflict(_)));
+
+        let mut duplicate_email = student_registration(uuid::Uuid::new_v4().to_string());
+        duplicate_email.email = student.email.to_uppercase();
+        assert!(matches!(
+            register_student(&db, &config, duplicate_email, now).await,
+            Err(AppError::Conflict(message))
+                if message == "An account with this email address already exists."
+        ));
+
+        let mut duplicate_student_id = student_registration(student_id_no);
+        duplicate_student_id.email = format!("other-{}", student.email);
+        assert!(matches!(
+            register_student(&db, &config, duplicate_student_id, now).await,
+            Err(AppError::Conflict(message))
+                if message == "This student ID number is already registered."
+        ));
+    }
+
+    async fn registration_token(db: &PgPool, email: &str) -> String {
+        let body: String = sqlx::query_scalar(
+            r#"SELECT body FROM "EmailOutbox" WHERE "toEmail" = $1 AND category = 'VERIFICATION'"#,
+        )
+        .bind(email)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        body.split_once("token=").unwrap().1.trim().to_owned()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn email_verification_expires_at_24_hours_and_claims_valid_tokens_once() {
+        let db = crate::duty::tests::test_pool(2).await;
+        let config = test_config();
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let sent_at = now - Duration::hours(24);
+        let expired = register_student(
+            &db,
+            &config,
+            student_registration(uuid::Uuid::new_v4().to_string()),
+            sent_at,
+        )
+        .await
+        .unwrap();
+        let expired_token = registration_token(&db, &expired.email).await;
+        assert!(matches!(
+            verify_email(&db, &expired_token, now).await,
+            Err(AppError::BadRequest(message)) if message == "Invalid or expired verification token."
+        ));
+        let expired_status: String =
+            sqlx::query_scalar(r#"SELECT status::text FROM "User" WHERE user_id = $1"#)
+                .bind(&expired.user_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(expired_status, "PENDING_VERIFICATION");
+
+        let student = register_student(
+            &db,
+            &config,
+            student_registration(uuid::Uuid::new_v4().to_string()),
+            sent_at + Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+        let token = registration_token(&db, &student.email).await;
+        let (first, second) = tokio::join!(
+            verify_email(&db, &token, now),
+            verify_email(&db, &token, now),
+        );
+        let (account, error) = match (first, second) {
+            (Ok(account), Err(error)) | (Err(error), Ok(account)) => (account, error),
+            _ => panic!("exactly one attempt must claim the token"),
+        };
+        assert_eq!(account, (student.user_id.clone(), student.email.clone()));
+        assert!(matches!(error, AppError::BadRequest(_)));
+
+        let active: (String, bool) = sqlx::query_as(
+            r#"SELECT status::text, "verificationToken" IS NULL FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(active, ("ACTIVE".into(), true));
+        let audits: Vec<serde_json::Value> = sqlx::query_scalar(
+            r#"SELECT details FROM "AuditLog" WHERE "entityId" = $1 AND "actorId" = $1 AND action = 'AUTH_EMAIL_VERIFIED'"#,
+        )
+        .bind(&student.user_id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(audits, [serde_json::json!({ "email": student.email })]);
     }
 
     #[tokio::test]
