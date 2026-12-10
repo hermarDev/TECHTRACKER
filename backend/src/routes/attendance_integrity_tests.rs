@@ -30,31 +30,31 @@ fn photo_hash_is_sha256_encoded_as_lowercase_hex() {
 }
 
 #[test]
-fn auto_approval_requires_enabled_clean_shift_with_evidence_and_hours() {
+fn auto_approval_requires_enabled_clean_shift_with_evidence_and_minutes() {
     assert!(auto_approval_eligible(
         true,
         false,
         "attendance/in.png",
-        1.0
+        60
     ));
     assert!(!auto_approval_eligible(
         false,
         false,
         "attendance/in.png",
-        1.0
+        60
     ));
     assert!(!auto_approval_eligible(
         true,
         true,
         "attendance/in.png",
-        1.0
+        60
     ));
-    assert!(!auto_approval_eligible(true, false, "  ", 1.0));
+    assert!(!auto_approval_eligible(true, false, "  ", 60));
     assert!(!auto_approval_eligible(
         true,
         false,
         "attendance/in.png",
-        0.0
+        0
     ));
 }
 
@@ -72,9 +72,10 @@ async fn duplicate_photo_error_is_a_400_with_the_required_message() {
 
 #[test]
 fn auto_approval_uses_the_admin_credit_rounding_rule() {
-    assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 1.19), 1.0);
-    assert_eq!(apply_credit_rounding("ROUND_UP_15", 1.19), 1.25);
-    assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 1.13), 1.25);
+    assert_eq!(apply_credit_rounding("ROUND_DOWN_15", 71), 60);
+    assert_eq!(apply_credit_rounding("ROUND_UP_15", 71), 75);
+    assert_eq!(apply_credit_rounding("NEAREST_QUARTER", 68), 75);
+    assert_eq!(apply_credit_rounding("EXACT_MINUTES", 20), 20);
 }
 
 #[test]

@@ -450,7 +450,7 @@ function NotificationsContent() {
           <AlertTitle>Delivery note</AlertTitle>
           <AlertDescription>
             Escalation rulings and attendance decisions also notify you here. Messages between students and
-            coordinators stay inside the Messages screen.
+            Technical Staff stay inside the Messages screen.
           </AlertDescription>
         </Alert>
       </div>

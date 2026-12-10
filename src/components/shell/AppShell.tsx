@@ -71,7 +71,7 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/admin/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
       { href: "/admin/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
       { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
-      { href: "/superadmin?tab=admins", label: "Coordinators", group: "Management", icon: UserCog },
+      { href: "/superadmin?tab=admins", label: "Technical Staff", group: "Management", icon: UserCog },
       { href: "/admin/students", label: "Student Directory", group: "Management", icon: Users },
       { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
       { href: "/superadmin?tab=rooms", label: "Lab Rooms", group: "Management", icon: Laptop },
@@ -186,11 +186,12 @@ export function AppShell({
   }, []);
   const setUnread = sharesUnreadCount ? workspaceSession.setUnreadCount : setLocalUnread;
 
+  const setSharedUnreadCount = workspaceSession?.setUnreadCount;
   React.useEffect(() => {
     if (sharesUnreadCount && typeof unreadNotifications === "number") {
-      workspaceSession.setUnreadCount(unreadNotifications);
+      setSharedUnreadCount?.(unreadNotifications);
     }
-  }, [sharesUnreadCount, unreadNotifications, workspaceSession]);
+  }, [sharesUnreadCount, unreadNotifications, setSharedUnreadCount]);
 
   const fetchNotifications = React.useCallback(async (signal?: AbortSignal) => {
     try {

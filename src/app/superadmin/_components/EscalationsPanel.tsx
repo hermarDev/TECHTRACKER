@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Sheet } from "@/components/ui/sheet";
 import type { EscalationRow } from "./types";
 import { jsonFetch } from "@/lib/paginated-resource";
+import { formatMinutesHm, logCreditedMinutes, logRecordedMinutes } from "@/lib/hours";
 import { formatMandaueDateTime } from "@/lib/time";
 import { normalizeTaskAttachments } from "@/lib/task-format";
 
@@ -27,6 +28,8 @@ type AttendanceRecord = {
   shiftDate: string;
   timeIn: string;
   timeOut: string | null;
+  recordedMinutes?: number;
+  creditedMinutes?: number;
   recordedHours: number;
   creditedHours: number;
   isIrregular: boolean;
@@ -408,7 +411,7 @@ function CaseDetail({
   const attachments = taskRecord
     ? normalizeTaskAttachments(taskRecord.assignment.submissions[0]?.attachmentKeys)
     : [];
-  const coordinatorNotes = taskRecord?.assignment.remarks.filter((remark) => remark.visibility === "INTERNAL_STAFF_ONLY") ?? [];
+  const technicalStaffNotes = taskRecord?.assignment.remarks.filter((remark) => remark.visibility === "INTERNAL_STAFF_ONLY") ?? [];
 
   return (
     <div className="grid min-w-0 gap-4">
@@ -422,11 +425,11 @@ function CaseDetail({
       </header>
 
       <section className="grid min-w-0 gap-2" aria-labelledby="escalation-policy-heading">
-        <h5 id="escalation-policy-heading" className="text-sm font-semibold">Coordinator notes</h5>
-        <p className="whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/30 p-3 text-sm">{row.policyDetails || "No coordinator note was recorded."}</p>
-        {taskRecord && coordinatorNotes.length > 0 && (
+        <h5 id="escalation-policy-heading" className="text-sm font-semibold">Technical Staff notes</h5>
+        <p className="whitespace-pre-wrap break-words rounded-lg border border-border bg-muted p-3 text-sm">{row.policyDetails || "No Technical Staff note was recorded."}</p>
+        {taskRecord && technicalStaffNotes.length > 0 && (
           <ul className="grid min-w-0 gap-2">
-            {coordinatorNotes.map((note, index) => (
+            {technicalStaffNotes.map((note, index) => (
               <li key={`${note.createdAt}-${index}`} className="min-w-0 rounded-lg border border-border p-3">
                 <p className="whitespace-pre-wrap break-words text-sm">{note.body}</p>
                 <p className="mt-2 text-xs text-muted-foreground">{note.author?.fullName ?? "Staff"} · {formatMandaueDateTime(note.createdAt)}</p>
@@ -456,8 +459,8 @@ function CaseDetail({
             <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2">
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Shift date</dt><dd className="break-words">{formatMandaueDateTime(attendanceRecord.shiftDate)}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Status</dt><dd><StatusBadge status={attendanceRecord.status} /></dd></div>
-              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Recorded hours</dt><dd className="tabular-nums">{attendanceRecord.recordedHours.toFixed(2)}</dd></div>
-              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Credited hours</dt><dd className="tabular-nums">{attendanceRecord.creditedHours.toFixed(2)}</dd></div>
+              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Recorded time</dt><dd className="tabular-nums">{formatMinutesHm(logRecordedMinutes(attendanceRecord))}</dd></div>
+              <div className="min-w-0"><dt className="text-xs text-muted-foreground">Accredited time</dt><dd className="tabular-nums">{formatMinutesHm(logCreditedMinutes(attendanceRecord))}</dd></div>
             </dl>
             {attendanceRecord.irregularReason && <p className="whitespace-pre-wrap break-words text-sm">Irregularity: {attendanceRecord.irregularReason}</p>}
             {attendanceRecord.reviewerRemarks && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">Review note: {attendanceRecord.reviewerRemarks}</p>}

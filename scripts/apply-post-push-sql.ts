@@ -18,10 +18,10 @@ async function main() {
   ]);
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "RateLimitHit" (
-      "id" TEXT NOT NULL,
+      "rate_limit_hit_id" TEXT NOT NULL,
       "bucketKey" TEXT NOT NULL,
       "attemptedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "RateLimitHit_pkey" PRIMARY KEY ("id")
+      CONSTRAINT "RateLimitHit_pkey" PRIMARY KEY ("rate_limit_hit_id")
     );
   `);
   await prisma.$executeRawUnsafe(`

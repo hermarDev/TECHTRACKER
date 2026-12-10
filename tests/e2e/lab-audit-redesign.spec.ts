@@ -195,6 +195,50 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     await expect(page.getByText("Attached to draft")).toBeVisible();
   });
 
+  test("camera stream that arrives after the dialog closes is stopped", async ({ page }) => {
+    await mockRoom(page);
+    await page.addInitScript(() => {
+      const state = window as unknown as {
+        __cameraResolve?: (stream: MediaStream) => void;
+        __cameraTrack?: MediaStreamTrack;
+      };
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        value: () => new Promise<MediaStream>((resolve) => {
+          state.__cameraResolve = resolve;
+        }),
+      });
+    });
+    await login(page, STUDENT_EMAIL, /\/student$/);
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+    const inspector = page.locator("article");
+    await inspector.getByRole("button", { name: "Maintenance", exact: true }).click();
+    await inspector.getByLabel(/Defect remarks/).fill("Camera regression remark");
+    await inspector.getByRole("button", { name: /Take photo/i }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.evaluate(async () => {
+      const state = window as unknown as {
+        __cameraResolve?: (stream: MediaStream) => void;
+        __cameraTrack?: MediaStreamTrack;
+      };
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 32;
+      const stream = canvas.captureStream(5);
+      state.__cameraTrack = stream.getVideoTracks()[0];
+      state.__cameraResolve?.(stream);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await expect.poll(() => page.evaluate(() => (
+      window as unknown as { __cameraTrack?: MediaStreamTrack }
+    ).__cameraTrack?.readyState)).toBe("ended");
+  });
+
   test("Draft reload recovery & strict account-switching isolation", async ({ page }) => {
     await mockRoom(page);
 

@@ -42,7 +42,7 @@ export default async function Home() {
                 </Link>
               </div>
               <p className="mt-6 text-xs text-muted-foreground">
-                100-hour requirement · Coordinator review · Photo evidence (no GPS)
+                100-hour requirement · Technical Staff review · Photo evidence (no GPS)
               </p>
             </div>
 
@@ -63,7 +63,7 @@ export default async function Home() {
                   <div className="h-full w-[64.5%] rounded-full bg-primary" />
                 </div>
                 <p className="mt-2.5 text-xs text-muted-foreground">
-                  Credited hours only — pending punches await coordinator approval
+                  Credited hours only — pending Duty Shifts await Technical Staff approval
                 </p>
               </div>
 
@@ -76,7 +76,7 @@ export default async function Home() {
                     <span>2 repair</span>
                   </div>
                 </div>
-                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted px-4 py-3">
                   <p className="font-mono text-xs font-medium text-foreground">
                     PC-14 <span className="text-muted-foreground">/ Monitor flicker</span>
                   </p>
@@ -106,7 +106,7 @@ export default async function Home() {
               </div>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 Log photo-assisted duty shifts, submit assigned technical tasks, and track
-                coordinator-credited hours separately from pending reviews.
+                hours credited by Technical Staff separately from pending reviews.
               </p>
             </div>
             <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
@@ -130,7 +130,7 @@ export default async function Home() {
             <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
             <span className="inline-flex items-center gap-2">
               <span className="font-mono text-xs text-primary">02</span>
-              Coordinator reviews
+              Technical Staff review
             </span>
             <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
             <span className="inline-flex items-center gap-2">
@@ -144,7 +144,7 @@ export default async function Home() {
       <footer className="border-t border-border bg-card py-6">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between lg:px-8">
           <p>
-            Students: self-register · Coordinators &amp; SuperAdmin: sign in with issued accounts
+            Students: self-register · Technical Staff &amp; Technical Head: sign in with issued accounts
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <span>ACLC College of Mandaue · BSIT Pre-OJT</span>

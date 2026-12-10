@@ -34,7 +34,7 @@ export type BatchRow = {
   academicYear: string;
   isActive: boolean;
   createdAt: string;
-  coordinator: { fullName: string } | null;
+  technicalStaff: { fullName: string } | null;
   students: { id: string }[];
 };
 

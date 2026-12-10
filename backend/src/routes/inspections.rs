@@ -75,10 +75,10 @@ async fn list(
         true
     };
     let mut count_query = QueryBuilder::new(
-        "SELECT COUNT(*) as c FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
+        "SELECT COUNT(*) as c FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id = i.\"roomId\" JOIN \"User\" inspector ON inspector.user_id=i.\"inspectorId\" WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT i.id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" JOIN \"User\" inspector ON inspector.id=i.\"inspectorId\" WHERE TRUE",
+        "SELECT i.inspection_id AS id,i.\"roomId\",i.\"inspectorId\",i.status::text,i.\"summaryNote\",i.\"reviewedById\",i.\"reviewedAt\"::timestamptz,i.\"createdAt\"::timestamptz FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id = i.\"roomId\" JOIN \"User\" inspector ON inspector.user_id=i.\"inspectorId\" WHERE TRUE",
     );
     scope.push_inspection_list_scope(&mut count_query, "i", "r", allow_open);
     scope.push_inspection_list_scope(&mut data_query, "i", "r", allow_open);
@@ -93,7 +93,7 @@ async fn list(
         }
     }
     if q.flagged == Some(true) {
-        let clause = " AND EXISTS (SELECT 1 FROM \"InspectionItem\" ii WHERE ii.\"inspectionId\"=i.id AND ii.condition::text<>'FUNCTIONING')";
+        let clause = " AND EXISTS (SELECT 1 FROM \"InspectionItem\" ii WHERE ii.\"inspectionId\"=i.inspection_id AND ii.condition::text<>'FUNCTIONING')";
         count_query.push(clause);
         data_query.push(clause);
     }
@@ -144,7 +144,7 @@ async fn list(
 
     let mut items_by_inspection: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for it in sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) ORDER BY id ASC")
+    for it in sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) ORDER BY inspection_item_id ASC")
         .bind(&inspection_ids).fetch_all(&state.db).await?
     {
         let inspection_id: String = it.try_get("inspectionId").unwrap_or_default();
@@ -159,7 +159,7 @@ async fn list(
     }
     let mut rooms_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
-    for rm in sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id = ANY($1)")
+    for rm in sqlx::query("SELECT lab_room_id AS id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE lab_room_id = ANY($1)")
         .bind(&room_ids).fetch_all(&state.db).await?
     {
         let id: String = rm.try_get("id").unwrap_or_default();
@@ -176,10 +176,11 @@ async fn list(
     }
     let mut inspectors_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
-    for u in sqlx::query("SELECT id,\"fullName\",email FROM \"User\" WHERE id = ANY($1)")
-        .bind(&inspector_ids)
-        .fetch_all(&state.db)
-        .await?
+    for u in
+        sqlx::query("SELECT user_id AS id,\"fullName\",email FROM \"User\" WHERE user_id = ANY($1)")
+            .bind(&inspector_ids)
+            .fetch_all(&state.db)
+            .await?
     {
         let id: String = u.try_get("id").unwrap_or_default();
         inspectors_by_id.insert(
@@ -239,7 +240,7 @@ async fn create(
     }
     // room
     let room = sqlx::query(
-        "SELECT id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE id=$1",
+        "SELECT lab_room_id AS id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE lab_room_id=$1",
     )
     .bind(&input.room_id)
     .fetch_optional(&state.db)
@@ -267,7 +268,7 @@ async fn create(
     // Every unit must belong to the room being inspected.
     let unit_ids: Vec<String> = input.items.iter().map(|it| it.unit_id.clone()).collect();
     let matched_units =
-        sqlx::query("SELECT id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND id = ANY($2)")
+        sqlx::query("SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND computer_unit_id = ANY($2)")
             .bind(&input.room_id)
             .bind(&unit_ids)
             .fetch_all(&state.db)
@@ -302,7 +303,7 @@ async fn create(
     }
     let iid = Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO \"Inspection\" (id,\"roomId\",\"inspectorId\",status,\"summaryNote\",\"createdAt\") VALUES ($1,$2,$3,'SUBMITTED',$4,NOW())")
+    sqlx::query("INSERT INTO \"Inspection\" (inspection_id,\"roomId\",\"inspectorId\",status,\"summaryNote\",\"createdAt\") VALUES ($1,$2,$3,'SUBMITTED',$4,NOW())")
         .bind(&iid).bind(&input.room_id).bind(&auth.0.sub).bind(input.summary_note.as_deref()).execute(&mut *tx).await?;
     let item_ids: Vec<String> = input
         .items
@@ -325,7 +326,7 @@ async fn create(
         .map(|item| item.photo_key.clone())
         .collect();
     sqlx::query(
-        "INSERT INTO \"InspectionItem\" (id,\"inspectionId\",\"unitId\",condition,remarks,\"photoKey\") \
+        "INSERT INTO \"InspectionItem\" (inspection_item_id,\"inspectionId\",\"unitId\",condition,remarks,\"photoKey\") \
          SELECT new_items.id,$6,new_items.unit_id,new_items.condition::\"UnitCondition\",new_items.remarks,new_items.photo_key \
          FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) \
          AS new_items(id,unit_id,condition,remarks,photo_key)",
@@ -341,7 +342,7 @@ async fn create(
     let updated_units = sqlx::query(
         "UPDATE \"ComputerUnit\" AS u SET condition=unit_updates.condition::\"UnitCondition\", \"lastInspectedAt\"=NOW() \
          FROM UNNEST($1::text[],$2::text[]) AS unit_updates(id,condition) \
-         WHERE u.id=unit_updates.id AND u.\"roomId\"=$3",
+         WHERE u.computer_unit_id=unit_updates.id AND u.\"roomId\"=$3",
     )
     .bind(&unit_ids)
     .bind(&conditions)
@@ -365,8 +366,8 @@ async fn create(
     .ok();
     tx.commit().await?;
     // fetch created
-    let insp = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&iid).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&iid).fetch_all(&state.db).await?;
+    let insp = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&iid).fetch_one(&state.db).await?;
+    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(&iid).fetch_all(&state.db).await?;
     let items_json: Vec<serde_json::Value> = items
         .into_iter()
         .map(|it| {
@@ -397,7 +398,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
         .await?
         .allow_open_lab_inspections;
     let rooms = sqlx::query(
-        "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" FROM \"LabRoom\" WHERE \"isActive\"=true ORDER BY name ASC",
+        "SELECT lab_room_id AS id,name,building,\"assignedAdminId\",\"assignedStudentId\" FROM \"LabRoom\" WHERE \"isActive\"=true ORDER BY name ASC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -421,7 +422,7 @@ async fn rooms(State(state): State<AppState>, auth: AuthUser) -> Result<Json<ser
     let mut units_by_room: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !room_ids.is_empty() {
-        for u in sqlx::query("SELECT id,\"roomId\",\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\" = ANY($1) ORDER BY \"unitCode\" ASC")
+        for u in sqlx::query("SELECT computer_unit_id AS id,\"roomId\",\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\" = ANY($1) ORDER BY \"unitCode\" ASC")
             .bind(&room_ids)
             .fetch_all(&state.db)
             .await?
@@ -469,8 +470,8 @@ async fn room_detail(
         .await?
         .allow_open_lab_inspections;
     let room = sqlx::query(
-        "SELECT id,name,building,\"assignedAdminId\",\"assignedStudentId\" \
-         FROM \"LabRoom\" WHERE id=$1 AND \"isActive\"=true",
+        "SELECT lab_room_id AS id,name,building,\"assignedAdminId\",\"assignedStudentId\" \
+         FROM \"LabRoom\" WHERE lab_room_id=$1 AND \"isActive\"=true",
     )
     .bind(&room_id)
     .fetch_optional(&state.db)
@@ -487,7 +488,7 @@ async fn room_detail(
         return Err(AppError::Forbidden);
     }
     let units = sqlx::query(
-        "SELECT id,\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC",
+        "SELECT computer_unit_id AS id,\"unitCode\",condition::text FROM \"ComputerUnit\" WHERE \"roomId\"=$1 ORDER BY \"unitCode\" ASC",
     )
     .bind(&room_id)
     .fetch_all(&state.db)
@@ -527,7 +528,7 @@ async fn export(
     };
 
     let meta = sqlx::query(
-        "SELECT i.\"inspectorId\", r.\"assignedAdminId\", r.\"assignedStudentId\"          FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id = i.\"roomId\" WHERE i.id = $1",
+        "SELECT i.\"inspectorId\", r.\"assignedAdminId\", r.\"assignedStudentId\"          FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id = i.\"roomId\" WHERE i.inspection_id = $1",
     )
     .bind(&id)
     .fetch_optional(&state.db)
@@ -552,12 +553,12 @@ async fn export(
          ii.remarks AS remarks, ii.\"photoKey\" AS \"photoKey\", i.\"createdAt\"::timestamptz AS \"inspectedAt\", \
          us.\"fullName\" AS inspector \
          FROM \"InspectionItem\" ii \
-         JOIN \"Inspection\" i ON i.id = ii.\"inspectionId\" \
-         JOIN \"LabRoom\" r ON r.id = i.\"roomId\" \
-         JOIN \"ComputerUnit\" u ON u.id = ii.\"unitId\" \
-         JOIN \"User\" us ON us.id = i.\"inspectorId\" \
+         JOIN \"Inspection\" i ON i.inspection_id = ii.\"inspectionId\" \
+         JOIN \"LabRoom\" r ON r.lab_room_id = i.\"roomId\" \
+         JOIN \"ComputerUnit\" u ON u.computer_unit_id = ii.\"unitId\" \
+         JOIN \"User\" us ON us.user_id = i.\"inspectorId\" \
          WHERE ii.\"inspectionId\" = $1 \
-         ORDER BY ii.id ASC",
+         ORDER BY ii.inspection_item_id ASC",
     )
     .bind(&id)
     .fetch_all(&state.db)
@@ -664,16 +665,16 @@ async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
     let row = sqlx::query(
-        "SELECT i.id, i.\"roomId\", i.\"inspectorId\", i.status::text AS status, i.\"summaryNote\", \
+        "SELECT i.inspection_id AS id, i.\"roomId\", i.\"inspectorId\", i.status::text AS status, i.\"summaryNote\", \
          i.\"reviewedById\", i.\"reviewedAt\"::timestamptz AS \"reviewedAt\", i.\"createdAt\"::timestamptz AS \"createdAt\", \
          r.name AS \"roomName\", r.building AS \"roomBuilding\", r.\"assignedAdminId\", r.\"assignedStudentId\", \
          ins.\"fullName\" AS \"inspectorName\", ins.email AS \"inspectorEmail\", \
          rev.\"fullName\" AS \"reviewerName\" \
          FROM \"Inspection\" i \
-         JOIN \"LabRoom\" r ON r.id = i.\"roomId\" \
-         JOIN \"User\" ins ON ins.id = i.\"inspectorId\" \
-         LEFT JOIN \"User\" rev ON rev.id = i.\"reviewedById\" \
-         WHERE i.id = $1",
+         JOIN \"LabRoom\" r ON r.lab_room_id = i.\"roomId\" \
+         JOIN \"User\" ins ON ins.user_id = i.\"inspectorId\" \
+         LEFT JOIN \"User\" rev ON rev.user_id = i.\"reviewedById\" \
+         WHERE i.inspection_id = $1",
     )
     .bind(&id)
     .fetch_optional(&state.db)
@@ -697,10 +698,10 @@ async fn detail(
     let can_review = scope.can_review_inspection(assigned_admin.as_deref());
 
     let items = sqlx::query(
-        "SELECT ii.id, ii.\"unitId\", COALESCE(u.\"unitCode\", ii.\"unitId\") AS \"unitCode\", \
+        "SELECT ii.inspection_item_id AS id, ii.\"unitId\", COALESCE(u.\"unitCode\", ii.\"unitId\") AS \"unitCode\", \
          ii.condition::text AS condition, ii.remarks, ii.\"photoKey\" \
          FROM \"InspectionItem\" ii \
-         LEFT JOIN \"ComputerUnit\" u ON u.id = ii.\"unitId\" \
+         LEFT JOIN \"ComputerUnit\" u ON u.computer_unit_id = ii.\"unitId\" \
          WHERE ii.\"inspectionId\" = $1 \
          ORDER BY CASE ii.condition::text WHEN 'NEEDS_REPAIR' THEN 0 WHEN 'NEEDS_MAINTENANCE' THEN 1 ELSE 2 END, \
          COALESCE(u.\"unitCode\", ii.\"unitId\") ASC",
@@ -770,7 +771,7 @@ async fn review(
     let scope = auth.scope()?;
     scope.require_staff()?;
     let insp = sqlx::query(
-        "SELECT i.status::text, r.\"assignedAdminId\" FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.id=i.\"roomId\" WHERE i.id=$1",
+        "SELECT i.status::text, r.\"assignedAdminId\" FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id=i.\"roomId\" WHERE i.inspection_id=$1",
     )
     .bind(&id)
     .fetch_optional(&state.db)
@@ -786,7 +787,7 @@ async fn review(
             "This inspection has already been reviewed.".into(),
         ));
     }
-    let updated_rows = sqlx::query("UPDATE \"Inspection\" SET status='REVIEWED',\"reviewedById\"=$1,\"reviewedAt\"=NOW() WHERE id=$2 AND status='SUBMITTED'")
+    let updated_rows = sqlx::query("UPDATE \"Inspection\" SET status='REVIEWED',\"reviewedById\"=$1,\"reviewedAt\"=NOW() WHERE inspection_id=$2 AND status='SUBMITTED'")
         .bind(&auth.0.sub).bind(&id).execute(&state.db).await?;
     if updated_rows.rows_affected() == 0 {
         return Err(AppError::Conflict(
@@ -803,8 +804,8 @@ async fn review(
     )
     .await
     .ok();
-    let updated = sqlx::query("SELECT id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE id=$1").bind(&id).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY id ASC").bind(&id).fetch_all(&state.db).await?;
+    let updated = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&id).fetch_one(&state.db).await?;
+    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(&id).fetch_all(&state.db).await?;
     let items_json: Vec<serde_json::Value> = items
         .into_iter()
         .map(|it| {
@@ -819,7 +820,7 @@ async fn review(
         })
         .collect();
     let room_id: String = updated.try_get("roomId")?;
-    let room = sqlx::query("SELECT id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE id=$1")
+    let room = sqlx::query("SELECT lab_room_id AS id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE lab_room_id=$1")
         .bind(&room_id).fetch_one(&state.db).await?;
     Ok(Json(json!({"inspection": {
         "id": updated.try_get::<String,_>("id").unwrap_or_default(),

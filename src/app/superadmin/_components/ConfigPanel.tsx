@@ -495,7 +495,7 @@ export function ConfigPanel() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 id="config-presets-heading" className="text-sm font-semibold">Task presets</h4>
-                  <p className="mt-1 text-xs text-muted-foreground">Presets appear as starting points when coordinators assign tasks.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Presets appear as starting points when Technical Staff assign tasks.</p>
                 </div>
                 <Button type="button" variant="outline" className="min-h-11" onClick={() => openTemplateDialog(null)} disabled={taskTemplates.length >= 50 || categories.length === 0 || busy}>
                   <Plus className="size-4" aria-hidden="true" />

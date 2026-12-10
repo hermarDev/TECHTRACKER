@@ -38,7 +38,7 @@ type Batch = {
   academicYear: string;
   isActive: boolean;
   createdAt: string;
-  coordinator: { fullName: string };
+  technicalStaff: { fullName: string };
   students: { id: string; fullName?: string; studentIdNo?: string | null }[];
   schedules?: { id: string; label: string; startTime: string; endTime: string }[];
 };
@@ -374,8 +374,8 @@ export default function AdminBatchesPage() {
       <AppShell user={user} unreadNotifications={unread} title="Batch & Schedule Management">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
-          <AlertTitle>Coordinator area</AlertTitle>
-          <AlertDescription>Batch management is limited to Admin accounts.</AlertDescription>
+          <AlertTitle>Technical Staff area</AlertTitle>
+          <AlertDescription>Batch management is limited to Technical Staff accounts.</AlertDescription>
         </Alert>
       </AppShell>
     );
@@ -408,7 +408,7 @@ export default function AdminBatchesPage() {
         </div>
       ) : "—",
     },
-    { key: "coordinator", header: "Coordinator", render: (batch) => batch.coordinator?.fullName ?? "—" },
+    { key: "technicalStaff", header: "Technical Staff", render: (batch) => batch.technicalStaff?.fullName ?? "—" },
     { key: "students", header: "Students", render: (batch) => <span className="tabular-ledger">{batch.students.length}</span> },
     { key: "created", header: "Created", render: (batch) => <span className="tabular-ledger">{formatDate(batch.createdAt)}</span> },
     { key: "status", header: "Status", render: (batch) => <StatusBadge status={batch.isActive ? "ACTIVE" : "DEACTIVATED"} /> },
@@ -453,7 +453,7 @@ export default function AdminBatchesPage() {
           </Alert>
         )}
 
-        <SectionCard title="Batch directory" description="Review duty batches, coordinators, schedules, and enrollment" contentClassName="space-y-4">
+        <SectionCard title="Batch directory" description="Review duty batches, Technical Staff, schedules, and enrollment" contentClassName="space-y-4">
           <DataTableToolbar
             search={search}
             onSearchChange={(value) => {

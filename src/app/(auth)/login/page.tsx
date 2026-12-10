@@ -53,7 +53,7 @@ function LoginContent() {
     searchParams.get("verified") === "1"
       ? { mode: "success", message: "Email verified successfully. Your account is active — you can sign in now." }
       : searchParams.get("verified") === "invalid"
-        ? { mode: "error", message: "That verification link is invalid or has expired. Register again or contact your coordinator." }
+        ? { mode: "error", message: "That verification link is invalid or has expired. Register again or contact your Technical Staff contact." }
         : searchParams.get("session") === "inactive"
           ? { mode: "error", message: "Your session is not active. Sign in again. If you just registered, verify your email first." }
           : searchParams.get("status") === "pending"

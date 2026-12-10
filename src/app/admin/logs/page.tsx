@@ -36,7 +36,7 @@ export default function AdminLogsPage() {
       <AppShell user={user} title="Activity Logs">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
-          <AlertTitle>Coordinator area</AlertTitle>
+          <AlertTitle>Technical Staff area</AlertTitle>
           <AlertDescription>Activity logs are available to administrators only.</AlertDescription>
         </Alert>
       </AppShell>

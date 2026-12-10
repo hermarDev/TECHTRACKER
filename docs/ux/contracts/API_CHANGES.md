@@ -143,7 +143,7 @@ Optional query parameters:
   shift has no matching schedule.
 - `idleOnly=true` returns only shifts without an active task.
 
-The summary describes all scoped open shifts; query filters apply to `items`.
+The summary is derived from the same filtered set as `items`; `expectedActiveStudents` remains the full scoped student count.
 Open shifts are ordered by `timeIn` descending. Active work is the latest
 `IN_PROGRESS` assignment for each student or an `UNASSIGNED` task the student
 created today in Asia/Manila.
@@ -198,7 +198,7 @@ requests keep the existing conversation-creation behavior.
 
 ## Admin dashboard overview (`GET /api/admin/overview`)
 
-Returns aggregated dashboard metrics for `ADMIN` and `SUPERADMIN`. Coordinator
+Returns aggregated dashboard metrics for `ADMIN` and `SUPERADMIN`. Technical Staff
 results use their coordinated batches, tasks they created or self-logged tasks
 in their batches, and rooms assigned to them. SuperAdmins see system-wide totals.
 
@@ -220,7 +220,7 @@ in their batches, and rooms assigned to them. SuperAdmins see system-wide totals
 ## Unassigned student filter (`GET /api/admin/students?unassigned=true`)
 
 The optional `unassigned=true` filter returns students whose `batchId` is `null`.
-Coordinators can use it to find students eligible for placement into a batch.
+Technical Staff can use it to find students eligible for placement into a batch.
 The filter applies to the `data` page and pagination totals alongside existing
 filters such as `status=ACTIVE`. Omitting it or passing `false` uses the default
 directory scope, which limits coordinators to batches they coordinate.
@@ -232,3 +232,65 @@ The optional `activeOnly=true` filter returns tasks with a matching `ASSIGNED`,
 must belong to that student. Existing role scope and pagination still apply.
 An explicit `status` parameter takes precedence. Omitting `activeOnly` or
 passing `false` keeps the default task listing behavior.
+
+## Derived overdue queue (`GET /api/tasks?status=OVERDUE`)
+
+`status=OVERDUE` is a derived filter: the task deadline is in the past and at
+least one assignment is `ASSIGNED`, `IN_PROGRESS`, or `RETURNED`. For a student,
+the matching assignment must belong to that student. Scope, `origin`, `search`,
+and pagination apply to the filtered result; deep links and page changes use
+the same queue.
+
+## Technical Staff audit CSV export (`GET /api/admin/audit/export`)
+
+Streams a formula-neutralized CSV export (`attachment; filename="audit.csv"`) of
+audit log entries matching `search`, `entityType`, and `action` filters. Available
+to `ADMIN` and `SUPERADMIN`; `ADMIN` callers are scoped to their own entries and
+students in their coordinated batches, matching `GET /api/admin/audit`.
+
+## Executive overview batch status (`GET /api/superadmin/overview`)
+
+Adds `activeBatchCount` alongside `batchCount`. Access remains limited to the Technical Head.
+
+## Printable Pre-OJT records (`GET /api/pre-ojt-records/:kind`)
+
+Supported kinds are `daily-time-record`, `ojt-log`, and `certificate`. Responses
+contain `{ student, generatedOn, document }` and use `Cache-Control: private, no-store`.
+The `student` fields are `fullName`, `studentIdNo`, `program`, `section`, and
+`batchName`. `generatedOn` is an Asia/Manila date (`YYYY-MM-DD`).
+
+- **Daily Time Record.** `document.entries` contains `id`, `shiftDate`, `timeIn`,
+  nullable `timeOut`, `status`, `recordedMinutes`, `creditedMinutes`, `recordedHours`,
+  and `creditedHours` for each Duty Shift. Credited time is zero until approval.
+  Shift dates are plain dates and timestamps are RFC 3339.
+- **OJT Log.** `document.entries` contains `id`, `activityAt`, `title`, `category`,
+  nullable `summary` from the latest submission, and `status` for each started
+  or submitted Task assignment. The response has no review remarks or Evidence.
+- **Certificate of Completion.** `document` contains `creditedMinutes`,
+  `requiredMinutes`, `creditedHours`, `requiredHours`, `firstShiftDate`, and
+  `lastShiftDate`. A certificate requires an active Student, enough approved credit
+  (in integer minutes) from closed shifts in the caller's scope, and acceptance of
+  all the Student's assigned Tasks. Ineligible requests return `409`.
+
+Every `document` includes its `kind`. Students default to their own record and cannot
+request another Student's record. Staff must supply `studentId`. Technical Staff can
+select Students in their current batches only, and historical attendance and Tasks
+remain scoped. The Technical Head can select any Student. Missing or out-of-scope
+Students return `404`, a missing staff selection returns `400`, and unauthenticated
+requests return `401`. The browser view prints the selected document or saves it as PDF.
+
+## Integer-minute duty time fields (ADR 0003)
+
+To eliminate cent-hour float drift at the 100-hour boundary, `AttendanceLog` stores
+canonical integer minutes (`recordedMinutes`, `creditedMinutes`). Existing `*Hours`
+fields remain in all responses as derived 2-decimal values (`minutes / 60`), alongside
+additive integer `*Minutes` fields:
+
+- Attendance records (`GET /api/attendance`, `POST /api/attendance/*`, `PATCH /api/attendance/*`):
+  add `recordedMinutes` and `creditedMinutes`.
+- Current duty summary (`GET /api/attendance/current-duty`):
+  add `creditedMinutes` and `pendingMinutes`.
+- Technical Staff dashboard (`GET /api/admin/overview`):
+  add `dutyMinutes`, `creditedMinutes`, and `pendingMinutes`.
+- Pre-OJT records (`GET /api/pre-ojt-records/daily-time-record`, `/certificate`):
+  add `recordedMinutes`, `creditedMinutes`, and `requiredMinutes`.

@@ -1,0 +1,12 @@
+{
+  "project": "techtracker",
+  "item_id": "opencode-bug-hunt-2026-12-04",
+  "version": 1,
+  "event_type": "handoff",
+  "status": "completed",
+  "time": "2026-12-04T01:20:00+08:00",
+  "source": "opencode",
+  "evidence_path_or_url": "/home/hrmr/Documents/CAPSTONE_TEACHTRACKER/Tech_Tracker/docs/audits/techtracker-workflow-follow-up.md",
+  "confidence": "candidate",
+  "summary": "Thorough bug hunt: fixed 20 confirmed defects across auth/session, task state machine, overdue queue, attendance scoping and date checks, live-duty summary, schedule validation, import/inventory/CSV hardening, and frontend drafts/camera/badge/session flows. Added regression tests. Verified 142 integration tests, 124 Playwright tests, 100 Rust tests, 36 unit tests, lint, typecheck, build, and strict Clippy all passing. Pre-existing cargo fmt drift remains in untouched Rust files."
+}

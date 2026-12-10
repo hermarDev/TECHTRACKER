@@ -43,7 +43,7 @@ function conversation(id: string, label: string) {
 
 test("sending a message clears the composer", async ({ page }) => {
   await page.route("**/api/messages?*", (route) =>
-    route.fulfill({ json: { conversations: [conversation("conv-1", "Coordinator")], page: 1, pageSize: 5 } }),
+    route.fulfill({ json: { conversations: [conversation("conv-1", "Technical Staff")], page: 1, pageSize: 5 } }),
   );
   let posted: { body?: string } | null = null;
   await page.route("**/api/messages", async (route) => {
@@ -66,8 +66,93 @@ test("sending a message clears the composer", async ({ page }) => {
   await expect(composer).toHaveValue("");
   await expect(page.getByText("Draft preserved locally on this device.")).toBeHidden();
   await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("techtracker-message-draft-conv-1")))
+    .poll(() => page.evaluate(() => Object.keys(window.localStorage).find(
+      (key) => key.startsWith("techtracker-message-draft-") && key.endsWith("-conv-1"),
+    ) ?? null))
     .toBeNull();
+});
+
+test("composer resets when switching to a conversation without a saved draft", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route("**/api/messages?*", (route) =>
+    route.fulfill({ json: {
+      conversations: [conversation("conv-0", "Thread 0"), conversation("conv-1", "Thread 1")],
+      page: 1,
+      pageSize: 5,
+      total: 2,
+    } }),
+  );
+  await login(page, STUDENT_EMAIL, "/student");
+  await page.goto("/messages");
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await expect(composer).toBeVisible();
+  await composer.fill("Draft for thread zero");
+
+  await page.getByRole("button", { name: /Thread 1/ }).click();
+  await expect(composer).toHaveValue("");
+
+  await page.getByRole("button", { name: /Thread 0/ }).click();
+  await expect(composer).toHaveValue("Draft for thread zero");
+});
+
+test("mark all read keeps the shared unread badge cleared", async ({ page }) => {
+  let unread = 2;
+  await page.route("**/api/messages?*", (route) =>
+    route.fulfill({ json: { conversations: [conversation("conv-1", "Technical Staff")], page: 1, pageSize: 5 } }),
+  );
+  await page.route("**/api/notifications?*", async (route) => {
+    if (route.request().method() === "PATCH") {
+      unread = 0;
+      await route.fulfill({ json: { ok: true } });
+      return;
+    }
+    await route.fulfill({ json: {
+      data: [{
+        id: "notification-1",
+        title: "Task update",
+        body: "A task needs your attention.",
+        link: null,
+        isRead: unread === 0,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }],
+      unread,
+    } });
+  });
+
+  await login(page, STUDENT_EMAIL, "/student");
+  await page.goto("/messages");
+  const bell = page.getByRole("button", { name: "Notifications (2 unread)" });
+  await expect(bell).toBeVisible();
+  await bell.click();
+  await page.getByRole("button", { name: "Mark all read" }).click();
+  await expect(page.getByRole("button", { name: "Notifications (0 unread)" })).toBeVisible();
+});
+
+test("unassigned task evidence is optional when policy allows it", async ({ page }) => {
+  await page.route("**/api/config/options", (route) => route.fulfill({ json: {
+    taskCategories: ["Maintenance"],
+    taskTemplates: [],
+    allowStudentSelfTasks: true,
+    requireSelfTaskEvidence: false,
+  } }));
+  await page.route("**/api/tasks/batchmates", (route) => route.fulfill({ json: { batchmates: [] } }));
+  await page.route("**/api/inspections/rooms", (route) => route.fulfill({ json: { rooms: [] } }));
+  await page.route("**/api/tasks?*", (route) => route.fulfill({ json: { items: [], total: 0 } }));
+  let submitted = false;
+  await page.route("**/api/tasks/self", async (route) => {
+    submitted = true;
+    await route.fulfill({ status: 201, json: { task: { id: "self-task-1" } } });
+  });
+
+  await login(page, STUDENT_EMAIL, "/student");
+  await page.goto("/tasks");
+  await page.getByRole("button", { name: "Log Unassigned Task" }).click();
+  const dialog = page.getByRole("dialog", { name: "Log technical work" });
+  await dialog.getByLabel("Task title").fill("Optional evidence task");
+  await dialog.getByLabel("Work summary").fill("Completed without an attachment.");
+  await expect(dialog.getByRole("combobox", { name: "Task category" })).toContainText("Maintenance");
+  await dialog.getByRole("button", { name: "Submit task" }).click();
+  await expect.poll(() => submitted).toBe(true);
 });
 
 test("older conversations load on demand", async ({ page }) => {
@@ -155,7 +240,7 @@ test("task status filter returns only matching assignments", async ({ page }) =>
 
 test("a task can be started, submitted, and resubmitted after review", async ({ page }) => {
   let status = "RETURNED";
-  const remarks = [{ body: "Please attach the signed checklist.", visibility: "STUDENT_VISIBLE", author: { fullName: "Coordinator" }, createdAt: "2026-01-01T00:00:00.000Z" }];
+  const remarks = [{ body: "Please attach the signed checklist.", visibility: "STUDENT_VISIBLE", author: { fullName: "Technical Staff" }, createdAt: "2026-01-01T00:00:00.000Z" }];
   const taskPayload = () => ({
     task: {
       id: "seed-task",
@@ -208,7 +293,7 @@ test("a task can be started, submitted, and resubmitted after review", async ({ 
   await expect(page.getByText("Completion report submitted successfully.", { exact: true })).toBeVisible();
   await expect(summary).toHaveValue("");
 
-  // The coordinator returns the report; the student can resubmit without a dead end.
+  // The Technical Staff returns the report; the student can resubmit without a dead end.
   status = "RETURNED";
   await page.reload();
   await expect(page.getByText("Returned for revision", { exact: true })).toBeVisible();
@@ -315,7 +400,7 @@ test("Time-Out records the punch against the right attendance row", async ({ pag
 test("notifications can be marked read individually and in bulk", async ({ page }) => {
   const notifications = [
     { id: "n-1", isRead: false, type: "ASSIGNMENT", title: "New task assigned", body: "Calibrate the multimeter", link: null, createdAt: "2026-01-02T00:00:00.000Z" },
-    { id: "n-2", isRead: false, type: "ESCALATION", title: "Schedule escalated", body: "Your coordinator was notified", link: null, createdAt: "2026-01-01T00:00:00.000Z" },
+    { id: "n-2", isRead: false, type: "ESCALATION", title: "Schedule escalated", body: "Your Technical Staff was notified", link: null, createdAt: "2026-01-01T00:00:00.000Z" },
   ];
   await page.route("**/api/notifications?*", (route) =>
     route.fulfill({ json: { data: notifications, page: 1, pageSize: 15, total: 2, unread: 2, totalPages: 1 } }),

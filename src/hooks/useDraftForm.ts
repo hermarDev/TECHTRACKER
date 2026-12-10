@@ -9,16 +9,24 @@ export function useDraftForm<T extends Record<string, unknown>>(
   const [values, setValues] = React.useState<T>(initialValue);
   const [isDirty, setIsDirty] = React.useState(false);
   const [restoredDraft, setRestoredDraft] = React.useState(false);
+  const initialValueRef = React.useRef(initialValue);
+
+  React.useEffect(() => {
+    initialValueRef.current = initialValue;
+  }, [initialValue]);
 
   React.useEffect(() => {
     let active = true;
+    setValues(initialValueRef.current);
+    setIsDirty(false);
+    setRestoredDraft(false);
     const timer = window.setTimeout(() => {
       if (!active) return;
       try {
         const raw = window.localStorage.getItem(storageKey);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<T>;
-          setValues((prev) => ({ ...prev, ...parsed }));
+          setValues({ ...initialValueRef.current, ...parsed });
           setRestoredDraft(true);
           setIsDirty(true);
         }
@@ -57,8 +65,8 @@ export function useDraftForm<T extends Record<string, unknown>>(
     }
     setIsDirty(false);
     setRestoredDraft(false);
-    setValues(initialValue);
-  }, [storageKey, initialValue]);
+    setValues(initialValueRef.current);
+  }, [storageKey]);
 
   React.useEffect(() => {
     if (!isDirty) return;

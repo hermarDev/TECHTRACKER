@@ -18,10 +18,13 @@ import { InlineError } from "@/components/shell/InlineError";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
 
+import { formatMinutesHm, logRecordedMinutes } from "@/lib/hours";
+
 export type AttendanceReviewItem = {
   id: string;
   status: string;
   isIrregular: boolean;
+  recordedMinutes?: number;
   recordedHours: number;
   student: { id: string; fullName: string; studentIdNo: string | null };
   photoInKey: string;
@@ -132,7 +135,7 @@ function AttendanceReviewModalBody({
               <p className="text-xs text-muted-foreground">Recorded Duration</p>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                 <span className="whitespace-nowrap font-mono text-xs font-semibold tabular-ledger">
-                  {item.recordedHours.toFixed(2)} hrs
+                  {formatMinutesHm(logRecordedMinutes(item))}
                 </span>
                 <StatusBadge status={item.isIrregular ? "IRREGULAR" : item.status} />
               </div>

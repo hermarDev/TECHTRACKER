@@ -233,7 +233,7 @@ test("Admin approval sends an optional remark after confirmation", async ({ page
   };
   let review: { status?: string; remarks?: string } | null = null;
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: {
-    id: "qa-admin", fullName: "QA Coordinator", email: ADMIN_EMAIL, role: "ADMIN",
+    id: "qa-admin", fullName: "QA Technical Staff", email: ADMIN_EMAIL, role: "ADMIN",
   } } }));
   await page.route("**/api/attendance?*", (route) => route.fulfill({ json: { items: [item], total: 1 } }));
   await page.route("**/api/attendance/qa-approval/review", async (route) => {
@@ -259,7 +259,7 @@ test("Admin can approve all clean pending attendance in one action", async ({ pa
   let cleanCount = 3;
   let approvedRequest = false;
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: {
-    id: "qa-admin", fullName: "QA Coordinator", email: ADMIN_EMAIL, role: "ADMIN",
+    id: "qa-admin", fullName: "QA Technical Staff", email: ADMIN_EMAIL, role: "ADMIN",
   } } }));
   await page.route("**/api/attendance?*", (route) => route.fulfill({ json: {
     items: [], total: 0, cleanPendingCount: cleanCount,
@@ -304,7 +304,7 @@ test("Admin task return requires student remarks and keeps staff notes separate"
     },
   };
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: {
-    id: "qa-admin", fullName: "QA Coordinator", email: ADMIN_EMAIL, role: "ADMIN",
+    id: "qa-admin", fullName: "QA Technical Staff", email: ADMIN_EMAIL, role: "ADMIN",
   } } }));
   await page.route("**/api/tasks/qa-task", (route) => route.fulfill({ json: task }));
   await page.route("**/api/tasks/qa-task/review", async (route) => {
@@ -331,7 +331,7 @@ test("Admin task return requires student remarks and keeps staff notes separate"
 test("student and SuperAdmin management boundaries remain enforced", async ({ page }) => {
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/admin/students");
-  await expect(page.getByRole("alert").getByText("The student directory is limited to Admin accounts.")).toBeVisible();
+  await expect(page.getByRole("alert").getByText("The student directory is limited to Technical Staff accounts.")).toBeVisible();
   const studentDirectoryStatus = await page.evaluate(async () => {
     const response = await fetch("/api/admin/students?page=1&pageSize=15");
     return response.status;
