@@ -11,7 +11,6 @@ pub enum AppError {
     Unauthorized,
     #[error("forbidden")]
     Forbidden,
-    #[allow(dead_code, reason = "Task domain consumer lands in #41")]
     #[error("forbidden: {0}")]
     ForbiddenMessage(String),
     #[error("not found")]

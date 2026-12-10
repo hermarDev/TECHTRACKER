@@ -1,5 +1,7 @@
 use crate::error::{AppError, Result};
 use crate::scope::{ActorScope, Role};
+use crate::storage::EvidenceStorage;
+pub use crate::storage::PreparedUpload as PreparedAttachment;
 use crate::validation::{like_pattern, normalize_pagination};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -7,6 +9,8 @@ use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+pub const MAX_TASK_ATTACHMENTS: usize = 5;
 
 const TASK_STATUSES: [&str; 5] = [
     "ASSIGNED",
@@ -150,6 +154,19 @@ pub struct TaskSubmissionRecord {
     pub summary: String,
     pub attachment_keys: Value,
     pub submitted_at: String,
+}
+
+impl TaskSubmissionRecord {
+    fn from_row(row: &PgRow) -> sqlx::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            assignment_id: row.try_get("assignmentId")?,
+            version: row.try_get("version")?,
+            summary: row.try_get("summary")?,
+            attachment_keys: row.try_get("attachmentKeys")?,
+            submitted_at: row.try_get::<DateTime<Utc>, _>("submittedAt")?.to_rfc3339(),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -467,14 +484,10 @@ pub async fn get_one(db: &PgPool, scope: &ActorScope<'_>, id: &str) -> Result<Ta
         .bind(&assignment_ids).fetch_all(db).await?
     {
         let aid: String = s.try_get("assignmentId")?;
-        subs_by_assign.entry(aid.clone()).or_default().push(TaskSubmissionRecord {
-            id: s.try_get("id")?,
-            assignment_id: aid,
-            version: s.try_get("version")?,
-            summary: s.try_get("summary")?,
-            attachment_keys: s.try_get("attachmentKeys")?,
-            submitted_at: s.try_get::<DateTime<Utc>, _>("submittedAt")?.to_rfc3339(),
-        });
+        subs_by_assign
+            .entry(aid)
+            .or_default()
+            .push(TaskSubmissionRecord::from_row(&s)?);
     }
 
     let mut assignments = Vec::with_capacity(assigns.len());
@@ -491,6 +504,298 @@ pub async fn get_one(db: &PgPool, scope: &ActorScope<'_>, id: &str) -> Result<Ta
         task: TaskRecord::from_row(&task)?,
         assignments,
     })
+}
+
+pub async fn start(db: &PgPool, scope: &ActorScope<'_>, id: &str) -> Result<TaskAssignmentRecord> {
+    scope.require_student()?;
+    // find assignment
+    let assign = sqlx::query(
+        "SELECT ta.task_assignment_id AS id,ta.status::text,t.origin FROM \"TaskAssignment\" ta JOIN \"Task\" t ON t.task_id=ta.\"taskId\" WHERE ta.\"taskId\"=$1 AND ta.\"studentId\"=$2",
+    )
+    .bind(id)
+    .bind(scope.user_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let aid: String = assign.try_get("id")?;
+    let assignment_status: String = assign.try_get("status")?;
+    let origin: String = assign.try_get("origin")?;
+    if origin == "UNASSIGNED" {
+        // Tagged teammates must confirm participation before starting; the
+        // ASSIGNED row is only an invitation, not consent.
+        if assignment_status == "ASSIGNED" {
+            return Err(AppError::Conflict(
+                "Confirm participation before starting this task.".into(),
+            ));
+        }
+        let policy = crate::policy::SystemPolicy::load(db).await?;
+        if policy.require_active_shift_for_unassigned
+            && !crate::duty::is_student_on_duty_today(db, scope.user_id).await?
+        {
+            return Err(AppError::ForbiddenMessage(
+                "You must be timed in on an active shift to start this task.".into(),
+            ));
+        }
+    }
+    // conditional update prevents concurrent starts (only ASSIGNED/RETURNED may start)
+    let updated = sqlx::query(
+        "UPDATE \"TaskAssignment\" SET status='IN_PROGRESS',\"startedAt\"=COALESCE(\"startedAt\",NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$1 AND status IN ('ASSIGNED','RETURNED') RETURNING task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz",
+    )
+    .bind(&aid)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::Conflict("Task cannot be started in its current state.".into()))?;
+    Ok(TaskAssignmentRecord::from_row(&updated)?)
+}
+
+pub async fn submittable_assignment(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    id: &str,
+) -> Result<String> {
+    scope.require_student()?;
+    // Reject an unsubmittable assignment before writing any attachment to disk.
+    let assign = sqlx::query("SELECT task_assignment_id AS id,status::text AS assignment_status FROM \"TaskAssignment\" WHERE \"taskId\"=$1 AND \"studentId\"=$2")
+        .bind(id)
+        .bind(scope.user_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let assignment_status: String = assign.try_get("assignment_status")?;
+    if !["IN_PROGRESS", "RETURNED"].contains(&assignment_status.as_str()) {
+        return Err(AppError::Conflict(
+            "Task is not ready for submission.".into(),
+        ));
+    }
+    Ok(assign.try_get("id")?)
+}
+
+pub(crate) fn validate_attachment_count(count: usize) -> Result<()> {
+    if count > MAX_TASK_ATTACHMENTS {
+        return Err(AppError::BadRequest(
+            "Maximum of 5 attachments allowed per submission.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn submit(
+    db: &PgPool,
+    storage: &EvidenceStorage,
+    scope: &ActorScope<'_>,
+    id: &str,
+    summary: Option<String>,
+    uploads: Vec<PreparedAttachment>,
+) -> Result<TaskSubmissionRecord> {
+    let aid = submittable_assignment(db, scope, id).await?;
+    validate_attachment_count(uploads.len())?;
+    let summary = summary.unwrap_or_default().trim().to_string();
+    if summary.is_empty() {
+        return Err(AppError::BadRequest(
+            "Completion summary is required.".into(),
+        ));
+    }
+    let items = uploads
+        .into_iter()
+        .map(|attachment| {
+            (
+                format!("tasks/{}{}", Uuid::new_v4(), attachment.ext),
+                attachment.bytes,
+            )
+        })
+        .collect::<Vec<_>>();
+    let keys = items.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let upload = storage.save_batch(&items).await?;
+    let keys_val = serde_json::json!(&keys);
+    let sid = Uuid::new_v4().to_string();
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            upload.rollback().await;
+            return Err(error.into());
+        }
+    };
+    let submit_result: Result<TaskSubmissionRecord> = async {
+        let upd = sqlx::query(
+            "UPDATE \"TaskAssignment\" SET status='SUBMITTED',\"updatedAt\"=NOW() WHERE task_assignment_id=$1 AND status IN ('IN_PROGRESS','RETURNED')",
+        )
+        .bind(&aid)
+        .execute(&mut *tx)
+        .await?;
+        if upd.rows_affected() == 0 {
+            return Err(AppError::Conflict(
+                "Task is not ready for submission.".into(),
+            ));
+        }
+        let v: i32 = sqlx::query(
+            "SELECT COALESCE(MAX(version),0) as v FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1",
+        )
+        .bind(&aid)
+        .fetch_one(&mut *tx)
+        .await?
+        .try_get("v")?;
+        let new_v = v + 1;
+        let submission = sqlx::query("INSERT INTO \"TaskSubmission\" (task_submission_id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\") VALUES ($1,$2,$3,$4,$5,NOW()) RETURNING task_submission_id AS id,\"assignmentId\",version,summary,\"attachmentKeys\",\"submittedAt\"::timestamptz")
+            .bind(&sid).bind(&aid).bind(new_v).bind(&summary).bind(&keys_val).fetch_one(&mut *tx).await?;
+        crate::audit::write_audit_log_tx(
+            &mut tx,
+            Some(scope.user_id),
+            "TASK_SUBMITTED",
+            "TaskAssignment",
+            &aid,
+            json!({"submissionId": sid, "version": new_v}),
+        ).await?;
+        Ok(TaskSubmissionRecord::from_row(&submission)?)
+    }
+    .await;
+    upload.finish_tx(tx, submit_result).await
+}
+
+fn review_notification_body(remark: Option<&str>) -> &str {
+    remark
+        .map(str::trim)
+        .filter(|remark| !remark.is_empty())
+        .unwrap_or("Your task review was updated.")
+}
+
+pub async fn review(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    id: &str,
+    body: Value,
+) -> Result<TaskAssignmentRecord> {
+    scope.require_staff()?;
+    #[derive(Deserialize)]
+    struct ReviewInput {
+        #[serde(rename = "assignmentId")]
+        assignment_id: Option<String>,
+        status: String,
+        #[serde(rename = "studentRemark", alias = "studentVisibleRemark")]
+        student_visible_remark: Option<String>,
+        #[serde(rename = "internalNote")]
+        internal_note: Option<String>,
+    }
+    let input: ReviewInput =
+        serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid review.".into()))?;
+    if input.status != "ACCEPTED" && input.status != "RETURNED" {
+        return Err(AppError::BadRequest("Invalid status.".into()));
+    }
+    if input.status == "RETURNED"
+        && input
+            .student_visible_remark
+            .as_ref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    {
+        return Err(AppError::BadRequest("Return remarks are mandatory.".into()));
+    }
+    if input
+        .student_visible_remark
+        .as_deref()
+        .is_some_and(|remark| remark.chars().count() > 4000)
+        || input
+            .internal_note
+            .as_deref()
+            .is_some_and(|note| note.chars().count() > 4000)
+    {
+        return Err(AppError::BadRequest("Invalid review.".into()));
+    }
+    // verify task ownership for admin
+    let task =
+        sqlx::query("SELECT \"createdById\",origin,\"batchId\" FROM \"Task\" WHERE task_id=$1")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let created_by: String = task.try_get("createdById")?;
+    let batch_id: Option<String> = task.try_get("batchId")?;
+    let origin: String = task.try_get("origin")?;
+    let mut conn = db.acquire().await?;
+    if !scope
+        .can_manage_task_conn(&mut conn, &created_by, &origin, batch_id.as_deref())
+        .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    drop(conn);
+    let assignment_id = input
+        .assignment_id
+        .ok_or_else(|| AppError::BadRequest("Assignment ID is required.".into()))?;
+    let assignment = sqlx::query("SELECT task_assignment_id AS id,\"studentId\",status::text AS assignment_status FROM \"TaskAssignment\" WHERE task_assignment_id=$1 AND \"taskId\"=$2")
+        .bind(&assignment_id)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let assignment_status: String = assignment.try_get("assignment_status")?;
+    if assignment_status != "SUBMITTED" {
+        return Err(AppError::Conflict(
+            "Only submitted assignments can be reviewed.".into(),
+        ));
+    }
+    let aid: String = assignment.try_get("id")?;
+    let student_id: String = assignment.try_get("studentId")?;
+    let new_status = if input.status == "ACCEPTED" {
+        "ACCEPTED"
+    } else {
+        "RETURNED"
+    };
+    let mut tx = db.begin().await?;
+    let updated = sqlx::query("UPDATE \"TaskAssignment\" SET status=$1::\"TaskAssignmentStatus\",\"acceptedAt\"=CASE WHEN $1::text='ACCEPTED' THEN COALESCE(\"acceptedAt\", NOW()) ELSE \"acceptedAt\" END,\"updatedAt\"=NOW() WHERE task_assignment_id=$2 AND status='SUBMITTED' RETURNING task_assignment_id AS id,\"taskId\",\"studentId\",status::text,\"startedAt\"::timestamptz,\"acceptedAt\"::timestamptz,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz")
+        .bind(new_status)
+        .bind(&aid)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::Conflict("Only submitted assignments can be reviewed.".into()))?;
+    if let Some(r) = &input.student_visible_remark {
+        if !r.trim().is_empty() {
+            sqlx::query("INSERT INTO \"TaskRemark\" (task_remark_id,\"assignmentId\",\"authorId\",visibility,body,\"createdAt\") VALUES ($1,$2,$3,'STUDENT_VISIBLE',$4,NOW())")
+                .bind(Uuid::new_v4().to_string())
+                .bind(&aid)
+                .bind(scope.user_id)
+                .bind(r.trim())
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    if let Some(n) = &input.internal_note {
+        if !n.trim().is_empty() {
+            sqlx::query("INSERT INTO \"TaskRemark\" (task_remark_id,\"assignmentId\",\"authorId\",visibility,body,\"createdAt\") VALUES ($1,$2,$3,'INTERNAL_STAFF_ONLY',$4,NOW())")
+                .bind(Uuid::new_v4().to_string())
+                .bind(&aid)
+                .bind(scope.user_id)
+                .bind(n.trim())
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(scope.user_id),
+        "TASK_REVIEW",
+        "TaskAssignment",
+        &aid,
+        json!({"status": new_status}),
+    )
+    .await?;
+    let student_body = review_notification_body(input.student_visible_remark.as_deref());
+    let notification_title = if new_status == "ACCEPTED" {
+        "Task accepted"
+    } else {
+        "Task returned for revision"
+    };
+    insert_notification_tx(
+        &mut tx,
+        &student_id,
+        "TASK_REVIEW",
+        notification_title,
+        student_body,
+        &format!("/tasks/{id}"),
+    )
+    .await?;
+    let assignment = TaskAssignmentRecord::from_row(&updated)?;
+    tx.commit().await?;
+    Ok(assignment)
 }
 
 async fn insert_notification_tx(
@@ -517,6 +822,32 @@ async fn insert_notification_tx(
 mod tests {
     use super::*;
     use crate::duty::tests::test_pool;
+
+    #[test]
+    fn task_upload_allows_five_attachments_and_rejects_the_sixth() {
+        for count in 0..=5 {
+            validate_attachment_count(count).unwrap();
+        }
+        assert!(matches!(
+            validate_attachment_count(6),
+            Err(AppError::BadRequest(message))
+                if message == "Maximum of 5 attachments allowed per submission."
+        ));
+    }
+
+    #[test]
+    fn review_notification_uses_default_for_missing_or_blank_remarks() {
+        for remark in [None, Some(""), Some(" \t\n")] {
+            assert_eq!(
+                review_notification_body(remark),
+                "Your task review was updated."
+            );
+        }
+        assert_eq!(
+            review_notification_body(Some("  Please clarify.  ")),
+            "Please clarify."
+        );
+    }
 
     struct Fixture {
         db: PgPool,
@@ -1041,6 +1372,364 @@ mod tests {
                 Err(AppError::NotFound)
             ));
         }
+        f.cleanup().await;
+    }
+
+    struct TestStorage(std::path::PathBuf);
+
+    impl TestStorage {
+        fn new(key: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("tt-tasks-{key}"));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn storage(&self) -> EvidenceStorage {
+            EvidenceStorage::new(self.0.clone())
+        }
+    }
+
+    impl Drop for TestStorage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pdf_attachment() -> PreparedAttachment {
+        EvidenceStorage::prepare_bytes(
+            b"%PDF-1.4\n".to_vec(),
+            crate::storage::AllowedMedia::ImageOrPdf,
+            "Expected a PDF",
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn assigned_task_lifecycle_versions_evidence_and_records_reviews() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        let storage = dir.storage();
+        let task = create(&f.db, &f.staff(), f.input("Repair", &[&f.student], false))
+            .await
+            .unwrap();
+        let started = start(&f.db, &f.student(), &task.id).await.unwrap();
+        assert_eq!(started.status, "IN_PROGRESS");
+        assert!(started.started_at.is_some());
+        assert_eq!(started.accepted_at, None);
+
+        let v1 = submit(
+            &f.db,
+            &storage,
+            &f.student(),
+            &task.id,
+            Some("  First repair  ".into()),
+            vec![pdf_attachment()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(v1.assignment_id, started.id);
+        assert_eq!(v1.version, 1);
+        assert_eq!(v1.summary, "First repair");
+        let keys = v1.attachment_keys.as_array().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            std::fs::read(dir.0.join(keys[0].as_str().unwrap())).unwrap(),
+            b"%PDF-1.4\n"
+        );
+
+        assert!(matches!(
+            review(
+                &f.db, &f.staff(), &task.id,
+                json!({"assignmentId": started.id, "status": "RETURNED", "studentRemark": "   "}),
+            ).await,
+            Err(AppError::BadRequest(message)) if message == "Return remarks are mandatory."
+        ));
+        let returned = review(
+            &f.db,
+            &f.staff(),
+            &task.id,
+            json!({"assignmentId": started.id, "status": "RETURNED", "studentRemark": "  Try again  "}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(returned.status, "RETURNED");
+        assert_eq!(returned.accepted_at, None);
+
+        let v2 = submit(
+            &f.db,
+            &storage,
+            &f.student(),
+            &task.id,
+            Some("Second repair".into()),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(v2.assignment_id, started.id);
+        assert_eq!(v2.version, 2);
+        assert_eq!(v2.attachment_keys, json!([]));
+
+        let accepted = review(
+            &f.db,
+            &f.head(),
+            &task.id,
+            json!({
+                "assignmentId": started.id,
+                "status": "ACCEPTED",
+                "studentVisibleRemark": "  Repair confirmed  ",
+                "internalNote": "  Staff follow-up  ",
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted.status, "ACCEPTED");
+        assert_eq!(accepted.started_at, started.started_at);
+        assert!(accepted.accepted_at.is_some());
+
+        for scope in [f.student(), f.staff()] {
+            let detail = get_one(&f.db, &scope, &task.id).await.unwrap();
+            let assignment = &detail.assignments[0];
+            assert_eq!(assignment.assignment.assignment.status, "ACCEPTED");
+            assert_eq!(
+                assignment
+                    .submissions
+                    .iter()
+                    .map(|s| (s.version, s.id.as_str()))
+                    .collect::<Vec<_>>(),
+                [(2, v2.id.as_str()), (1, v1.id.as_str())]
+            );
+            let mut remarks = assignment
+                .remarks
+                .iter()
+                .map(|r| (r.visibility.as_str(), r.body.as_str()))
+                .collect::<Vec<_>>();
+            remarks.sort_unstable();
+            let mut expected = vec![
+                ("STUDENT_VISIBLE", "Repair confirmed"),
+                ("STUDENT_VISIBLE", "Try again"),
+            ];
+            if scope.role == Role::Admin {
+                expected.insert(0, ("INTERNAL_STAFF_ONLY", "Staff follow-up"));
+            }
+            assert_eq!(remarks, expected);
+        }
+
+        let notifications: Vec<(String, String, bool)> = sqlx::query_as(
+            r#"SELECT title, body, "isRead" FROM "Notification"
+               WHERE "userId" = $1 AND type = 'TASK_REVIEW' AND link = $2 ORDER BY title"#,
+        )
+        .bind(&f.student)
+        .bind(format!("/tasks/{}", task.id))
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            notifications,
+            [
+                ("Task accepted".into(), "Repair confirmed".into(), false),
+                (
+                    "Task returned for revision".into(),
+                    "Try again".into(),
+                    false
+                ),
+            ]
+        );
+
+        let audit: Vec<(String, String, Value)> = sqlx::query_as(
+            r#"SELECT action, "actorId", details FROM "AuditLog"
+               WHERE "entityType" = 'TaskAssignment' AND "entityId" = $1
+               ORDER BY action, details->>'status', details->>'version'"#,
+        )
+        .bind(&started.id)
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit,
+            [
+                (
+                    "TASK_REVIEW".into(),
+                    f.head.clone(),
+                    json!({"status": "ACCEPTED"})
+                ),
+                (
+                    "TASK_REVIEW".into(),
+                    f.staff.clone(),
+                    json!({"status": "RETURNED"})
+                ),
+                (
+                    "TASK_SUBMITTED".into(),
+                    f.student.clone(),
+                    json!({"submissionId": v1.id, "version": 1})
+                ),
+                (
+                    "TASK_SUBMITTED".into(),
+                    f.student.clone(),
+                    json!({"submissionId": v2.id, "version": 2})
+                ),
+            ]
+        );
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn task_transitions_reject_invalid_states_and_out_of_scope_review() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        let storage = dir.storage();
+        let student = f.student();
+        let staff = f.staff();
+        let task = create(&f.db, &staff, f.input("Repair", &[&f.student], false))
+            .await
+            .unwrap();
+        let submit_work = || {
+            submit(
+                &f.db,
+                &storage,
+                &student,
+                &task.id,
+                Some("Done".into()),
+                vec![],
+            )
+        };
+        assert!(matches!(
+            submit_work().await,
+            Err(AppError::Conflict(message)) if message == "Task is not ready for submission."
+        ));
+
+        let (first, second) = tokio::join!(
+            start(&f.db, &student, &task.id),
+            start(&f.db, &student, &task.id)
+        );
+        let (started, rejected) = match (first, second) {
+            (Ok(started), rejected) | (rejected, Ok(started)) => (started, rejected),
+            pair => panic!("Expected one successful start, got {pair:?}"),
+        };
+        assert!(matches!(
+            rejected,
+            Err(AppError::Conflict(message)) if message == "Task cannot be started in its current state."
+        ));
+        let acceptance = json!({"assignmentId": started.id, "status": "ACCEPTED"});
+        assert!(matches!(
+            review(&f.db, &staff, &task.id, acceptance.clone()).await,
+            Err(AppError::Conflict(message)) if message == "Only submitted assignments can be reviewed."
+        ));
+        let (first, second) = tokio::join!(submit_work(), submit_work());
+        let (submitted, rejected) = match (first, second) {
+            (Ok(submitted), rejected) | (rejected, Ok(submitted)) => (submitted, rejected),
+            pair => panic!("Expected one successful submission, got {pair:?}"),
+        };
+        assert_eq!(submitted.version, 1);
+        assert!(matches!(
+            rejected,
+            Err(AppError::Conflict(message)) if message == "Task is not ready for submission."
+        ));
+
+        let outside = ActorScope {
+            user_id: &f.other_staff,
+            role: Role::Admin,
+        };
+        assert!(matches!(
+            review(&f.db, &outside, &task.id, acceptance).await,
+            Err(AppError::Forbidden)
+        ));
+        review(
+            &f.db,
+            &staff,
+            &task.id,
+            json!({"assignmentId": started.id, "status": "RETURNED", "studentRemark": "Retry"}),
+        )
+        .await
+        .unwrap();
+        let restarted = start(&f.db, &student, &task.id).await.unwrap();
+        assert_eq!(restarted.status, "IN_PROGRESS");
+        assert_eq!(restarted.started_at, started.started_at);
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn unassigned_start_requires_confirmation_and_active_shift_under_policy() {
+        let f = Fixture::new().await;
+        let task = create(&f.db, &f.staff(), f.input("Repair", &[&f.student], false))
+            .await
+            .unwrap();
+        sqlx::query(r#"UPDATE "Task" SET origin = 'UNASSIGNED' WHERE task_id = $1"#)
+            .bind(&task.id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "SystemConfig" (LIKE "SystemConfig" INCLUDING ALL);
+               INSERT INTO "SystemConfig" (system_config_id, "requireActiveShiftForUnassigned", "updatedAt")
+               VALUES ('singleton', true, NOW());"#,
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+        assert!(matches!(
+            start(&f.db, &f.student(), &task.id).await,
+            Err(AppError::Conflict(message)) if message == "Confirm participation before starting this task."
+        ));
+        sqlx::query(r#"UPDATE "TaskAssignment" SET status = 'RETURNED' WHERE "taskId" = $1"#)
+            .bind(&task.id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            start(&f.db, &f.student(), &task.id).await,
+            Err(AppError::ForbiddenMessage(message))
+                if message == "You must be timed in on an active shift to start this task."
+        ));
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn submit_removes_orphan_evidence_and_rolls_back_on_db_failure() {
+        let f = Fixture::new().await;
+        let dir = TestStorage::new(&f.key);
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+               ALTER TABLE "AuditLog" ADD CONSTRAINT reject_task_submission CHECK (action <> 'TASK_SUBMITTED');"#,
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+        let task = create(&f.db, &f.staff(), f.input("Repair", &[&f.student], false))
+            .await
+            .unwrap();
+        start(&f.db, &f.student(), &task.id).await.unwrap();
+
+        let err = submit(
+            &f.db,
+            &dir.storage(),
+            &f.student(),
+            &task.id,
+            Some("First repair".into()),
+            vec![pdf_attachment()],
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Db(sqlx::Error::Database(error))
+                if error.constraint() == Some("reject_task_submission")
+        ));
+        assert_eq!(std::fs::read_dir(dir.0.join("tasks")).unwrap().count(), 0);
+        let detail = get_one(&f.db, &f.student(), &task.id).await.unwrap();
+        assert_eq!(
+            detail.assignments[0].assignment.assignment.status,
+            "IN_PROGRESS"
+        );
+        assert!(detail.assignments[0].submissions.is_empty());
+
+        sqlx::query(r#"DROP TABLE pg_temp."AuditLog""#)
+            .execute(&f.db)
+            .await
+            .unwrap();
         f.cleanup().await;
     }
 }
