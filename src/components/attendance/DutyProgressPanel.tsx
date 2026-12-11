@@ -63,7 +63,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
             <p className="text-xs text-muted-foreground" data-testid="smart-duty-lock-reason">
-              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? "Required hours and task acceptance complete." : progress.remainingMinutes > 0 ? `${formatMinutesHm(progress.remainingMinutes)} remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
+              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? `${progress.requiredHours} credited hours reached and assigned tasks accepted.` : progress.remainingMinutes > 0 ? `${formatMinutesHm(progress.remainingMinutes)} remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
             </p>
             {isAccreditationUnlocked ? (
               <a href={`/api/attendance/accreditation-pdf?studentId=${encodeURIComponent(studentId)}`} className={buttonVariants({ variant: "outline", className: "min-h-11" })} data-testid="smart-duty-accreditation-link">Download log</a>
@@ -96,7 +96,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
               {!progressReady
                 ? "Status is unavailable until attendance and tasks load."
                 : isAccreditationUnlocked
-                  ? "100 credited hours reached and assigned tasks accepted."
+                  ? `${progress.requiredHours} credited hours reached and assigned tasks accepted.`
                   : lockReasons.length
                     ? lockReasons.join(" · ")
                     : "Finish all assigned tasks and meet your credited-hour requirement."}
