@@ -674,7 +674,7 @@ pub(crate) async fn register_student(
     }
 
     let verify_url = format!(
-        "{}/api/auth/verify?token={}",
+        "{}/verify?token={}",
         config.app_url.trim_end_matches('/'),
         raw_token
     );
@@ -1646,7 +1646,7 @@ mod tests {
         .fetch_one(&db)
         .await
         .unwrap();
-        assert!(email_body.contains("http://localhost/api/auth/verify?token="));
+        assert!(email_body.contains("http://localhost/verify?token="));
         let audit: serde_json::Value = sqlx::query_scalar(
             r#"SELECT details FROM "AuditLog" WHERE "entityId" = $1 AND "actorId" = $1 AND action = 'AUTH_REGISTER'"#,
         )

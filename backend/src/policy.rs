@@ -60,8 +60,14 @@ impl SystemPolicy {
         json!({
             "requiredPreOjtHours": self.required_pre_ojt_hours,
             "taskCategories": self.task_categories,
+            "taskTemplates": self.task_templates,
             "creditRoundingRule": self.credit_rounding_rule,
             "allowSelfRegistration": self.allow_self_registration,
+            "allowStudentSelfTasks": self.allow_student_self_tasks,
+            "autoAcceptSelfTasks": self.auto_accept_self_tasks,
+            "requireSelfTaskEvidence": self.require_self_task_evidence,
+            "requireActiveShiftForUnassigned": self.require_active_shift_for_unassigned,
+            "allowOpenLabInspections": self.allow_open_lab_inspections,
             "autoApproveCleanAttendance": self.auto_approve_clean_attendance,
         })
     }
@@ -341,5 +347,41 @@ mod tests {
         let policy = SystemPolicy::load_conn(&mut tx).await.unwrap();
         assert_eq!(policy.required_pre_ojt_hours, 125.0);
         tx.rollback().await.unwrap();
+    }
+
+    #[test]
+    fn audit_snapshot_captures_all_eleven_policy_fields() {
+        let policy = SystemPolicy {
+            required_pre_ojt_hours: 120.0,
+            task_categories: json!(["Hardware"]),
+            task_templates: json!([{"title": "T1"}]),
+            credit_rounding_rule: "NEAREST_QUARTER".to_string(),
+            allow_self_registration: false,
+            allow_student_self_tasks: false,
+            auto_accept_self_tasks: false,
+            require_self_task_evidence: true,
+            require_active_shift_for_unassigned: false,
+            allow_open_lab_inspections: false,
+            auto_approve_clean_attendance: true,
+            updated_at: "2026-12-11T00:00:00Z".to_string(),
+        };
+        let snapshot = policy.audit_snapshot();
+        let obj = snapshot.as_object().expect("snapshot must be an object");
+        assert_eq!(obj.len(), 11);
+        for key in [
+            "requiredPreOjtHours",
+            "taskCategories",
+            "taskTemplates",
+            "creditRoundingRule",
+            "allowSelfRegistration",
+            "allowStudentSelfTasks",
+            "autoAcceptSelfTasks",
+            "requireSelfTaskEvidence",
+            "requireActiveShiftForUnassigned",
+            "allowOpenLabInspections",
+            "autoApproveCleanAttendance",
+        ] {
+            assert!(obj.contains_key(key), "missing policy field {key}");
+        }
     }
 }

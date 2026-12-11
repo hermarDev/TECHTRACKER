@@ -169,7 +169,8 @@ pub(crate) async fn daily_activity(
             'date', to_char(days.day, 'YYYY-MM-DD'),
             'completed', COUNT(a.attendance_log_id) FILTER (WHERE a.status='APPROVED'),
             'open', COUNT(a.attendance_log_id) FILTER (WHERE a."timeOut" IS NULL AND a.status = 'PENDING'),
-            'hours', ROUND((COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'),0)::numeric / 60.0), 2)::float8
+            'hours', ROUND((COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'),0)::numeric / 60.0), 2)::float8,
+            'creditedMinutes', COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'), 0)::bigint
         )
         FROM days LEFT JOIN "AttendanceLog" a
             ON a."shiftDate" >= days.day AND a."shiftDate" < days.day + 1
@@ -214,7 +215,9 @@ async fn batch_duty_progress(
                   )
             ),
             'avgHours', COALESCE(AVG(COALESCE(approved.minutes,0)::float8 / 60.0),0),
-            'targetHours', COALESCE((SELECT "requiredPreOjtHours" FROM "SystemConfig" WHERE system_config_id='singleton'),100.0)
+            'avgCreditedMinutes', COALESCE(ROUND(AVG(COALESCE(approved.minutes,0))), 0)::bigint,
+            'targetHours', COALESCE((SELECT "requiredPreOjtHours" FROM "SystemConfig" WHERE system_config_id='singleton'),100.0),
+            'targetMinutes', ROUND(COALESCE((SELECT "requiredPreOjtHours" FROM "SystemConfig" WHERE system_config_id='singleton'),100.0) * 60)::bigint
         )
         FROM batches b
         LEFT JOIN "User" u ON u."batchId"=b.batch_id AND u.role='STUDENT'
@@ -290,7 +293,7 @@ async fn reports(
     let date_from = parse_date(q.date_from.as_ref())?;
     let date_to = parse_date(q.date_to.as_ref())?;
 
-    let (rows, total): (Vec<Vec<String>>, i64) = match kind.as_deref() {
+    let (rows, total): (Vec<ReportRow>, i64) = match kind.as_deref() {
         Some("task-progress") => {
             let mut data_query = QueryBuilder::new(
                 "SELECT COALESCE(b.name,'Unassigned batch') AS batch, COALESCE(b.section,'') AS section, 'Task Progress' AS metric, a.status::text AS value, u.\"fullName\" || ' - ' || t.title AS label FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.task_id=a.\"taskId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.batch_id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
@@ -332,7 +335,7 @@ async fn reports(
             data_query.push(" ORDER BY a.\"createdAt\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?)?,
+                report_rows(data_query.build().fetch_all(&state.db).await?, false)?,
                 total,
             )
         }
@@ -355,13 +358,13 @@ async fn reports(
             data_query.push(" ORDER BY r.name ASC, u.\"unitCode\" ASC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?)?,
+                report_rows(data_query.build().fetch_all(&state.db).await?, false)?,
                 total,
             )
         }
         Some("attendance" | "duty-hours") => {
             let mut data_query = QueryBuilder::new(
-                "SELECT b.name AS batch, b.section AS section, 'Attendance' AS metric, (a.\"recordedMinutes\" / 60)::text || 'h ' || LPAD((a.\"recordedMinutes\" % 60)::text, 2, '0') || 'm' AS value, a.status::text || ' - ' || u.\"fullName\" || ' (' || COALESCE(u.\"studentIdNo\",'') || ')' AS label FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" WHERE TRUE",
+                "SELECT b.name AS batch, b.section AS section, 'Attendance' AS metric, (a.\"recordedMinutes\" / 60)::text || 'h ' || LPAD((a.\"recordedMinutes\" % 60)::text, 2, '0') || 'm' AS value, a.status::text || ' - ' || u.\"fullName\" || ' (' || COALESCE(u.\"studentIdNo\",'') || ')' AS label, a.\"recordedMinutes\", CASE WHEN a.status = 'APPROVED' THEN a.\"creditedMinutes\" ELSE 0 END AS \"creditedMinutes\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" WHERE TRUE",
             );
             let mut count_query = QueryBuilder::new(
                 "SELECT COUNT(*) AS c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" WHERE TRUE",
@@ -416,13 +419,13 @@ async fn reports(
             data_query.push(" ORDER BY a.\"shiftDate\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?)?,
+                report_rows(data_query.build().fetch_all(&state.db).await?, true)?,
                 total,
             )
         }
         _ => {
             let mut data_query = QueryBuilder::new(
-                "SELECT '' AS batch, '' AS section, 'Attendance' AS metric, (a.\"recordedMinutes\" / 60)::text || 'h ' || LPAD((a.\"recordedMinutes\" % 60)::text, 2, '0') || 'm' AS value, a.status::text AS label FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE TRUE",
+                "SELECT '' AS batch, '' AS section, 'Attendance' AS metric, (a.\"recordedMinutes\" / 60)::text || 'h ' || LPAD((a.\"recordedMinutes\" % 60)::text, 2, '0') || 'm' AS value, a.status::text AS label, a.\"recordedMinutes\", CASE WHEN a.status = 'APPROVED' THEN a.\"creditedMinutes\" ELSE 0 END AS \"creditedMinutes\" FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE TRUE",
             );
             let mut count_query = QueryBuilder::new(
                 "SELECT COUNT(*) AS c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" WHERE TRUE",
@@ -457,7 +460,7 @@ async fn reports(
             data_query.push(" ORDER BY a.\"shiftDate\" DESC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
-                report_rows(data_query.build().fetch_all(&state.db).await?)?,
+                report_rows(data_query.build().fetch_all(&state.db).await?, true)?,
                 total,
             )
         }
@@ -485,7 +488,7 @@ async fn reports(
         if !rows.is_empty() {
             csv.push_str("batch,section,metric,value,label\n");
             for row in &rows {
-                let cells: Vec<String> = row.iter().map(|c| super::csv_cell(c)).collect();
+                let cells: Vec<String> = row.cols.iter().map(|c| super::csv_cell(c)).collect();
                 csv.push_str(&cells.join(","));
                 csv.push('\n');
             }
@@ -501,10 +504,11 @@ async fn reports(
             .map_err(|e| AppError::Internal(e.to_string()));
     }
     if fmt == "pdf" {
+        let pdf_rows: Vec<Vec<String>> = rows.iter().map(|r| r.cols.clone()).collect();
         let pdf_bytes = generate_operational_report_pdf_async(
             format!("Operational Report — {}", kind.as_deref().unwrap_or("all")),
             vec!["Batch", "Section", "Metric", "Value", "Label"],
-            rows,
+            pdf_rows,
         )
         .await?;
         return Response::builder()
@@ -521,13 +525,18 @@ async fn reports(
     let data: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
-            json!({
-                "batch": r[0],
-                "section": r[1],
-                "metric": r[2],
-                "value": r[3],
-                "label": r[4],
-            })
+            let mut item = json!({
+                "batch": r.cols[0],
+                "section": r.cols[1],
+                "metric": r.cols[2],
+                "value": r.cols[3],
+                "label": r.cols[4],
+            });
+            if let (Some(recorded), Some(credited)) = (r.recorded_minutes, r.credited_minutes) {
+                item["recordedMinutes"] = json!(recorded);
+                item["creditedMinutes"] = json!(credited);
+            }
+            item
         })
         .collect();
     let mut response = json!({
@@ -561,18 +570,38 @@ async fn generate_operational_report_pdf_async(
     .map_err(|error| AppError::Internal(error.to_string()))
 }
 
+struct ReportRow {
+    cols: Vec<String>,
+    recorded_minutes: Option<i32>,
+    credited_minutes: Option<i32>,
+}
+
 fn report_rows(
     rows: Vec<sqlx::postgres::PgRow>,
-) -> std::result::Result<Vec<Vec<String>>, sqlx::Error> {
+    with_minutes: bool,
+) -> std::result::Result<Vec<ReportRow>, sqlx::Error> {
     rows.into_iter()
         .map(|row| {
-            ["batch", "section", "metric", "value", "label"]
+            let cols = ["batch", "section", "metric", "value", "label"]
                 .iter()
                 .map(|key| {
                     row.try_get::<Option<String>, _>(*key)
                         .map(Option::unwrap_or_default)
                 })
-                .collect()
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let (recorded_minutes, credited_minutes) = if with_minutes {
+                (
+                    Some(row.try_get::<i32, _>("recordedMinutes")?),
+                    Some(row.try_get::<i32, _>("creditedMinutes")?),
+                )
+            } else {
+                (None, None)
+            };
+            Ok(ReportRow {
+                cols,
+                recorded_minutes,
+                credited_minutes,
+            })
         })
         .collect()
 }

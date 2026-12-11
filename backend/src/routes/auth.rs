@@ -133,35 +133,66 @@ async fn register(
     Ok((StatusCode::CREATED, Json(resp)).into_response())
 }
 
-async fn verify_get(State(state): State<AppState>, Query(q): Query<VerifyQuery>) -> Response {
-    let token = match q.token {
-        Some(t) if !t.is_empty() => t,
-        _ => {
-            return Redirect::temporary(&format!(
-                "{}/login?verified=invalid",
-                state.config.app_url.trim_end_matches('/')
-            ))
-            .into_response();
-        }
-    };
-    if verify_email(&state.db, &token, Utc::now()).await.is_err() {
-        return Redirect::temporary(&format!(
-            "{}/login?verified=invalid",
-            state.config.app_url.trim_end_matches('/')
-        ))
-        .into_response();
+async fn enforce_source_rate_limit(
+    state: &AppState,
+    prefix: &str,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+    max_attempts: i64,
+    window: chrono::Duration,
+    error_message: &str,
+) -> Option<Response> {
+    let source_bucket = format!(
+        "{prefix}:src:{}",
+        source_ip(peer_addr, headers, is_trusted_proxy)
+    );
+    if !state
+        .rate_limiter
+        .allow(&state.db, &source_bucket, max_attempts, window)
+        .await
+        .unwrap_or(false)
+    {
+        return Some(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error": error_message})),
+            )
+                .into_response(),
+        );
     }
-    Redirect::temporary(&format!(
-        "{}/login?verified=1",
-        state.config.app_url.trim_end_matches('/')
-    ))
-    .into_response()
+    None
+}
+
+async fn verify_get(State(state): State<AppState>, Query(q): Query<VerifyQuery>) -> Response {
+    let base = state.config.app_url.trim_end_matches('/');
+    let location = match q.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(token) if token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => {
+            format!("{base}/verify?token={token}")
+        }
+        _ => format!("{base}/verify"),
+    };
+    Redirect::temporary(&location).into_response()
 }
 
 async fn verify_post(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
+    if let Some(resp) = enforce_source_rate_limit(
+        &state,
+        "verify",
+        peer_addr,
+        &headers,
+        auth_source_limit(60),
+        chrono::Duration::minutes(10),
+        "Too many verification attempts. Try again shortly.",
+    )
+    .await
+    {
+        return Ok(resp);
+    }
     let token = body
         .get("token")
         .and_then(|v| v.as_str())
@@ -338,8 +369,23 @@ async fn forgot_password(
 
 async fn reset_password(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
+    if let Some(resp) = enforce_source_rate_limit(
+        &state,
+        "reset",
+        peer_addr,
+        &headers,
+        auth_source_limit(60),
+        chrono::Duration::minutes(10),
+        "Too many password reset attempts. Try again shortly.",
+    )
+    .await
+    {
+        return Ok(resp);
+    }
     #[derive(Deserialize)]
     struct B {
         token: String,

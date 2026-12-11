@@ -164,7 +164,7 @@ describe("02S Student Self-Registration", () => {
     expect((body.user as Record<string, unknown>).passwordHash).toBeUndefined();
 
     const emails = await outboxFor(registerBody().email);
-    expect(emails.some((e) => e.category === "VERIFICATION" && e.body.includes("/api/auth/verify?token="))).toBe(true);
+    expect(emails.some((e) => e.category === "VERIFICATION" && e.body.includes("/verify?token="))).toBe(true);
   });
 
   it("rejects duplicate email with 409", async () => {
@@ -211,13 +211,17 @@ describe("Email verification (02S)", () => {
     expect(res.status).toBe(400);
   });
 
-  it("GET verify redirects to login with a status marker", async () => {
+  it("GET verify redirects to the confirmation page without activating", async () => {
     await registerPOST(jsonRequest("/api/auth/register", registerBody()));
-    const token = await latestTokenFromOutbox(registerBody().email, "VERIFICATION");
+    const email = registerBody().email;
+    const token = await latestTokenFromOutbox(email, "VERIFICATION");
     const res = await verifyGET(new Request(`${BASE}/api/auth/verify?token=${token}`));
-    expect([200, 302, 307]).toContain(res.status);
+    expect([302, 307]).toContain(res.status);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("/login");
+    expect(location).toContain(`/verify?token=${token}`);
+
+    const postRes = await verifyPOST(jsonRequest("/api/auth/verify", { token }));
+    expect(postRes.status).toBe(200);
   });
 });
 

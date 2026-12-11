@@ -81,13 +81,58 @@ async fn has_conversation_access(
         .await?)
 }
 
+const MAX_MESSAGE_BODY_CHARS: usize = 4000;
+
+async fn prepare_message_input(
+    state: &AppState,
+    user_id: &str,
+    mut input: MessageInput,
+) -> Result<MessageInput> {
+    let body = input.body.trim().to_string();
+    if body.is_empty() {
+        return Err(AppError::BadRequest("Message body is required".into()));
+    }
+    if body.chars().count() > MAX_MESSAGE_BODY_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "Message body must be at most {MAX_MESSAGE_BODY_CHARS} characters."
+        )));
+    }
+    input.body = body;
+    if let Some(key) = input.attachment_key.as_deref() {
+        let verified_size = state
+            .storage
+            .verify_user_upload(user_id, key, input.attachment_size)
+            .await?;
+        input.attachment_size = Some(i64::from(verified_size));
+    }
+    Ok(input)
+}
+
+async fn ensure_conversation_member(
+    tx: &mut Transaction<'_, Postgres>,
+    conversation_id: &str,
+    user_id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") \
+         SELECT $1, $2, $3, NOW() \
+         WHERE NOT EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=$2 AND cm.\"userId\"=$3)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(conversation_id)
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn contacts(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     let rows = sqlx::query(
-        "SELECT u.user_id AS id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.user_id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=$3 AND b.technical_staff_id=u.user_id)) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('SUPERADMIN','ADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.technical_staff_id=$2 AND b.batch_id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('SUPERADMIN','ADMIN','STUDENT'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
+        "SELECT u.user_id AS id,u.\"fullName\",u.email,u.role::text AS role FROM \"User\" u WHERE u.status::text='ACTIVE' AND u.user_id <> $2 AND (($1='STUDENT' AND (u.role::text='SUPERADMIN' OR (u.role::text='ADMIN' AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=$3 AND b.technical_staff_id=u.user_id))) OR (u.role::text='STUDENT' AND $3::text IS NOT NULL AND u.\"batchId\"=$3))) OR ($1='ADMIN' AND (u.role::text IN ('SUPERADMIN','ADMIN') OR (u.role::text='STUDENT' AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.technical_staff_id=$2 AND b.batch_id=u.\"batchId\")))) OR ($1='SUPERADMIN' AND u.role::text IN ('SUPERADMIN','ADMIN','STUDENT'))) ORDER BY CASE u.role::text WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END,u.\"fullName\" ASC",
     )
     .bind(scope.role_str())
     .bind(scope.user_id)
@@ -365,23 +410,18 @@ async fn create_or_send(
     let scope = auth.scope()?;
     let input: MsgSendInput =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
-    let message = MessageInput {
-        body: input.body,
-        attachment_key: input.attachment_key,
-        attachment_name: input.attachment_name,
-        attachment_mime: input.attachment_mime,
-        attachment_size: input.attachment_size,
-    };
-    if message.body.is_empty() {
-        return Err(AppError::BadRequest("Message body is required".into()));
-    }
-    if !message
-        .attachment_key
-        .as_deref()
-        .is_none_or(|key| crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key))
-    {
-        return Err(AppError::BadRequest("Attachment key is not yours.".into()));
-    }
+    let message = prepare_message_input(
+        &state,
+        &auth.0.sub,
+        MessageInput {
+            body: input.body,
+            attachment_key: input.attachment_key,
+            attachment_name: input.attachment_name,
+            attachment_mime: input.attachment_mime,
+            attachment_size: input.attachment_size,
+        },
+    )
+    .await?;
 
     // existing conversation
     if let Some(cid) = &input.conversation_id {
@@ -431,13 +471,40 @@ async fn create_or_send(
                 .ok_or_else(|| AppError::NotFound)?;
         let technical_staff_id: Option<String> = batch.try_get("technical_staff_id")?;
         scope.can_manage_batch(technical_staff_id.as_deref())?;
-        sqlx::query("INSERT INTO \"Conversation\" (conversation_id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
-            .bind(&conv_id).bind(&bid).execute(&mut *tx).await?;
-        // The sender and students are conversation members.
-        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") VALUES ($1,$2,$3,NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&conv_id).bind(&auth.0.sub).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text, $1, user_id AS id, NOW() FROM \"User\" WHERE \"batchId\"=$2 AND user_id != $3 ON CONFLICT DO NOTHING")
-            .bind(&conv_id).bind(&bid).bind(&auth.0.sub).execute(&mut *tx).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("batch:{bid}"))
+            .execute(&mut *tx)
+            .await?;
+        let existing_batch_conv = sqlx::query(
+            "SELECT conversation_id AS id FROM \"Conversation\" WHERE type::text='BATCH' AND \"batchId\"=$1 ORDER BY \"updatedAt\" DESC, conversation_id ASC LIMIT 1",
+        )
+        .bind(&bid)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|row| row.try_get::<String, _>("id"))
+        .transpose()?;
+        if let Some(existing_id) = existing_batch_conv {
+            conv_id = existing_id;
+        } else {
+            sqlx::query("INSERT INTO \"Conversation\" (conversation_id,type,\"batchId\",\"createdAt\",\"updatedAt\") VALUES ($1,'BATCH',$2,NOW(),NOW())")
+                .bind(&conv_id).bind(&bid).execute(&mut *tx).await?;
+        }
+        // Sender, assigned Technical Staff, and batch Students are conversation members.
+        ensure_conversation_member(&mut tx, &conv_id, &auth.0.sub).await?;
+        if let Some(staff_id) = technical_staff_id.as_deref() {
+            ensure_conversation_member(&mut tx, &conv_id, staff_id).await?;
+        }
+        sqlx::query(
+            "INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") \
+             SELECT gen_random_uuid()::text, $1, u.user_id, NOW() \
+             FROM \"User\" u \
+             WHERE u.\"batchId\"=$2 AND u.role::text='STUDENT' \
+               AND NOT EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=$1 AND cm.\"userId\"=u.user_id)",
+        )
+        .bind(&conv_id)
+        .bind(&bid)
+        .execute(&mut *tx)
+        .await?;
     } else if let Some(rids) = direct_recipients {
         scope
             .ensure_direct_recipients_in_scope(&mut tx, auth.0.batch_id.as_deref(), rids)
@@ -494,18 +561,13 @@ async fn send_to_conv(
     Json(body): Json<serde_json::Value>,
 ) -> Result<axum::response::Response> {
     let _scope = auth.scope()?;
-    let b: MessageInput =
-        serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
-    if b.body.is_empty() {
-        return Err(AppError::BadRequest("Message body is required".into()));
-    }
-    if !b
-        .attachment_key
-        .as_deref()
-        .is_none_or(|key| crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key))
-    {
-        return Err(AppError::BadRequest("Attachment key is not yours.".into()));
-    }
+    let b = prepare_message_input(
+        &state,
+        &auth.0.sub,
+        serde_json::from_value::<MessageInput>(body)
+            .map_err(|_| AppError::BadRequest("Invalid input".into()))?,
+    )
+    .await?;
     let exists =
         sqlx::query("SELECT conversation_id AS id FROM \"Conversation\" WHERE conversation_id=$1")
             .bind(&conv_id)
@@ -764,5 +826,27 @@ mod tests {
             message_with_sender_json(&row),
             Err(sqlx::Error::ColumnNotFound(col)) if col == "attachmentSize"
         ));
+    }
+
+    #[tokio::test]
+    async fn verify_user_upload_checks_ownership_existence_and_size() {
+        let root = std::env::temp_dir().join(format!("tt-msg-test-{}", uuid::Uuid::new_v4()));
+        let storage = crate::storage::EvidenceStorage::new(root.clone());
+        let key = "uploads/user-1/sample.png";
+        let mut guard = storage.save_one(key, b"png-bytes").await.unwrap();
+        guard.commit();
+
+        assert_eq!(
+            storage.verify_user_upload("user-1", key, Some(9)).await.unwrap(),
+            9
+        );
+        assert!(storage.verify_user_upload("user-2", key, Some(9)).await.is_err());
+        assert!(storage
+            .verify_user_upload("user-1", "uploads/user-1/missing.png", None)
+            .await
+            .is_err());
+        assert!(storage.verify_user_upload("user-1", key, Some(999)).await.is_err());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

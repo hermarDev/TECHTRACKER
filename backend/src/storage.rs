@@ -196,6 +196,50 @@ impl EvidenceStorage {
     pub fn owns_user_upload(user_id: &str, key: &str) -> bool {
         is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
     }
+
+    /// Verifies that a user-owned upload key exists on disk, is non-empty within `MAX_UPLOAD_BYTES`,
+    /// and matches any client-declared byte size.
+    pub async fn verify_user_upload(
+        &self,
+        user_id: &str,
+        key: &str,
+        declared_size: Option<i64>,
+    ) -> Result<i32, AppError> {
+        if !Self::owns_user_upload(user_id, key) {
+            return Err(AppError::BadRequest("Attachment key is not yours.".into()));
+        }
+        let path = self.root.join(key);
+        let canonical_root = fs::canonicalize(&self.root)
+            .await
+            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+        let real = fs::canonicalize(&path)
+            .await
+            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+        if !real.starts_with(&canonical_root) {
+            return Err(AppError::BadRequest("Attachment key is not yours.".into()));
+        }
+        let meta = fs::metadata(&real)
+            .await
+            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+        if !meta.is_file() {
+            return Err(AppError::BadRequest("Attachment file does not exist.".into()));
+        }
+        let actual_size = meta.len();
+        if actual_size == 0 || actual_size > MAX_UPLOAD_BYTES as u64 {
+            return Err(AppError::BadRequest(
+                "Attachment file size is invalid.".into(),
+            ));
+        }
+        if let Some(expected) = declared_size {
+            if expected <= 0 || expected as u64 != actual_size {
+                return Err(AppError::BadRequest(
+                    "Attachment file size does not match stored file.".into(),
+                ));
+            }
+        }
+        i32::try_from(actual_size)
+            .map_err(|_| AppError::BadRequest("Attachment file size is invalid.".into()))
+    }
 }
 
 /// Streams a multipart field and aborts as soon as it exceeds the byte cap.
