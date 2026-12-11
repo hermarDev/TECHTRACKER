@@ -13,7 +13,6 @@ import {
   UploadCloud,
   UserCheck,
 } from "lucide-react";
-import type { Role } from "@/lib/types";
 import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -27,6 +26,7 @@ import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/
 import { SectionCard } from "@/components/shell/SectionCard";
 import { StickyActionBar } from "@/components/shell/StickyActionBar";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -113,8 +113,8 @@ function formatDate(value: string): string {
 }
 
 export default function AdminStudentsPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
+  const user = sessionUser;
   const [rows, setRows] = React.useState<Student[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -156,28 +156,8 @@ export default function AdminStudentsPage() {
   );
 
   const load = React.useCallback(async () => {
-    setError(null);
-    try {
-      const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
-        return;
-      }
-      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-      setUser(meBody.user);
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
-      }
-    } catch {
-      setError("TechTracker could not reach the server. Check your connection and retry.");
-    }
-  }, []);
+    setError(sessionError);
+  }, [sessionError]);
 
   const [searchDraft, setSearchDraft] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
@@ -456,7 +436,7 @@ export default function AdminStudentsPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Student Directory">
+      <AppShell user={user} title="Student Directory">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -550,7 +530,6 @@ export default function AdminStudentsPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Student Directory & Import"
       subtitle="Verify accounts and import student rosters (CSV/XLSX)"
       actions={

@@ -56,8 +56,7 @@ type RecentAudit = { id: string; action: string; entityType: string; createdAt: 
 function SuperAdminContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, error: sessionError } = useWorkspaceSession();
-  const [unread, setUnread] = React.useState(0);
+  const { user, error: sessionError, unreadCount } = useWorkspaceSession();
   const [overview, setOverview] = React.useState<ExecutiveOverviewData | null>(null);
   const [recentAudit, setRecentAudit] = React.useState<RecentAudit[]>([]);
   const [localError, setError] = React.useState<string | null>(null);
@@ -76,15 +75,6 @@ function SuperAdminContent() {
     void (async () => {
       setError(null);
       try {
-        try {
-          const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-          if (notifRes.ok) {
-            const notifBody = (await notifRes.json()) as { unread: number };
-            setUnread(notifBody.unread);
-          }
-        } catch {
-          // Notification badge is best-effort in the local prototype.
-        }
         if (user.role === "SUPERADMIN") {
           await Promise.all([
             refreshOverview(),
@@ -131,7 +121,7 @@ function SuperAdminContent() {
 
   if (user.role !== "SUPERADMIN") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Technical Head Console">
+      <AppShell user={user} title="Technical Head Console">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Head area</AlertTitle>
@@ -164,7 +154,7 @@ function SuperAdminContent() {
         { metric: "Technical Heads", value: roleCounts("SUPERADMIN") ?? 0 },
         { metric: "Open escalations", value: openEscalationsCount },
         { metric: "Prior-day open sessions", value: overview.priorDayOpenCount ?? 0 },
-        { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unread },
+        { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unreadCount },
         { metric: "System-wide unread alerts (all users)", value: overview.systemUnreadNotifications ?? overview.unreadNotifications },
         ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} completed`, value: day.completed })) : []),
         ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} open`, value: day.open })) : []),
@@ -202,7 +192,6 @@ function SuperAdminContent() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title={activeMeta.label}
       subtitle="Institutional oversight — accounts, rules, escalations, audit, and lab configuration"
       actions={tab === "overview" ? (

@@ -83,6 +83,8 @@ function AdminAttendanceContent() {
   const [escalatePolicy, setEscalatePolicy] = React.useState("");
   const [escalateErrors, setEscalateErrors] = React.useState({ summary: "", policy: "" });
 
+  const prevSearchRef = React.useRef(search);
+
   // Session resolved once via WorkspaceSessionProvider
 
   React.useEffect(() => {
@@ -112,6 +114,12 @@ function AdminAttendanceContent() {
         if (!signal.aborted) setIsLoading(false);
       }
     };
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (!searchChanged) {
+      void load();
+      return () => controller.abort();
+    }
     const timer = window.setTimeout(() => { void load(); }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [page, pageSize, search, statusFilter, reloadKey]);

@@ -219,9 +219,9 @@ export function useSmartDutyClock({
   const requestClockData = React.useCallback(async (): Promise<ClockLoadResults> => {
     return await Promise.allSettled([
       fetchCurrentDuty(),
-      fetchAttendanceRecords(),
+      showRecentAttendance ? fetchAttendanceRecords() : Promise.resolve<AttendanceRecord[]>([]),
     ] as const);
-  }, [fetchCurrentDuty]);
+  }, [fetchCurrentDuty, showRecentAttendance]);
 
   const applyClockData = React.useCallback((results: ClockLoadResults) => {
     const [dutyResult, recordsResult] = results;
@@ -266,9 +266,10 @@ export function useSmartDutyClock({
   }, [applyClockData, requestClockData]);
 
   React.useEffect(() => {
+    if (!duty?.openSession) return;
     const timer = window.setInterval(() => setTick(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [duty?.openSession]);
 
   React.useEffect(() => () => {
     captureOpenRef.current = false;
@@ -284,8 +285,9 @@ export function useSmartDutyClock({
     });
   }, [cameraStream]);
 
+  const isOnDuty = Boolean(duty?.openSession);
   const serverNow = serverSnapshot
-    ? serverSnapshot.timestamp + Math.max(0, tick - serverSnapshot.receivedAt)
+    ? serverSnapshot.timestamp + (isOnDuty ? Math.max(0, tick - serverSnapshot.receivedAt) : 0)
     : null;
   const eligibilityTime = serverNow === null ? duty?.serverTime : new Date(serverNow).toISOString();
   const eligibleSchedules = duty?.schedules.filter((schedule) => isWithinSchedule(eligibilityTime ?? duty.serverTime, schedule)) ?? [];
@@ -295,7 +297,6 @@ export function useSmartDutyClock({
   const showScheduleChoice = Boolean(
     duty && !duty.openSession && duty.schedules.length > 1 && eligibleSchedules.length !== 1,
   );
-  const isOnDuty = Boolean(duty?.openSession);
   const latestRecord = records[0];
   const sessionEnded = Boolean(
     duty &&
@@ -441,6 +442,7 @@ export function useSmartDutyClock({
         receipt?: { id?: string; action?: PunchAction; confirmedAt?: string };
         error?: string;
         attendance?: AttendanceRecord & { timeOut?: string | null };
+        currentDuty?: CurrentDuty;
       } | null;
 
       if (response.ok && result?.receipt?.id) {
@@ -454,7 +456,20 @@ export function useSmartDutyClock({
         captureOpenRef.current = false;
         setCaptureOpen(false);
         stopCamera();
-        await loadData();
+        if (result.currentDuty) {
+          const recordsResult: PromiseSettledResult<AttendanceRecord[]> = showRecentAttendance
+            ? await fetchAttendanceRecords().then(
+                (value) => ({ status: "fulfilled" as const, value }),
+                (reason: unknown) => ({ status: "rejected" as const, reason }),
+              )
+            : { status: "fulfilled", value: [] };
+          applyClockData([
+            { status: "fulfilled", value: result.currentDuty },
+            recordsResult,
+          ]);
+        } else {
+          await loadData();
+        }
         return true;
       }
 

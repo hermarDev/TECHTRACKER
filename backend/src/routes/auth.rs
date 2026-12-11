@@ -369,15 +369,21 @@ async fn reset_password(
 }
 
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
+    let row = sqlx::query(
+        "SELECT \"studentIdNo\", section, \"requiredHours\" FROM \"User\" WHERE user_id=$1",
+    )
+    .bind(&auth.0.sub)
+    .fetch_optional(&state.db)
+    .await?;
+    let (student_id_no, section, required_hours) = match row {
+        Some(r) => (
+            r.try_get::<Option<String>, _>("studentIdNo")?,
+            r.try_get::<Option<String>, _>("section")?,
+            r.try_get::<f64, _>("requiredHours").unwrap_or(100.0),
+        ),
+        None => (None, None, 100.0),
+    };
     let pre = if auth.0.role == "STUDENT" && !auth.must_change_password() {
-        let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE user_id=$1")
-            .bind(&auth.0.sub)
-            .fetch_optional(&state.db)
-            .await?;
-        let required_hours: f64 = row
-            .map(|r| r.try_get::<f64, _>("requiredHours"))
-            .transpose()?
-            .unwrap_or(100.0);
         crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours).await?
     } else {
         false
@@ -390,6 +396,9 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
             "role": auth.0.role,
             "status": "ACTIVE",
             "batchId": auth.0.batch_id,
+            "studentIdNo": student_id_no,
+            "section": section,
+            "requiredHours": required_hours,
             "preOjtCompleted": pre,
             "mustChangePassword": auth.must_change_password(),
         }

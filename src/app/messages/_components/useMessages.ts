@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { Role } from "@/lib/types";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // Charter: <= 5 MB uploads
 
@@ -51,8 +52,20 @@ type MessageContact = { id: string; fullName: string; email: string; role: Role 
 
 export function useMessages() {
   const router = useRouter();
-  const [me, setMe] = React.useState<Me | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
+  const me = React.useMemo<Me | null>(
+    () =>
+      sessionUser && isActiveAccountStatus(sessionUser.status)
+        ? {
+            id: sessionUser.id,
+            fullName: sessionUser.fullName,
+            email: sessionUser.email,
+            role: sessionUser.role,
+            status: sessionUser.status,
+          }
+        : null,
+    [sessionUser],
+  );
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
   const [threadHistoryById, setThreadHistoryById] = React.useState<Record<string, ThreadHistory>>({});
   const [conversationTotal, setConversationTotal] = React.useState(0);
@@ -95,31 +108,20 @@ export function useMessages() {
   const effectivePickerMode = role === "STUDENT" ? "DIRECT" : pickerMode;
 
   const load = React.useCallback(async (targetPage = conversationPage) => {
+    if (sessionError) {
+      setError(sessionError);
+      setIsConversationLoading(false);
+      return;
+    }
+    if (!sessionUser) return;
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return;
+    }
+    if (sessionUser.role === "STUDENT") setPickerMode("DIRECT");
     setError(null);
     setIsConversationLoading(true);
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
-        router.replace("/login?session=inactive");
-        return;
-      }
-      const meBody = (await meRes.json()) as { user: Me };
-      if (!isActiveAccountStatus(meBody.user.status)) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      setMe(meBody.user);
-      if (meBody.user.role === "STUDENT") setPickerMode("DIRECT");
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
-      }
       const params = new URLSearchParams({ page: String(targetPage), pageSize: "5" });
       const res = await fetch("/api/messages?" + params.toString());
       if (res.status === 401) {
@@ -139,7 +141,7 @@ export function useMessages() {
       let linkedConversation: Conversation | undefined;
       if (!handledStudentDeepLinkRef.current) {
         const studentId = new URLSearchParams(window.location.search).get("studentId");
-        if (!studentId || !["ADMIN", "SUPERADMIN"].includes(meBody.user.role)) {
+        if (!studentId || !["ADMIN", "SUPERADMIN"].includes(sessionUser.role)) {
           handledStudentDeepLinkRef.current = true;
         } else {
           const findDirectConversation = (items: Conversation[]) =>
@@ -178,7 +180,7 @@ export function useMessages() {
     } finally {
       setIsConversationLoading(false);
     }
-  }, [conversationPage, router]);
+  }, [conversationPage, router, sessionError, sessionUser]);
 
   React.useEffect(() => {
     const loadData = async () => {
@@ -517,6 +519,5 @@ export function useMessages() {
     threadMessages,
     threadRef,
     threadScrollRef,
-    unread,
   };
 }

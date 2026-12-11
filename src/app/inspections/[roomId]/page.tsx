@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { Role } from "@/lib/types";
 import {
   CheckCircle2,
   CircleAlert,
@@ -33,6 +32,7 @@ import { useInspectionDraft } from "@/components/inspections/useInspectionDraft"
 import { WorkstationNav } from "@/components/inspections/WorkstationNav";
 import { UnitInspectorPanel } from "@/components/inspections/UnitInspectorPanel";
 import { InspectionReviewPanel } from "@/components/inspections/InspectionReviewPanel";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 function isTypingElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,14 +50,8 @@ export default function RoomChecklistPage() {
   const roomId = params.roomId;
 
   const router = useRouter();
-  const [user, setUser] = React.useState<{
-    id: string;
-    fullName: string;
-    email: string;
-    role: Role;
-    status?: string;
-  } | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
   const [isLoading, setIsLoading] = React.useState(true);
   const [room, setRoom] = React.useState<Room | null>(null);
   const [roomError, setRoomError] = React.useState<string | null>(null);
@@ -92,30 +86,14 @@ export default function RoomChecklistPage() {
   );
 
   const load = React.useCallback(async () => {
+    if (!sessionUser) return;
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return;
+    }
     setRoomError(null);
     setIsLoading(true);
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.status === 401) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      if (!meRes.ok) throw new Error("Your account could not be verified.");
-      const me = (await meRes.json()) as {
-        user: {
-          id: string;
-          fullName: string;
-          email: string;
-          role: Role;
-          status?: string;
-        };
-      };
-      if (!isActiveAccountStatus(me.user.status)) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      setUser(me.user);
-
       const roomsRes = await fetch("/api/inspections/rooms");
       if (roomsRes.status === 401) {
         router.replace("/login?session=inactive");
@@ -127,16 +105,6 @@ export default function RoomChecklistPage() {
       }
       const body = (await roomsRes.json()) as { rooms: Room[] };
       setRoom(body.rooms.find((r) => r.id === roomId) ?? null);
-
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort.
-      }
     } catch {
       setRoomError(
         "TechTracker could not reach the server. Check your connection and retry."
@@ -144,7 +112,7 @@ export default function RoomChecklistPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [roomId, router]);
+  }, [roomId, router, sessionUser]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -454,7 +422,7 @@ export default function RoomChecklistPage() {
 
   if (roomError) {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Lab Audit">
+      <AppShell user={user} title="Lab Audit">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Checklist unavailable</AlertTitle>
@@ -466,7 +434,7 @@ export default function RoomChecklistPage() {
 
   if (!room || !counts) {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Lab Audit">
+      <AppShell user={user} title="Lab Audit">
         <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <p className="font-medium">Room not available</p>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -507,7 +475,6 @@ export default function RoomChecklistPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title={room.name}
       subtitle={room.building}
       actions={

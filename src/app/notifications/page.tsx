@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowRight, BellRing, CheckCheck, CheckCircle2, CircleAlert } from "lucide-react";
-import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
@@ -114,7 +113,6 @@ function NotificationsContent() {
   const searchParams = useSearchParams();
   const filterParam = searchParams.get("filter");
   const notificationFilter = NOTIFICATION_FILTERS.find(([filter]) => filter.toLowerCase() === filterParam)?.[0] ?? "ALL";
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
   const [rows, setRows] = React.useState<Notification[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -122,8 +120,10 @@ function NotificationsContent() {
   const [allTotal, setAllTotal] = React.useState(0);
   const [previousFilter, setPreviousFilter] = React.useState(notificationFilter);
   const todayKey = useManilaTodayKey();
-  const { unreadCount: unread, setUnreadCount: setUnread } = useWorkspaceSession();
-  const [error, setError] = React.useState<string | null>(null);
+  const { user: sessionUser, error: sessionError, unreadCount: unread, setUnreadCount: setUnread } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
+  const [localError, setError] = React.useState<string | null>(null);
+  const error = localError ?? sessionError;
   const [busy, setBusy] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
   const [allNotifications, setAllNotifications] = React.useState<Notification[] | null>(null);
@@ -146,23 +146,10 @@ function NotificationsContent() {
 
   const load = React.useCallback(async () => {
     setError(null);
-    try {
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.status === 401) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      if (!meRes.ok) throw new Error("Your account could not be verified.");
-      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role; status?: string } };
-      if (!isActiveAccountStatus(meBody.user.status)) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      setUser(meBody.user);
-    } catch {
-      setError("TechTracker could not reach the server. Check your connection and retry.");
+    if (sessionUser && !isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
     }
-  }, [router]);
+  }, [router, sessionUser]);
 
   const fetchNotifications = React.useCallback(
     async (targetPage: number, targetSize: number, filter: NotificationFilter, signal: AbortSignal) => {

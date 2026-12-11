@@ -120,7 +120,6 @@ function ScheduleTimePicker({
 
 export default function AdminBatchesPage() {
   const { user, error: sessionError } = useWorkspaceSession();
-  const [unread, setUnread] = React.useState(0);
   const [rows, setRows] = React.useState<Batch[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -170,19 +169,8 @@ export default function AdminBatchesPage() {
     setError(null);
     if (sessionError) {
       setError(sessionError);
-      return;
     }
-    if (!user) return;
-    try {
-      const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-      if (notifRes.ok) {
-        const notifBody = (await notifRes.json()) as { unread: number };
-        setUnread(notifBody.unread);
-      }
-    } catch {
-      // Notification badge is best-effort in the local prototype.
-    }
-  }, [user, sessionError]);
+  }, [sessionError]);
 
   const loadBatches = React.useCallback(async (targetPage: number, targetSize: number, targetSearch: string) => {
     const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
@@ -423,7 +411,7 @@ export default function AdminBatchesPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Batch & Schedule Management">
+      <AppShell user={user} title="Batch & Schedule Management">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -486,7 +474,6 @@ export default function AdminBatchesPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Batch & Schedule Management"
       subtitle="Duty batches, shift schedules, and roster assignment"
       actions={
