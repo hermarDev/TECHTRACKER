@@ -2771,6 +2771,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "validator",
+ "zip",
 ]
 
 [[package]]

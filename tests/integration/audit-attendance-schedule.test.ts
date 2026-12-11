@@ -2,21 +2,14 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildUniquePng } from "./png-fixture";
 
 const BASE = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8080";
 const PASSWORD = "TechTrack@2026";
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-  "base64",
-);
 const prisma = new PrismaClient();
 
 function uniquePng(): Buffer {
-  const data = Buffer.from(`Note\0${randomUUID()}`);
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length);
-  const chunk = Buffer.concat([length, Buffer.from("tEXt"), data, Buffer.alloc(4)]);
-  return Buffer.concat([PNG.subarray(0, PNG.length - 12), chunk, PNG.subarray(PNG.length - 12)]);
+  return buildUniquePng(randomUUID());
 }
 
 let technicalStaffId: string;

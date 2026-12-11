@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { Role } from "@/lib/types";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { stripImageExif } from "@/lib/image-exif";
 import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
@@ -327,8 +328,9 @@ export function useMessages() {
           return;
         }
         setAttachmentError("");
+        const safeAttachment = await stripImageExif(attachment, MAX_UPLOAD_BYTES);
         const formData = new FormData();
-        formData.set("file", attachment);
+        formData.set("file", safeAttachment);
         formData.set("category", "messages");
         const uploadRes = await fetch("/api/uploads", { method: "POST", body: formData });
         const uploadBody = (await uploadRes.json()) as {

@@ -219,6 +219,29 @@ test("SmartDutyClock prevents duplicate punches during a rapid double click", as
   expect(submitted).toEqual(["TIME_IN"]);
 });
 
+test("SmartDutyClock clears stale photoFile when an invalid replacement photo fails validation", async ({ page }) => {
+  const submitted = await installStudentClock(page);
+  await page.goto("/attendance");
+
+  const clock = page.getByTestId("smart-duty-clock");
+  await expect(clock.getByTestId("smart-duty-state")).toHaveText("Ready");
+
+  await attachDutyPhoto(page);
+  await expect(clock.getByText(/Photo ready/i)).toBeVisible();
+  await expect(clock.getByTestId("smart-duty-primary")).toBeEnabled();
+
+  await clock.locator("#smart-duty-photo").setInputFiles({
+    name: "not-an-image.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("plain text"),
+  });
+
+  await expect(clock.getByText("Choose a JPEG, PNG, or WebP photo.")).toBeVisible();
+  await expect(clock.getByText(/Photo ready/i)).toHaveCount(0);
+  await expect(clock.getByTestId("smart-duty-primary")).toBeDisabled();
+  expect(submitted).toEqual([]);
+});
+
 test("Admin approval sends an optional remark after confirmation", async ({ page }) => {
   const item = {
     id: "qa-approval",
