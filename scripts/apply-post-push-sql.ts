@@ -15,6 +15,30 @@ async function main() {
       ON "AttendanceLog" ("studentId", ("shiftDate"::date))
       WHERE "timeOut" IS NULL AND status = 'PENDING';
     `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "AttendanceLog_photoInKey_present_idx"
+      ON "AttendanceLog" ("photoInKey") WHERE "photoInKey" IS NOT NULL;
+    `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "AttendanceLog_photoOutKey_present_idx"
+      ON "AttendanceLog" ("photoOutKey") WHERE "photoOutKey" IS NOT NULL;
+    `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "InspectionItem_photoKey_present_idx"
+      ON "InspectionItem" ("photoKey") WHERE "photoKey" IS NOT NULL;
+    `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "Message_attachmentKey_present_idx"
+      ON "Message" ("attachmentKey") WHERE "attachmentKey" IS NOT NULL;
+    `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "EmailOutbox_createdAt_unsent_idx"
+      ON "EmailOutbox" ("createdAt") WHERE "sentAt" IS NULL;
+    `,
+    prisma.$executeRaw`
+      CREATE INDEX IF NOT EXISTS "Notification_userId_unread_idx"
+      ON "Notification" ("userId") WHERE "isRead" = false;
+    `,
   ]);
   console.log("Post-push SQL applied.");
 }
