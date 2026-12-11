@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const DUPLICATE_PHOTO_MESSAGE: &str =
-    "This photo was already used for an earlier punch. Take a fresh photo.";
+    "This photo was already used for an earlier Duty Shift. Take a fresh photo.";
 
 /// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
@@ -1518,7 +1518,7 @@ pub(crate) mod tests {
             &att_review,
             t_in,
             Some(t_in + chrono::Duration::hours(5)),
-            "Fixed punch",
+            "Fixed Duty Shift",
         )
         .await
         .expect("correct should succeed");

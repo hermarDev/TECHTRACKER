@@ -414,7 +414,7 @@ test("Admin and SuperAdmin management views fit 320px and 430px and save screens
       await page.waitForLoadState("networkidle");
       await assertNoHorizontalOverflow(page, route);
       if (tab === "admins" && testInfo.project.name === "desktop") {
-        await page.getByLabel("Search admins").fill(ADMIN_EMAIL);
+        await page.getByLabel("Search Technical Staff by name or email").fill(ADMIN_EMAIL);
         await expect(
           page.locator('[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible')
             .getByText(ADMIN_EMAIL, { exact: true }),

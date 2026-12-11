@@ -54,7 +54,7 @@ const QUICK_REASONS = [
   "Unclear / blurry photo",
   "Off-schedule without approval",
   "Incomplete shift / missing Time-Out",
-  "Duplicate punch",
+  "Duplicate Duty Shift",
 ];
 
 export function AttendanceReviewModal({

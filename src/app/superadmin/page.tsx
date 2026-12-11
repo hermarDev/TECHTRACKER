@@ -35,7 +35,7 @@ const TAB_META = [
   { value: "live-duty", label: "Live Duty" },
   { value: "admins", label: "Technical Staff" },
   { value: "escalations", label: "Escalations" },
-  { value: "config", label: "Policies & Rules" },
+  { value: "config", label: "System Policy" },
   { value: "rooms", label: "Lab Rooms" },
   { value: "audit", label: "Audit Log" },
 ] as const;
@@ -153,7 +153,7 @@ function SuperAdminContent() {
         ...summaryCards.map((c) => ({ metric: c.label, value: c.value ?? 0 })),
         { metric: "Technical Heads", value: roleCounts("SUPERADMIN") ?? 0 },
         { metric: "Open escalations", value: openEscalationsCount },
-        { metric: "Prior-day open sessions", value: overview.priorDayOpenCount ?? 0 },
+        { metric: "Prior-day open Duty Shifts", value: overview.priorDayOpenCount ?? 0 },
         { metric: "Personal unread notifications", value: overview.personalUnreadNotifications ?? unreadCount },
         { metric: "System-wide unread alerts (all users)", value: overview.systemUnreadNotifications ?? overview.unreadNotifications },
         ...(Array.isArray(overview.dailyActivity) ? overview.dailyActivity.map((day) => ({ metric: `Activity ${day.date} completed`, value: day.completed })) : []),
@@ -228,7 +228,7 @@ function SuperAdminContent() {
         {tab === "overview" ? (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
             <DashboardOverview label="Institution summary" metrics={[
-              { ...summaryCards[0], href: "/admin/students", chartTitle: "Attendance activity (7 days)", chart: <MiniBarChart data={activity} metric="completed" compareOpen label="Completed and open attendance sessions by day" /> },
+              { ...summaryCards[0], href: "/admin/students", chartTitle: "Attendance activity (7 days)", chart: <MiniBarChart data={activity} metric="completed" compareOpen label="Completed and open Duty Shifts by day" /> },
               { ...summaryCards[1], href: "/superadmin?tab=admins", chartTitle: "Staff accounts by role", chart: overview ? <OutcomeProgressBar label="Staff accounts" segments={[
                 { label: "Technical Staff", value: roleCounts("ADMIN") ?? 0 },
                 { label: "Technical Head", value: roleCounts("SUPERADMIN") ?? 0, tone: "success" },
@@ -247,7 +247,7 @@ function SuperAdminContent() {
             <SectionCard title="Action center" description="Open priority queues that need review.">
               <ul className="grid gap-3 sm:grid-cols-2">
                 {[
-                  { label: "Prior-day unclosed sessions", value: overview?.priorDayOpenCount, hint: "Attendance sessions from earlier Manila dates", href: "/superadmin?tab=live-duty" },
+                  { label: "Prior-day unclosed Duty Shifts", value: overview?.priorDayOpenCount, hint: "Duty Shifts from earlier Manila dates", href: "/superadmin?tab=live-duty" },
                   { label: "Open escalations", value: openEscalationsCount, hint: "Flagged attendance and task rulings awaiting review", href: "/superadmin?tab=escalations" },
                 ].map((item) => (
                   <li key={item.label}>

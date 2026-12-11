@@ -487,7 +487,7 @@ export function useSmartDutyClock({
             setDutyFresh(false);
           }
         }
-        setSubmitError(result?.error ?? "The server could not record this punch. Check the details and try again.");
+        setSubmitError(result?.error ?? "The server could not record this Duty Shift. Check the details and try again.");
         return false;
       }
 
@@ -519,7 +519,7 @@ export function useSmartDutyClock({
           await loadData();
           return true;
         }
-        setSubmitError("The server did not confirm this punch. Current duty was refreshed; your photo is ready if you need to retry.");
+        setSubmitError("The server did not confirm this Duty Shift. Current duty was refreshed; your photo is ready if you need to retry.");
       } catch {
         setDutyFresh(false);
         setSubmitError("The connection dropped and current duty could not be confirmed. Check status before sending again.");
@@ -603,7 +603,7 @@ export function useSmartDutyClock({
       : isOnDuty
         ? "On duty"
         : sessionEnded || receipt?.action === "TIME_OUT"
-          ? "Session ended"
+          ? "Duty Shift ended"
           : "Ready";
 
   const actionLabel = isOnDuty

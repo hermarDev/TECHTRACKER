@@ -497,7 +497,7 @@ export default function RoomChecklistPage() {
 
   if (roomError) {
     return (
-      <AppShell user={user} title="Lab Audit">
+      <AppShell user={user} title="Lab Inspection">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Checklist unavailable</AlertTitle>
@@ -509,7 +509,7 @@ export default function RoomChecklistPage() {
 
   if (!room || !counts) {
     return (
-      <AppShell user={user} title="Lab Audit">
+      <AppShell user={user} title="Lab Inspection">
         <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <p className="font-medium">Room not available</p>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -848,7 +848,7 @@ export default function RoomChecklistPage() {
                     onClick={() => setResetConfirmOpen(true)}
                   >
                     <RotateCcw className="size-4" aria-hidden="true" />
-                    Reset session
+                    Reset inspection
                   </Button>
                   <Button
                     type="button"

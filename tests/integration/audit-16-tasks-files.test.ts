@@ -160,7 +160,7 @@ describe("Audit 16 tasks, files, and messages", () => {
 
     const excess = await api("/api/tasks/self", studentCookie, formWithAttachments(6));
     expect(excess.status).toBe(400);
-    expect(await excess.json()).toMatchObject({ error: "Maximum of 5 attachments allowed per submission." });
+    expect(await excess.json()).toMatchObject({ error: "Maximum of 5 Evidence items allowed per submission." });
 
     const created = await api("/api/tasks/self", studentCookie, formWithAttachments(5));
     expect(created.status).toBe(201);

@@ -176,7 +176,7 @@ async fn duty_shift_notifications_cover_staff_decisions_and_bulk_approvals() {
         .await;
     }
     f.expect(Some(&staff), "POST", &format!("/api/attendance/{}/correct", ids[0]),
-        json!({"timeIn":"2026-11-26T00:00:00Z","timeOut":"2026-11-26T03:00:00Z","correctionReason":"Fixed punch"}),
+        json!({"timeIn":"2026-11-26T00:00:00Z","timeOut":"2026-11-26T03:00:00Z","correctionReason":"Fixed Duty Shift"}),
         StatusCode::OK).await;
     let bulk = "/api/admin/attendance/approve-selected";
     f.expect(

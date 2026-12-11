@@ -255,7 +255,7 @@ export default function TaskDetailPage() {
 
           <SectionCard
             title="Completion Report"
-            description="Submit your work summary and optional attachment (≤5MB)"
+            description="Submit your work summary and optional evidence (≤5MB)"
             contentClassName="space-y-4"
           >
               <div className="space-y-2">
@@ -271,7 +271,7 @@ export default function TaskDetailPage() {
               </div>
 
               <div className="space-y-2">
-                <Label>Attachment (optional, ≤5MB)</Label>
+                <Label>Evidence (optional, ≤5MB)</Label>
                 <div className="flex flex-col gap-2">
                   <div className="flex gap-2">
                     <Button variant="outline" className="min-h-11" onClick={() => document.getElementById("task-attachment")?.click()}>
@@ -297,7 +297,7 @@ export default function TaskDetailPage() {
                         <p className="truncate font-medium">{attachment?.name}</p>
                         <p className="text-sm text-muted-foreground">{((attachment?.size ?? 0) / 1024 / 1024).toFixed(2)} MB</p>
                       </div>
-                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Remove attachment" onClick={removeAttachment}>
+                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Remove evidence" onClick={removeAttachment}>
                         <X className="size-4" aria-hidden="true" />
                       </Button>
                     </div>
@@ -399,10 +399,10 @@ export default function TaskDetailPage() {
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
           <DialogContent className="max-w-2xl max-h-[90dvh]">
             <DialogHeader>
-              <DialogTitle>Attachment Preview</DialogTitle>
+              <DialogTitle>Evidence Preview</DialogTitle>
             </DialogHeader>
             <div className="p-2">
-              <EvidencePreview fileKey={previewImage} alt="Submission attachment preview" />
+              <EvidencePreview fileKey={previewImage} alt="Submission evidence preview" />
             </div>
             <DialogFooter>
               <Button variant="outline" className="min-h-11" onClick={() => setIsPreviewOpen(false)}>Close</Button>

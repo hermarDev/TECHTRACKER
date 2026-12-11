@@ -320,11 +320,11 @@ export function useMessages() {
       let uploaded: { key: string; name: string; mime: string; size: number } | null = null;
       if (attachment) {
         if (attachment.size > MAX_UPLOAD_BYTES) {
-          setAttachmentError("Attachments must be 5 MB or smaller.");
+          setAttachmentError("Evidence must be 5 MB or smaller.");
           return;
         }
         if (!ACCEPTED_UPLOAD_MIMES.includes(attachment.type)) {
-          setAttachmentError("Attachments must be a JPEG, PNG, WEBP image or PDF.");
+          setAttachmentError("Evidence must be a JPEG, PNG, WEBP image or PDF.");
           return;
         }
         setAttachmentError("");
@@ -338,7 +338,7 @@ export function useMessages() {
           error?: string;
         };
         if (!uploadRes.ok || !uploadBody.file) {
-          toast.error(uploadBody.error ?? "Attachment upload failed.");
+          toast.error(uploadBody.error ?? "Evidence upload failed.");
           return;
         }
         uploaded = uploadBody.file;

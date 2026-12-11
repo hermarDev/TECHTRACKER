@@ -28,7 +28,7 @@ export function normalizeTaskAttachments(raw: unknown): NormalizedAttachment[] {
       if (typeof rec.mime === "string") mime = rec.mime.trim();
     }
     if (!key) continue;
-    if (!name) name = key.split("/").pop() || "Attachment";
+    if (!name) name = key.split("/").pop() || "Evidence";
     const isImage =
       mime.startsWith("image/") ||
       /\.(jpg|jpeg|png|webp|gif)$/i.test(key) ||

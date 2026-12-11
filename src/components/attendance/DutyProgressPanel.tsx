@@ -57,7 +57,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
               <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.pendingMinutes) : "—"}</p>
             </div>
             <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
-              <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Sessions"}</p>
+              <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Duty Shifts"}</p>
               <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{sessionCount === undefined ? progressReady ? formatMinutesHm(progress.remainingMinutes) : "—" : sessionCount}</p>
             </div>
           </div>
@@ -134,7 +134,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
         {isLoading && records.length === 0 ? (
           <p className="py-6 text-sm text-muted-foreground" role="status">Loading attendance records…</p>
         ) : records.length === 0 ? (
-          <EmptyState kind="empty" title="No duty records yet" description="Your confirmed sessions will appear here." />
+          <EmptyState kind="empty" title="No duty records yet" description="Your confirmed Duty Shifts will appear here." />
         ) : (
           <ul className="mt-2 divide-y divide-border">
             {records.slice(0, 5).map((record) => (

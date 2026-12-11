@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 /**
  * Phase 3 regression coverage for the flows the student UI audit found
  * untested: composer clearing, conversation history, task start/submit/resubmit,
- * the task status filter, Time-Out, notification mark-read, and Reset session.
+ * the task status filter, Time-Out, notification mark-read, and Reset inspection.
  */
 
 const PASSWORD = "TechTrack@2026";
@@ -437,7 +437,7 @@ test("notifications can be marked read individually and in bulk", async ({ page 
   expect(patches[1]).toMatchObject({ all: true });
 });
 
-test("Reset session asks for confirmation before discarding unit data", async ({ page }) => {
+test("Reset inspection asks for confirmation before discarding unit data", async ({ page }) => {
   const room = {
     id: "room-1",
     name: "Laboratory 1",
@@ -460,13 +460,13 @@ test("Reset session asks for confirmation before discarding unit data", async ({
   await expect(maintenanceButton).toHaveAttribute("aria-pressed", "true");
   await remarks.fill("Loose terminal block.");
 
-  await page.getByRole("button", { name: "Reset session" }).click();
+  await page.getByRole("button", { name: "Reset inspection" }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "Keep editing" }).click();
   await expect(maintenanceButton).toHaveAttribute("aria-pressed", "true");
   await expect(remarks).toHaveValue("Loose terminal block.");
 
-  await page.getByRole("button", { name: "Reset session" }).click();
+  await page.getByRole("button", { name: "Reset inspection" }).click();
   await page.getByRole("button", { name: "Discard checklist draft" }).click();
   await expect(condition.getByRole("button", { name: "Functioning", exact: true })).toHaveAttribute("aria-pressed", "false");
   await expect(maintenanceButton).toHaveAttribute("aria-pressed", "false");

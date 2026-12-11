@@ -37,7 +37,7 @@ export default function AdminLogsPage() {
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
-          <AlertDescription>Activity logs are available to administrators only.</AlertDescription>
+          <AlertDescription>Activity logs are available to Technical Staff only.</AlertDescription>
         </Alert>
       </AppShell>
     );
@@ -47,7 +47,7 @@ export default function AdminLogsPage() {
     <AppShell
       user={user}
       title="Activity Logs"
-      subtitle="Search role-scoped changes across tasks, inspections, and administration"
+      subtitle="Search role-scoped changes across tasks and inspections"
     >
       <SectionCard
         title="Audit trail"

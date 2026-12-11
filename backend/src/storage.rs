@@ -254,39 +254,39 @@ impl EvidenceStorage {
         declared_size: Option<i64>,
     ) -> Result<i32, AppError> {
         if !Self::owns_user_upload(user_id, key) {
-            return Err(AppError::BadRequest("Attachment key is not yours.".into()));
+            return Err(AppError::BadRequest("Evidence key is not yours.".into()));
         }
         let path = self.root.join(key);
         let canonical_root = fs::canonicalize(&self.root)
             .await
-            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
         let real = fs::canonicalize(&path)
             .await
-            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
         if !real.starts_with(&canonical_root) {
-            return Err(AppError::BadRequest("Attachment key is not yours.".into()));
+            return Err(AppError::BadRequest("Evidence key is not yours.".into()));
         }
         let meta = fs::metadata(&real)
             .await
-            .map_err(|_| AppError::BadRequest("Attachment file does not exist.".into()))?;
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
         if !meta.is_file() {
-            return Err(AppError::BadRequest("Attachment file does not exist.".into()));
+            return Err(AppError::BadRequest("Evidence file does not exist.".into()));
         }
         let actual_size = meta.len();
         if actual_size == 0 || actual_size > MAX_UPLOAD_BYTES as u64 {
             return Err(AppError::BadRequest(
-                "Attachment file size is invalid.".into(),
+                "Evidence file size is invalid.".into(),
             ));
         }
         if let Some(expected) = declared_size {
             if expected <= 0 || expected as u64 != actual_size {
                 return Err(AppError::BadRequest(
-                    "Attachment file size does not match stored file.".into(),
+                    "Evidence file size does not match stored file.".into(),
                 ));
             }
         }
         i32::try_from(actual_size)
-            .map_err(|_| AppError::BadRequest("Attachment file size is invalid.".into()))
+            .map_err(|_| AppError::BadRequest("Evidence file size is invalid.".into()))
     }
 }
 

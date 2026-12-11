@@ -626,7 +626,7 @@ async fn detail(
     let reviewed_by = reviewed_by_id.as_ref().map(|rid| {
         json!({
             "id": rid,
-            "fullName": reviewer_name.unwrap_or_else(|| "Admin".to_string()),
+            "fullName": reviewer_name.unwrap_or_else(|| "Technical Staff".to_string()),
         })
     });
 
