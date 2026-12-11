@@ -75,7 +75,6 @@ const INITIAL_METRICS: Metrics = {
 
 export default function AdminDashboardPage() {
   const { user, error: sessionError } = useWorkspaceSession();
-  const [unread, setUnread] = React.useState(0);
   const [metrics, setMetrics] = React.useState<Metrics>(INITIAL_METRICS);
   const [localError, setError] = React.useState<string | null>(null);
   const error = localError ?? sessionError;
@@ -90,12 +89,9 @@ export default function AdminDashboardPage() {
       setError(null);
       try {
 
-        const [overview, notifications, duty] = await Promise.allSettled([
+        const [overview, duty] = await Promise.allSettled([
           fetch("/api/admin/overview", { signal }).then(
             (res) => res.ok ? res.json() as Promise<OverviewData | null> : null,
-          ),
-          fetch("/api/notifications?page=1&pageSize=50", { signal }).then(
-            (res) => res.ok ? res.json() as Promise<{ unread?: number; data?: { isRead: boolean }[] }> : null,
           ),
           fetch("/api/admin/live-duty", { cache: "no-store", signal }).then(
             (res) => res.ok ? res.json() as Promise<LiveDutyData | null> : null,
@@ -106,11 +102,6 @@ export default function AdminDashboardPage() {
         const liveDutyData = duty.status === "fulfilled" ? duty.value : null;
         setLiveDuty(liveDutyData);
         setLiveDutyError(!liveDutyData);
-
-        if (notifications.status === "fulfilled" && notifications.value) {
-          const { unread, data } = notifications.value;
-          setUnread(unread ?? data?.filter((notification) => !notification.isRead).length ?? 0);
-        }
 
         if (overview.status === "fulfilled" && overview.value) {
           const data = overview.value;
@@ -145,7 +136,7 @@ export default function AdminDashboardPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Technical Staff Dashboard">
+      <AppShell user={user} title="Technical Staff Dashboard">
         <Alert variant="destructive" className="border-destructive bg-destructive-fill">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -164,7 +155,6 @@ export default function AdminDashboardPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Technical Staff Dashboard"
       subtitle="100-hour duty accounting and laboratory condition oversight"
     >

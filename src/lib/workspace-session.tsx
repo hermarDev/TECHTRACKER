@@ -22,6 +22,7 @@ export interface WorkspaceUser {
   program?: string | null;
   batchId?: string | null;
   requiredHours?: number;
+  preOjtCompleted?: boolean;
   batch?: { id: string; name: string; section: string } | null;
 }
 

@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
 import { canSubmitTaskStatus, isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { toast } from "sonner";
 import { Loader2, File, Image as ImageIcon, X, Upload, CheckCircle2, CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,8 @@ type Task = { title: string; instructions: string; category: string; deadline: s
 export default function TaskDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? (sessionUser as User) : null;
   const [task, setTask] = React.useState<Task | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -56,20 +58,13 @@ export default function TaskDetailPage() {
   const draft = useDraftForm(`techtracker-task-detail-${user?.id ?? "anonymous"}-${params.id}`, { summary: "" });
 
   const load = React.useCallback((signal?: AbortSignal) => {
-    return fetch("/api/auth/me", { signal })
-      .then(async (meResponse) => {
-        if (meResponse.status === 401) {
-          router.replace("/login?session=inactive");
-          return null;
-        }
-        if (!meResponse.ok) throw new Error("Your account could not be verified.");
-        const meBody = (await meResponse.json()) as { user: User };
-        if (!isActiveAccountStatus(meBody.user.status)) {
-          router.replace("/login?session=inactive");
-          return null;
-        }
-
-        const result = await fetch(`/api/tasks/${params.id}`, { signal });
+    if (!sessionUser) return Promise.resolve();
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return Promise.resolve();
+    }
+    return fetch(`/api/tasks/${params.id}`, { signal })
+      .then(async (result) => {
         if (result.status === 401) {
           router.replace("/login?session=inactive");
           return null;
@@ -78,13 +73,12 @@ export default function TaskDetailPage() {
         if (!result.ok) throw new Error("Task details could not be loaded. Please retry.");
         const taskBody = (await result.json()) as { task?: Task };
         if (!taskBody.task) throw new Error("Task details could not be loaded. Please retry.");
-        return { user: meBody.user, task: taskBody.task };
+        return taskBody.task;
       })
-      .then((result) => {
-        if (!result) return;
+      .then((loadedTask) => {
+        if (!loadedTask) return;
         setLoadError(null);
-        setUser(result.user);
-        setTask(result.task);
+        setTask(loadedTask);
       })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === "AbortError") return;
@@ -93,7 +87,7 @@ export default function TaskDetailPage() {
       .finally(() => {
         if (!signal?.aborted) setIsLoading(false);
       });
-  }, [params.id, router]);
+  }, [params.id, router, sessionUser]);
 
   React.useEffect(() => {
     const controller = new AbortController();

@@ -157,11 +157,44 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   }, [refresh]);
 
   React.useEffect(() => {
-    const initialLoad = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(() => void refresh(), 30_000);
+    let interval: number | null = null;
+    const startPolling = () => {
+      if (interval !== null) return;
+      interval = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          void refresh();
+        }
+      }, 30_000);
+    };
+    const stopPolling = () => {
+      if (interval !== null) {
+        window.clearInterval(interval);
+        interval = null;
+      }
+    };
+    const initialLoad = window.setTimeout(() => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+      }
+    }, 0);
+    if (document.visibilityState === "visible") {
+      startPolling();
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+        startPolling();
+      } else {
+        stopPolling();
+        requestRef.current?.abort();
+        requestRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.clearTimeout(initialLoad);
-      window.clearInterval(interval);
+      stopPolling();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       requestRef.current?.abort();
       requestRef.current = null;
     };

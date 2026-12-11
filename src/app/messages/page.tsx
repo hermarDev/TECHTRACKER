@@ -17,7 +17,6 @@ export default function MessagesPage() {
     error,
     me,
     setPickerOpen,
-    unread,
   } = messages;
 
   if (!me) {
@@ -48,7 +47,7 @@ export default function MessagesPage() {
 
   if (error) {
     return (
-      <AppShell user={me} unreadNotifications={unread} title="Messages">
+      <AppShell user={me} title="Messages">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Messages unavailable</AlertTitle>
@@ -61,7 +60,6 @@ export default function MessagesPage() {
   return (
     <AppShell
       user={me}
-      unreadNotifications={unread}
       title="Messages"
       subtitle={me.role === "STUDENT"
         ? "Message your batchmates, Technical Staff, or the Technical Head directly."

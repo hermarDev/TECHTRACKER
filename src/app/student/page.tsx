@@ -7,7 +7,7 @@ import {
   ArrowRight,
   ClipboardCheck,
 } from "lucide-react";
-import type { Role, TaskAssignmentStatus } from "@/lib/types";
+import type { TaskAssignmentStatus } from "@/lib/types";
 import { formatSafeDate } from "@/lib/task-format";
 import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 import { toast } from "sonner";
@@ -18,18 +18,6 @@ import { buttonVariants } from "@/components/ui/button";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
 const ACTIONABLE_TASK_STATUSES: TaskAssignmentStatus[] = ["ASSIGNED", "IN_PROGRESS", "RETURNED"];
-
-type User = {
-  id: string;
-  fullName: string;
-  email: string;
-  role: Role;
-  status?: string;
-  studentIdNo?: string | null;
-  section?: string | null;
-  requiredHours?: number;
-  preOjtCompleted?: boolean;
-};
 
 type TaskAssignment = {
   id: string;
@@ -48,8 +36,7 @@ type TaskPageItem = {
 export default function StudentDashboardPage() {
   const router = useRouter();
   const { user: sessionUser, error: sessionError } = useWorkspaceSession();
-  const [user, setUser] = React.useState<User | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const [tasksReady, setTasksReady] = React.useState(false);
   const [taskAssignments, setTaskAssignments] = React.useState<TaskAssignment[]>([]);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [reloadKey, setReloadKey] = React.useState(0);
@@ -68,24 +55,13 @@ export default function StudentDashboardPage() {
     const load = async () => {
       setLoadError(null);
       try {
-        const [profileResponse, tasksResponse, notificationsResponse] = await Promise.all([
-          fetch("/api/profile"),
-          fetch("/api/tasks?activeOnly=true&page=1&pageSize=50"),
-          fetch("/api/notifications?page=1&pageSize=50"),
-        ]);
+        const tasksResponse = await fetch("/api/tasks?activeOnly=true&page=1&pageSize=50");
         if (cancelled) return;
-        if ([profileResponse, tasksResponse, notificationsResponse].some((response) => response.status === 401)) {
+        if (tasksResponse.status === 401) {
           router.replace("/login?session=inactive");
           return;
         }
         if (!tasksResponse.ok) throw new Error("Your task assignments could not be loaded. Please retry.");
-
-        let fullUser: User = sessionUser;
-        if (profileResponse.ok) {
-          const profile = (await profileResponse.json()) as { user: Partial<User> };
-          fullUser = { ...fullUser, ...profile.user };
-        }
-        setUser(fullUser);
 
         const { items } = (await tasksResponse.json()) as { items?: TaskPageItem[] | null };
         if (cancelled) return;
@@ -96,16 +72,7 @@ export default function StudentDashboardPage() {
             task: { id, title, category, deadline },
           })),
         ));
-
-        if (notificationsResponse.ok) {
-          const data = (await notificationsResponse.json()) as {
-            unread?: number;
-            data?: Array<{ isRead: boolean }>;
-            items?: Array<{ isRead: boolean }>;
-          };
-          if (typeof data.unread === "number") setUnread(data.unread);
-          else setUnread((data.data ?? data.items ?? []).filter((notification) => !notification.isRead).length);
-        }
+        setTasksReady(true);
       } catch (error) {
         if (!cancelled) {
           const message = error instanceof Error ? error.message : "Failed to load dashboard.";
@@ -119,6 +86,8 @@ export default function StudentDashboardPage() {
       cancelled = true;
     };
   }, [reloadKey, router, sessionUser, sessionError]);
+
+  const user = sessionUser && tasksReady ? sessionUser : null;
 
   if (!user) {
     if (loadError) {
@@ -149,7 +118,6 @@ export default function StudentDashboardPage() {
   return (
     <AppShell
       user={{ id: user.id, fullName: user.fullName, email: user.email, role: user.role, studentIdNo: user.studentIdNo, section: user.section }}
-      unreadNotifications={unread}
       title="Your Pre-OJT progress"
       subtitle={"Track attendance, technical tasks and accreditation" + (user.section ? " — " + user.section : "")}
       actions={<Link href={preOjtRecordHref("daily-time-record")} className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Pre-OJT records</Link>}

@@ -23,9 +23,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatSafeDate } from "@/lib/task-format";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
-import type { Role } from "@/lib/types";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
-type User = { id: string; fullName: string; email: string; role: Role; status?: string };
 type TaskTemplate = { title: string; category: string; instructions: string };
 type TaskOptions = {
   taskCategories: string[];
@@ -74,19 +73,20 @@ function OriginBadge({ origin }: { origin: Task["origin"] }) {
 
 export default function TasksPage() {
   const router = useRouter();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user: sessionUser, error: sessionError, refreshSession } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
+  const authError = sessionError;
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
+  const prevSearchRef = React.useRef(search);
   const [statusFilter, setStatusFilter] = React.useState("");
   const [workflowTab, setWorkflowTab] = React.useState<WorkflowTab>("ALL");
   const [originFilter, setOriginFilter] = React.useState<TaskOriginFilter>("ALL");
   const [isLoading, setIsLoading] = React.useState(true);
   const [total, setTotal] = React.useState(0);
   const [refreshKey, setRefreshKey] = React.useState(0);
-  const [authError, setAuthError] = React.useState<string | null>(null);
-  const [authReloadKey, setAuthReloadKey] = React.useState(0);
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
@@ -138,29 +138,10 @@ export default function TasksPage() {
   };
 
   React.useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/auth/me", { signal: controller.signal })
-      .then(async (response) => {
-        if (response.status === 401) {
-          router.replace("/login?session=inactive");
-          return null;
-        }
-        if (!response.ok) throw new Error("Your account could not be verified.");
-        return response.json() as Promise<{ user: User }>;
-      })
-      .then((data) => {
-        if (!data || controller.signal.aborted) return;
-        if (!isActiveAccountStatus(data.user.status)) {
-          router.replace("/login?session=inactive");
-          return;
-        }
-        setUser(data.user);
-      })
-      .catch((error: unknown) => {
-        if (error instanceof Error && error.name !== "AbortError") setAuthError(error.message || "Failed to load account.");
-      });
-    return () => controller.abort();
-  }, [authReloadKey, router]);
+    if (sessionUser && !isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+    }
+  }, [router, sessionUser]);
 
   React.useEffect(() => {
     if (!user) return;
@@ -209,7 +190,7 @@ export default function TasksPage() {
   React.useEffect(() => {
     if (!user) return;
     const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const loadTasks = async () => {
       setIsLoading(true);
       setLoadError(null);
       try {
@@ -236,7 +217,14 @@ export default function TasksPage() {
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
-    }, 250);
+    };
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (!searchChanged) {
+      void loadTasks();
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => { void loadTasks(); }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [user, page, pageSize, search, statusFilter, originFilter, refreshKey, router]);
 
@@ -358,7 +346,7 @@ export default function TasksPage() {
             <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
               {authError}
             </div>
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => { setAuthError(null); setAuthReloadKey((current) => current + 1); }}>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => { void refreshSession(); }}>
               Retry loading tasks
             </Button>
           </>

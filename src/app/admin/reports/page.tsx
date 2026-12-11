@@ -70,7 +70,6 @@ function getDatePreset(preset: DatePreset, now = new Date()) {
 
 export default function AdminReportsPage() {
   const { user, error: sessionError } = useWorkspaceSession();
-  const [unread, setUnread] = React.useState(0);
   const [batches, setBatches] = React.useState<AdminBatch[]>([]);
   const [batchesLoaded, setBatchesLoaded] = React.useState(false);
   const [rows, setRows] = React.useState<ReportRow[]>([]);
@@ -98,15 +97,6 @@ export default function AdminReportsPage() {
     if (!user) return;
     void (async () => {
       try {
-        try {
-          const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-          if (notifRes.ok) {
-            const notifBody = (await notifRes.json()) as { unread: number };
-            setUnread(notifBody.unread);
-          }
-        } catch {
-          // Notification badge is best-effort in the local prototype.
-        }
         const batchRes = await fetch("/api/admin/batches?page=1&pageSize=50");
         if (batchRes.ok) {
           const batchBody = (await batchRes.json()) as { data: AdminBatch[] };
@@ -192,7 +182,7 @@ export default function AdminReportsPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Operational Reporting">
+      <AppShell user={user} title="Operational Reporting">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -247,7 +237,6 @@ export default function AdminReportsPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Operational Reporting & Export"
       subtitle="Attendance, duty hours, task progress, and lab equipment condition"
       actions={<Link href="/records" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>Printable Pre-OJT records</Link>}

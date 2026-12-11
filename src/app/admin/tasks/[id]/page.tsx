@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { InlineError } from "@/components/shell/InlineError";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type User = { id: string; fullName: string; email: string; role: "ADMIN" | "SUPERADMIN" };
 type Submission = {
@@ -48,7 +49,10 @@ type Task = {
 
 export default function AdminTaskDetailPage() {
   const params = useParams<{ id: string }>();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && (sessionUser.role === "ADMIN" || sessionUser.role === "SUPERADMIN")
+    ? (sessionUser as User)
+    : null;
   const [loadedTask, setLoadedTask] = React.useState<{ routeId: string; task: Task } | null>(null);
   const [loadError, setLoadError] = React.useState(false);
   const [reloadKey, setReloadKey] = React.useState(0);
@@ -63,14 +67,10 @@ export default function AdminTaskDetailPage() {
     const { signal } = controller;
     const load = async () => {
       try {
-        const [me, result] = await Promise.all([
-          fetch("/api/auth/me", { signal }),
-          fetch(`/api/tasks/${params.id}`, { signal }),
-        ]);
-        if (!me.ok || !result.ok) throw new Error("Failed to load task");
-        const [account, detail] = await Promise.all([me.json(), result.json()]) as [{ user: User }, { task: Task }];
+        const result = await fetch(`/api/tasks/${params.id}`, { signal });
+        if (!result.ok) throw new Error("Failed to load task");
+        const detail = (await result.json()) as { task: Task };
         if (signal.aborted) return;
-        setUser(account.user);
         setLoadedTask({ routeId: params.id, task: detail.task });
         setLoadError(false);
       } catch {
