@@ -757,10 +757,34 @@ describe("Domain C — GET/PATCH /api/superadmin/admins (Admin CRUD)", () => {
     await authAs("SUPERADMIN", superadminId);
     const PATCH = httpHandler("PATCH", "/api/superadmin/admins");
 
-    const req1 = new Request("http://localhost/api/superadmin/admins", {
+    // #57: deactivating Technical Staff with active assigned Batches/Lab Rooms is blocked (409).
+    const blockedReq = new Request("http://localhost/api/superadmin/admins", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ adminId, status: "DEACTIVATED" }),
+    });
+    await PATCH(blockedReq as any);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(409);
+
+    // Unassigned Technical Staff can be deactivated and reactivated.
+    const POST = httpHandler("POST", "/api/superadmin/admins");
+    const createReq = new Request("http://localhost/api/superadmin/admins", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fullName: "Domain C Toggle Admin",
+        email: `domain-c-toggle-${Date.now()}@aclc-mandaue.edu.ph`,
+        password: "Str0ngPass!2026",
+      }),
+    });
+    await POST(createReq as any);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(201);
+    const toggleAdminId = jsonBody(mockJson.mock.lastCall)?.admin?.id as string;
+
+    const req1 = new Request("http://localhost/api/superadmin/admins", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ adminId: toggleAdminId, status: "DEACTIVATED" }),
     });
     await PATCH(req1 as any);
     expect(lastStatus(mockJson.mock.lastCall)).toBe(200);
@@ -769,15 +793,13 @@ describe("Domain C — GET/PATCH /api/superadmin/admins (Admin CRUD)", () => {
     const req2 = new Request("http://localhost/api/superadmin/admins", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ adminId, status: "ACTIVE" }),
+      body: JSON.stringify({ adminId: toggleAdminId, status: "ACTIVE" }),
     });
     await PATCH(req2 as any);
     expect(lastStatus(mockJson.mock.lastCall)).toBe(200);
     expect(jsonBody(mockJson.mock.lastCall)?.admin?.status).toBe("ACTIVE");
 
-    expect(await expectAudit("ADMIN_STATUS_CHANGED", "User", adminId)).toBe(true);
-    // Status changes bump tokenVersion; the cached session is no longer valid.
-    cookieCache.delete(emailById.get(adminId) ?? "coordinator@aclc-mandaue.edu.ph");
+    expect(await expectAudit("ADMIN_STATUS_CHANGED", "User", toggleAdminId)).toBe(true);
   });
   it("POST creates a new admin account (201) and AuditLog", async () => {
     await authAs("SUPERADMIN", superadminId);
