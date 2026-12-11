@@ -144,11 +144,14 @@ describe("Issue #55 regressions", () => {
 
     // Valid uploaded file succeeds
     const form = new FormData();
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
     form.append("file", new Blob([pngBytes], { type: "image/png" }), "proof.png");
     const uploadRes = await api("/api/uploads", unassignedCookie, "POST", form);
-    expect(uploadRes.status).toBe(201);
-    const uploaded = (await uploadRes.json()) as { key: string; size: number };
+    expect(uploadRes.status).toBe(200);
+    const { file: uploaded } = (await uploadRes.json()) as { file: { key: string; size: number } };
 
     const badSizeRes = await api("/api/messages", unassignedCookie, "POST", {
       type: "DIRECT",
@@ -226,9 +229,9 @@ describe("Issue #55 regressions", () => {
     });
 
     const staffCookie = await login(staff.email);
-    const approveRes = await api(`/api/admin/attendance/${shift.id}`, staffCookie, "PATCH", {
+    const approveRes = await api(`/api/attendance/${shift.id}/review`, staffCookie, "POST", {
       status: "APPROVED",
-      reviewerRemarks: "Verified",
+      remarks: "Verified",
     });
     expect(approveRes.status).toBe(200);
     const updatedShift = await db.attendanceLog.findUniqueOrThrow({ where: { id: shift.id } });
