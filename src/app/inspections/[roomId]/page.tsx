@@ -52,8 +52,24 @@ export default function RoomChecklistPage() {
   const params = useParams<{ roomId: string }>();
   const roomId = params.roomId;
 
-  const router = useRouter();
   const { user: sessionUser } = useWorkspaceSession();
+  return (
+    <RoomChecklist
+      key={JSON.stringify([sessionUser?.id, roomId])}
+      roomId={roomId}
+      sessionUser={sessionUser}
+    />
+  );
+}
+
+function RoomChecklist({
+  roomId,
+  sessionUser,
+}: {
+  roomId: string;
+  sessionUser: ReturnType<typeof useWorkspaceSession>["user"];
+}) {
+  const router = useRouter();
   const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
   const [isLoading, setIsLoading] = React.useState(true);
   const [room, setRoom] = React.useState<Room | null>(null);
@@ -69,24 +85,30 @@ export default function RoomChecklistPage() {
   const [bulkPreview, setBulkPreview] = React.useState<RoomUnit[] | null>(null);
   const [loadingBulkPreview, setLoadingBulkPreview] = React.useState(false);
   const [undoStack, setUndoStack] = React.useState<UndoEntry[]>([]);
-  const [uploadingUnits, setUploadingUnits] = React.useState<Set<string>>(
+  const [savingPhotoUnits, setSavingPhotoUnits] = React.useState<Set<string>>(
     () => new Set()
   );
 
-  const uploadingUnitsRef = React.useRef<Set<string>>(new Set());
+  const savingPhotoUnitsRef = React.useRef<Set<string>>(new Set());
   const submittingRef = React.useRef(false);
+  const submittedPhotoKeys = React.useRef(new WeakMap<File, string>());
+  const submitAbortRef = React.useRef<AbortController | null>(null);
+  React.useLayoutEffect(() => () => submitAbortRef.current?.abort(), []);
   const remarksRefs = React.useRef<Record<string, HTMLTextAreaElement | null>>({});
   const conditionRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
 
-  const setUnitUploading = React.useCallback((unitId: string, uploading: boolean) => {
-    const next = new Set(uploadingUnitsRef.current);
-    if (uploading) next.add(unitId);
+  const setUnitSavingPhoto = React.useCallback((unitId: string, saving: boolean) => {
+    const next = new Set(savingPhotoUnitsRef.current);
+    if (saving) next.add(unitId);
     else next.delete(unitId);
-    uploadingUnitsRef.current = next;
-    setUploadingUnits(next);
+    savingPhotoUnitsRef.current = next;
+    setSavingPhotoUnits(next);
   }, []);
 
-  const { draft, updateDraft, clearDraft, saveStatus } = useInspectionDraft(
+  const {
+    draft, updateDraft, clearDraft, saveStatus, photos, ready, savePhoto, removePhoto,
+    photoStorageError, unsavedPhotoIds,
+  } = useInspectionDraft(
     user?.id ?? null,
     roomId
   );
@@ -171,8 +193,13 @@ export default function RoomChecklistPage() {
     if (!last) return;
     updateDraft((draft) => {
       const nextItems = { ...draft.items };
-      if (last.previousItem) {
-        nextItems[last.unitId] = last.previousItem;
+      const current = nextItems[last.unitId];
+      if (last.previousItem || current?.photoName || current?.photoKey) {
+        nextItems[last.unitId] = {
+          ...(last.previousItem ?? createEmptyDraftItem()),
+          photoKey: current?.photoKey,
+          photoName: current?.photoName,
+        };
       } else {
         delete nextItems[last.unitId];
       }
@@ -183,10 +210,19 @@ export default function RoomChecklistPage() {
     setUndoStack(undoStack.slice(0, -1));
   }, [undoStack, updateDraft]);
 
-  const counts = React.useMemo(
-    () => (room ? computeChecklistCounts(room.units, itemFor) : null),
-    [room, itemFor]
+  const hasSavedPhoto = React.useCallback(
+    (unitId: string) => Boolean(photos[unitId]) && !unsavedPhotoIds.has(unitId),
+    [photos, unsavedPhotoIds],
   );
+  const counts = React.useMemo(
+    () => room ? computeChecklistCounts(room.units, itemFor, hasSavedPhoto) : null,
+    [room, itemFor, hasSavedPhoto],
+  );
+
+  const missingPhotos = room?.units.filter(({ id }) => {
+    const item = draft.items[id];
+    return !photos[id] && Boolean(item?.photoKey || item?.photoName);
+  }) ?? [];
 
   const visibleUnits = React.useMemo(
     () =>
@@ -315,6 +351,7 @@ export default function RoomChecklistPage() {
   React.useEffect(() => {
     if (!room || !selectedUnit || reviewMode || submitted || bulkPreview || loadingBulkPreview || resetConfirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (submittingRef.current) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingElement(e.target)) return;
       if (e.key === "1") {
@@ -362,14 +399,23 @@ export default function RoomChecklistPage() {
 
   const submit = async () => {
     if (!room) return;
-    if (submittingRef.current) return;
-    if (uploadingUnitsRef.current.size > 0) {
-      const message = "Wait for all evidence uploads to finish before submitting.";
+    if (submittingRef.current || !ready) return;
+    if (photoStorageError) {
+      setSubmitError(photoStorageError);
+      return;
+    }
+    if (savingPhotoUnitsRef.current.size > 0) {
+      const message = "Wait for the draft photos to finish saving before submitting.";
       setSubmitError(message);
       toast.error(message);
       return;
     }
     setSubmitError(null);
+
+    if (missingPhotos.length > 0) {
+      setSubmitError(`Upload or remove the missing draft photos for ${missingPhotos.map((unit) => unit.unitCode).join(", ")} before submitting.`);
+      return;
+    }
 
     const items = room.units.map((unit) => {
       const item = itemFor(unit);
@@ -377,7 +423,7 @@ export default function RoomChecklistPage() {
         unitId: unit.id,
         condition: item.condition ?? "FUNCTIONING",
         remarks: item.remarks.trim() || null,
-        photoKey: item.photoKey ?? null,
+        photoKey: null as string | null,
       };
     });
 
@@ -411,10 +457,58 @@ export default function RoomChecklistPage() {
 
     submittingRef.current = true;
     setSubmitting(true);
+    const abort = new AbortController();
+    submitAbortRef.current = abort;
     try {
+      // Keep retry uploads within the same rate budget while verifying a cached key still exists.
+      for (const item of items) {
+        const photo = photos[item.unitId];
+        if (!photo) continue;
+        const unit = room.units.find(({ id }) => id === item.unitId);
+        try {
+          const cachedKey = submittedPhotoKeys.current.get(photo);
+          if (cachedKey) {
+            const stored = await fetch(`/api/files/${cachedKey}`, {
+              method: "HEAD", cache: "no-store", signal: abort.signal,
+            });
+            if (stored.status === 401) {
+              router.replace("/login?session=inactive");
+              return;
+            }
+            if (stored.ok) {
+              item.photoKey = cachedKey;
+              continue;
+            }
+            if (stored.status !== 404) throw new Error("Could not verify the previous upload.");
+          }
+
+          const body = new FormData();
+          body.set("file", photo);
+          body.set("category", "inspections");
+          const upload = await fetch("/api/uploads", { method: "POST", body, signal: abort.signal });
+          if (upload.status === 401) {
+            router.replace("/login?session=inactive");
+            return;
+          }
+          if (upload.status === 429) {
+            setSubmitError("Photo upload limit reached. Your draft photos are still available. Wait a few minutes and retry submission.");
+            return;
+          }
+          const uploaded = (await upload.json()) as { file?: { key?: string } };
+          if (!upload.ok || !uploaded.file?.key) throw new Error("Upload failed.");
+          item.photoKey = uploaded.file.key;
+          submittedPhotoKeys.current.set(photo, uploaded.file.key);
+        } catch {
+          if (!abort.signal.aborted) {
+            setSubmitError(`Could not upload the photo for ${unit?.unitCode ?? item.unitId}. The photo is still in this draft. Check your connection and retry submission.`);
+          }
+          return;
+        }
+      }
       const res = await fetch("/api/inspections", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: abort.signal,
         body: JSON.stringify({
           roomId: room.id,
           retryId: draft.sessionId,
@@ -452,7 +546,7 @@ export default function RoomChecklistPage() {
       toast.success(
         "Inspection submitted — condition records kept for Technical Staff review."
       );
-      clearDraft();
+      await clearDraft();
       setRosterChanges([]);
       setUndoStack([]);
       setReviewMode(false);
@@ -460,11 +554,13 @@ export default function RoomChecklistPage() {
       setUnitFilter("ALL");
       setSubmitted(true);
     } catch {
+      if (abort.signal.aborted) return;
       const message =
         "The inspection could not be submitted. Check your connection and retry.";
       setSubmitError(message);
       toast.error(message);
     } finally {
+      submitAbortRef.current = null;
       submittingRef.current = false;
       setSubmitting(false);
     }
@@ -503,6 +599,14 @@ export default function RoomChecklistPage() {
           <AlertTitle>Checklist unavailable</AlertTitle>
           <AlertDescription>{roomError}</AlertDescription>
         </Alert>
+      </AppShell>
+    );
+  }
+
+  if (isLoading || !ready) {
+    return (
+      <AppShell user={user} title="Lab Inspection">
+        <p role="status" className="text-sm text-muted-foreground">Loading room checklist…</p>
       </AppShell>
     );
   }
@@ -554,7 +658,7 @@ export default function RoomChecklistPage() {
       subtitle={room.building}
       actions={
         <div className="flex flex-wrap items-center gap-3">
-          {saveStatus !== "idle" && !submitted && (
+          {saveStatus !== "idle" && !submitted && !photoStorageError && unsavedPhotoIds.size === 0 && missingPhotos.length === 0 && (
             <span
               role="status"
               data-testid="autosave-status"
@@ -575,6 +679,17 @@ export default function RoomChecklistPage() {
       }
     >
       <div className="grid grid-cols-1 gap-4 pb-32 lg:pb-6">
+        {(photoStorageError || unsavedPhotoIds.size > 0 || (missingPhotos.length > 0 && !submitted)) && (
+          <Alert variant="destructive" role="alert">
+            <CircleAlert />
+            <AlertTitle>Draft photos need attention</AlertTitle>
+            <AlertDescription>
+              {photoStorageError ?? (unsavedPhotoIds.size > 0
+                ? "Some photos are only on this screen. Keep this tab open and retry saving them."
+                : `Upload or remove the missing draft photos for ${missingPhotos.map((unit) => unit.unitCode).join(", ")}.`)}
+            </AlertDescription>
+          </Alert>
+        )}
         {submitted ? (
           <div className="grid gap-4 rounded-xl border border-border bg-card p-6 shadow-xs">
             <Alert className="border-success-surface/40 bg-success-surface/10 text-success">
@@ -596,7 +711,9 @@ export default function RoomChecklistPage() {
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                onClick={() => setSubmitted(false)}
+                onClick={async () => {
+                  if (!photoStorageError || await clearDraft()) setSubmitted(false);
+                }}
               >
                 <RotateCcw className="size-4" aria-hidden="true" />
                 Start another inspection
@@ -659,7 +776,7 @@ export default function RoomChecklistPage() {
                   type="button"
                   variant="outline"
                   className="min-h-11 w-fit lg:min-h-9"
-                  disabled={loadingBulkPreview || submitting || uploadingUnits.size > 0}
+                  disabled={loadingBulkPreview || submitting || savingPhotoUnits.size > 0}
                   onClick={() => void openBulkPreview()}
                 >
                   {loadingBulkPreview ? "Loading preview…" : "Mark remaining Functioning"}
@@ -713,10 +830,11 @@ export default function RoomChecklistPage() {
                 room={room}
                 summaryNote={draft.summaryNote}
                 counts={counts}
-                uploadingCount={uploadingUnits.size}
+                savingPhotoCount={savingPhotoUnits.size}
                 submitting={submitting}
                 submitError={submitError}
                 itemFor={itemFor}
+                hasSavedPhoto={hasSavedPhoto}
                 onChangeSummaryNote={(summaryNote) =>
                   updateDraft((prev) => ({ ...prev, summaryNote }))
                 }
@@ -757,11 +875,13 @@ export default function RoomChecklistPage() {
                     unitIndex={selectedUnitIndex}
                     totalUnits={room.units.length}
                     item={itemFor(selectedUnit)}
+                    photo={photos[selectedUnit.id]}
+                    photoNeedsSave={unsavedPhotoIds.has(selectedUnit.id)}
                     hasPrevUnit={selectedUnitIndex > 0}
                     hasNextUnit={selectedUnitIndex < room.units.length - 1}
                     canUndo={undoStack.length > 0}
                     submitting={submitting || loadingBulkPreview}
-                    uploading={uploadingUnits.has(selectedUnit.id)}
+                    savingPhoto={savingPhotoUnits.has(selectedUnit.id)}
                     conditionButtonRef={(el) => {
                       conditionRefs.current[selectedUnit.id] = el;
                     }}
@@ -793,22 +913,19 @@ export default function RoomChecklistPage() {
                       }
                     }}
                     onUndo={handleUndo}
-                    onUploadingChange={(uploading) =>
-                      setUnitUploading(selectedUnit.id, uploading)
+                    onSavingPhotoChange={(saving) =>
+                      setUnitSavingPhoto(selectedUnit.id, saving)
                     }
-                    onPhotoUploaded={(file) =>
-                      updateItem(selectedUnit.id, {
-                        photoKey: file.key,
-                        photoName: file.name,
-                      })
-                    }
-                    onPhotoRemoved={() =>
-                      updateItem(selectedUnit.id, {
-                        photoKey: undefined,
-                        photoName: undefined,
-                      })
-                    }
-                    onAuthExpired={() => router.replace("/login?session=inactive")}
+                    onPhotoSaved={async (file) => {
+                      if (!(await savePhoto(selectedUnit.id, file))) return false;
+                      updateItem(selectedUnit.id, { photoName: file.name, photoKey: undefined });
+                      return true;
+                    }}
+                    onPhotoRemoved={async () => {
+                      if (!(await removePhoto(selectedUnit.id))) return false;
+                      updateItem(selectedUnit.id, { photoKey: undefined, photoName: undefined });
+                      return true;
+                    }}
                   />
                 ) : null}
               </section>
@@ -844,7 +961,7 @@ export default function RoomChecklistPage() {
                     type="button"
                     variant="outline"
                     className="min-h-11 lg:min-h-9"
-                    disabled={loadingBulkPreview || submitting || uploadingUnits.size > 0}
+                    disabled={loadingBulkPreview || submitting || savingPhotoUnits.size > 0}
                     onClick={() => setResetConfirmOpen(true)}
                   >
                     <RotateCcw className="size-4" aria-hidden="true" />
@@ -856,7 +973,7 @@ export default function RoomChecklistPage() {
                     disabled={
                       loadingBulkPreview ||
                       submitting ||
-                      uploadingUnits.size > 0 ||
+                      savingPhotoUnits.size > 0 ||
                       room.units.length === 0
                     }
                     onClick={() => {
@@ -897,12 +1014,19 @@ export default function RoomChecklistPage() {
         open={resetConfirmOpen}
         onOpenChange={setResetConfirmOpen}
         title="Discard checklist draft?"
-        description="This will clear all unsaved unit conditions, remarks, and summary notes for this room."
+        description="This will clear this room’s draft conditions, remarks, summary notes, and photos from this browser."
         confirmLabel="Discard checklist draft"
         cancelLabel="Keep editing"
         variant="destructive"
-        onConfirm={() => {
-          clearDraft();
+        onConfirm={async () => {
+          if (submittingRef.current) return;
+          submittingRef.current = true;
+          setSubmitting(true);
+          const cleared = await clearDraft();
+          submittingRef.current = false;
+          setSubmitting(false);
+          setResetConfirmOpen(false);
+          if (!cleared) return;
           setRosterChanges([]);
           setUndoStack([]);
           setReviewMode(false);
@@ -910,7 +1034,6 @@ export default function RoomChecklistPage() {
           setSelectedUnitId(null);
           setUnitFilter("ALL");
           setSubmitted(false);
-          setResetConfirmOpen(false);
         }}
       />
     </AppShell>

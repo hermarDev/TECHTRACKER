@@ -3,14 +3,12 @@
 import * as React from "react";
 import {
   Camera,
-  FileText,
   ImageUp,
   RefreshCw,
   RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,27 +25,29 @@ import { stripImageExif } from "@/lib/image-exif";
 export interface InspectionPhotoCaptureProps {
   unitId: string;
   unitCode: string;
+  photo?: File;
+  photoNeedsSave: boolean;
   photoKey?: string;
   photoName?: string;
   disabled?: boolean;
-  uploading?: boolean;
-  onUploadingChange?: (uploading: boolean) => void;
-  onUploaded: (file: { key: string; name: string }) => void;
-  onRemove: () => void;
-  onAuthExpired?: () => void;
+  saving?: boolean;
+  onSavingChange?: (saving: boolean) => void;
+  onSave: (file: File) => Promise<boolean>;
+  onRemove: () => Promise<boolean>;
 }
 
 export function InspectionPhotoCapture({
   unitId,
   unitCode,
+  photo,
+  photoNeedsSave,
   photoKey,
   photoName,
   disabled = false,
-  uploading = false,
-  onUploadingChange,
-  onUploaded,
+  saving = false,
+  onSavingChange,
+  onSave,
   onRemove,
-  onAuthExpired,
 }: InspectionPhotoCaptureProps) {
   const uploadInputRef = React.useRef<HTMLInputElement | null>(null);
   const captureInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -56,14 +56,24 @@ export function InspectionPhotoCapture({
   const cameraSessionRef = React.useRef(0);
 
   const [error, setError] = React.useState<string | null>(null);
-  const [failedFile, setFailedFile] = React.useState<File | null>(null);
   const [cameraOpen, setCameraOpen] = React.useState(false);
   const [cameraError, setCameraError] = React.useState<string | null>(null);
   const [cameraStarting, setCameraStarting] = React.useState(false);
   const [capturedPreviewUrl, setCapturedPreviewUrl] = React.useState<string | null>(null);
   const [capturedFile, setCapturedFile] = React.useState<File | null>(null);
-  const [failedPreviewKey, setFailedPreviewKey] = React.useState<string | null>(null);
-  const imagePreviewError = Boolean(photoKey && failedPreviewKey === photoKey);
+  const previewLinkRef = React.useRef<HTMLAnchorElement | null>(null);
+  const previewImageRef = React.useRef<HTMLImageElement | null>(null);
+  const missingPhoto = !photo && Boolean(photoKey || photoName);
+
+  React.useLayoutEffect(() => {
+    const link = previewLinkRef.current;
+    const image = previewImageRef.current;
+    if (!photo || !link || !image) return;
+    const url = URL.createObjectURL(photo);
+    link.href = url;
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
 
   const stopCameraStream = React.useCallback(() => {
     if (streamRef.current) {
@@ -85,64 +95,40 @@ export function InspectionPhotoCapture({
     };
   }, [stopCameraStream, capturedPreviewUrl]);
 
-  const validateAndUpload = React.useCallback(
-    async (rawFile: File) => {
-      if (disabled || uploading) return;
-      if (!ACCEPTED_UPLOAD_MIMES.includes(rawFile.type as (typeof ACCEPTED_UPLOAD_MIMES)[number])) {
-        setError("Unsupported file type. Use JPEG, PNG, or WebP.");
-        setFailedFile(null);
+  const preparePhoto = async (rawFile: File) => {
+    if (disabled || saving) return;
+    if (!ACCEPTED_UPLOAD_MIMES.includes(rawFile.type as (typeof ACCEPTED_UPLOAD_MIMES)[number])) {
+      setError("Unsupported file type. Use JPEG, PNG, or WebP.");
+      return;
+    }
+    if (rawFile.size > MAX_UPLOAD_BYTES) {
+      setError("Photo evidence must be 5 MB or smaller.");
+      return;
+    }
+
+    setError(null);
+    onSavingChange?.(true);
+    try {
+      const prepared = await stripImageExif(rawFile);
+      if (prepared === rawFile || prepared.size > MAX_UPLOAD_BYTES) {
+        setError("This photo could not be prepared safely. Choose a different photo under 5 MB.");
         return;
       }
-      if (rawFile.size > MAX_UPLOAD_BYTES) {
-        setError("Photo evidence must be 5 MB or smaller.");
-        setFailedFile(null);
-        return;
-      }
+      await onSave(prepared);
+    } finally {
+      onSavingChange?.(false);
+    }
+  };
 
-      setError(null);
-      setFailedFile(null);
-      onUploadingChange?.(true);
-
-      try {
-        const prepared = await stripImageExif(rawFile);
-        if (prepared.size > MAX_UPLOAD_BYTES) {
-          setError("Photo evidence must be 5 MB or smaller.");
-          onUploadingChange?.(false);
-          return;
-        }
-        const body = new FormData();
-        body.set("file", prepared);
-        body.set("category", "inspections");
-
-        const res = await fetch("/api/uploads", { method: "POST", body });
-        if (res.status === 401) {
-          onAuthExpired?.();
-          return;
-        }
-        const payload = (await res.json()) as {
-          file?: { key: string; name: string };
-          error?: string;
-        };
-        if (!res.ok || !payload.file) {
-          const msg = payload.error ?? "Photo upload failed. Retry or keep editing your remarks.";
-          setError(msg);
-          setFailedFile(rawFile);
-          toast.error(msg);
-          return;
-        }
-        onUploaded(payload.file);
-        toast.success(`Photo evidence attached to ${unitCode}.`);
-      } catch {
-        const msg = "Photo upload failed. Check your connection and retry.";
-        setError(msg);
-        setFailedFile(rawFile);
-        toast.error(msg);
-      } finally {
-        onUploadingChange?.(false);
-      }
-    },
-    [disabled, uploading, onUploadingChange, onAuthExpired, onUploaded, unitCode]
-  );
+  const retrySave = async (file: File) => {
+    setError(null);
+    onSavingChange?.(true);
+    try {
+      await onSave(file);
+    } finally {
+      onSavingChange?.(false);
+    }
+  };
 
   const startCamera = React.useCallback(async () => {
     stopCameraStream();
@@ -250,12 +236,20 @@ export function InspectionPhotoCapture({
 
   const handleUseCapturedPhoto = async () => {
     if (!capturedFile) return;
-    const fileToUpload = capturedFile;
+    const fileToSave = capturedFile;
     handleCloseCamera();
-    await validateAndUpload(fileToUpload);
+    await preparePhoto(fileToSave);
   };
 
-  const isPdf = Boolean(photoName?.toLowerCase().endsWith(".pdf") || photoKey?.toLowerCase().endsWith(".pdf"));
+  const remove = async () => {
+    onSavingChange?.(true);
+    if (await onRemove()) {
+      setError(null);
+    } else {
+      setError("Could not remove the photo from this browser. Check browser storage and retry removal.");
+    }
+    onSavingChange?.(false);
+  };
 
   return (
     <div className="grid gap-2.5">
@@ -270,7 +264,7 @@ export function InspectionPhotoCapture({
           type="button"
           variant="outline"
           className="min-h-11 justify-start gap-2 px-3 text-left"
-          disabled={disabled || uploading}
+          disabled={disabled || saving}
           onClick={handleOpenCamera}
         >
           <Camera className="size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -284,13 +278,13 @@ export function InspectionPhotoCapture({
           type="button"
           variant="outline"
           className="min-h-11 justify-start gap-2 px-3 text-left"
-          disabled={disabled || uploading}
+          disabled={disabled || saving}
           onClick={() => uploadInputRef.current?.click()}
         >
           <ImageUp className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <span className="min-w-0">
             <span className="block text-sm font-medium leading-tight">
-              {uploading ? "Uploading…" : "Upload photo"}
+              {saving ? "Saving…" : "Upload photo"}
             </span>
             <span className="block text-[11px] font-normal text-muted-foreground leading-tight">Choose file</span>
           </span>
@@ -305,12 +299,12 @@ export function InspectionPhotoCapture({
         aria-hidden="true"
         className="sr-only"
         data-testid={`upload-input-${unitId}`}
-        disabled={disabled || uploading}
+        disabled={disabled || saving}
         accept="image/jpeg,image/png,image/webp"
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
-          if (file) void validateAndUpload(file);
+          if (file) void preparePhoto(file);
         }}
       />
       <input
@@ -320,7 +314,7 @@ export function InspectionPhotoCapture({
         aria-hidden="true"
         className="sr-only"
         data-testid={`capture-input-${unitId}`}
-        disabled={disabled || uploading}
+        disabled={disabled || saving}
         accept="image/*"
         capture="environment"
         onChange={(event) => {
@@ -328,84 +322,83 @@ export function InspectionPhotoCapture({
           event.target.value = "";
           if (file) {
             handleCloseCamera();
-            void validateAndUpload(file);
+            void preparePhoto(file);
           }
         }}
       />
 
-      {error && (
+      {(error || photoNeedsSave) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2">
-          <InlineError message={error} id={`photo-${unitId}-error`} />
-          {failedFile && (
+          <InlineError
+            message={error ?? "This browser could not save the photo. Keep this tab open, check browser storage, then retry."}
+            id={`photo-${unitId}-error`}
+          />
+          {photoNeedsSave && photo && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="min-h-11"
-              disabled={disabled || uploading}
-              onClick={() => void validateAndUpload(failedFile)}
+              disabled={disabled || saving}
+              onClick={() => void retrySave(photo)}
             >
               <RefreshCw className="size-3.5" aria-hidden="true" />
-              Retry upload
+              Retry saving photo
             </Button>
           )}
         </div>
       )}
 
-      {photoKey && (
+      {missingPhoto && (
+        <InlineError
+          id={`photo-${unitId}-missing`}
+          message="This draft photo is missing. Upload it again or remove it before submitting."
+        />
+      )}
+
+      {(photo || missingPhoto) && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/30 p-2.5">
-          {isPdf || imagePreviewError ? (
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-md border border-border bg-card">
-              <FileText className="size-5 text-muted-foreground" aria-hidden="true" />
-            </div>
-          ) : (
+          {photo && (
             <a
-              href={`/api/files/${photoKey}`}
+              ref={previewLinkRef}
               target="_blank"
               rel="noreferrer"
               className="block size-12 shrink-0 overflow-hidden rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label={`Open ${photoName ?? "attached photo"} in new tab`}
+              aria-label={`Open ${photo.name} in new tab`}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`/api/files/${photoKey}`}
-                alt={`Evidence for ${unitCode}`}
-                className="size-full object-cover"
-                onError={() => setFailedPreviewKey(photoKey ?? null)}
-              />
+              <img ref={previewImageRef} alt={`Evidence for ${unitCode}`} className="size-full object-cover" />
             </a>
           )}
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-foreground">
-              {photoName ?? "Attached evidence"}
+              {photo?.name ?? photoName ?? "Missing photo"}
             </p>
-            <p className="text-xs text-success">Attached to draft</p>
+            {photo && !photoNeedsSave && (
+              <p className="text-xs text-success">Attached to draft</p>
+            )}
             <div className="mt-1 flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={disabled || uploading}
+                disabled={disabled || saving}
                 onClick={handleOpenCamera}
-                className="min-h-11 px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+                className="min-h-11 min-w-11 px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0"
               >
                 Retake
               </button>
               <button
                 type="button"
-                disabled={disabled || uploading}
+                disabled={disabled || saving}
                 onClick={() => uploadInputRef.current?.click()}
-                className="min-h-11 px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+                className="min-h-11 min-w-11 px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0"
               >
                 Replace
               </button>
               <button
                 type="button"
-                disabled={disabled || uploading}
-                onClick={() => {
-                  setError(null);
-                  setFailedFile(null);
-                  onRemove();
-                }}
-                className="inline-flex min-h-11 items-center gap-1 px-1 text-xs font-medium text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+                disabled={disabled || saving}
+                onClick={() => void remove()}
+                className="inline-flex min-h-11 items-center gap-1 px-1 text-xs font-medium text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0"
               >
                 <Trash2 className="size-3" aria-hidden="true" />
                 Remove
@@ -421,7 +414,7 @@ export function InspectionPhotoCapture({
           <DialogHeader>
             <DialogTitle>Capture evidence — {unitCode}</DialogTitle>
             <DialogDescription>
-              Take a clear photo of the workstation issue. EXIF metadata is stripped before upload.
+              Take a clear photo of the workstation issue. EXIF metadata is stripped before the photo is saved to this draft.
             </DialogDescription>
           </DialogHeader>
 

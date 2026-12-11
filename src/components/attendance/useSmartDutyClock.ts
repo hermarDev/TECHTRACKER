@@ -88,6 +88,20 @@ async function fetchAttendanceRecords(): Promise<AttendanceRecord[]> {
   return data.items ?? [];
 }
 
+async function fetchConfirmedTimeOut(id: string): Promise<string | null> {
+  const response = await fetch(`/api/attendance/${encodeURIComponent(id)}`, { cache: "no-store" });
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw new Error("Time-Out could not be checked.");
+  const { attendance } = (await response.json()) as {
+    attendance?: { id: string; status: string; timeOut: string | null };
+  };
+  if (attendance?.id !== id || typeof attendance.timeOut !== "string" ||
+      !Number.isFinite(Date.parse(attendance.timeOut))) return null;
+  return attendance.status === "PENDING" || attendance.status === "APPROVED"
+    ? attendance.timeOut
+    : null;
+}
+
 function scheduleMinutes(value: string) {
   const parts = value.split(":");
   return (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
@@ -176,6 +190,7 @@ export function useSmartDutyClock({
   const [cameraError, setCameraError] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [captureOpen, setCaptureOpen] = React.useState(false);
+  const [captureAttendanceId, setCaptureAttendanceId] = React.useState<string | null>(null);
   const [captureAction, setCaptureAction] = React.useState<PunchAction>("TIME_IN");
   const [cameraStream, setCameraStream] = React.useState<MediaStream | null>(null);
   const [cameraStarting, setCameraStarting] = React.useState(false);
@@ -374,6 +389,8 @@ export function useSmartDutyClock({
 
   const openCapture = React.useCallback((action: PunchAction) => {
     setCaptureAction(action);
+    setCaptureAttendanceId(action === "TIME_OUT" ? duty?.openSession?.id ?? null : null);
+    setReceipt(null);
     setSubmitError(null);
     setPhotoError(null);
     setCameraError(null);
@@ -381,7 +398,7 @@ export function useSmartDutyClock({
     captureOpenRef.current = true;
     setCaptureOpen(true);
     void requestCamera();
-  }, [requestCamera]);
+  }, [duty?.openSession?.id, requestCamera]);
 
   const closeCapture = React.useCallback((open: boolean) => {
     if (open) return;
@@ -421,12 +438,25 @@ export function useSmartDutyClock({
   };
 
   const confirmPunch = async (action: PunchAction, photo: File) => {
-    const beforeSessionId = duty?.openSession?.id ?? null;
+    const openSessionId = duty?.openSession?.id ?? null;
+    const beforeSessionId = action === "TIME_OUT" && captureOpen ? captureAttendanceId : openSessionId;
+    if (action === "TIME_OUT" && (!beforeSessionId || beforeSessionId !== openSessionId)) {
+      setSubmitError("This Duty Shift is no longer open. Close this dialog and check current duty.");
+      return false;
+    }
     const scheduleId = selectedSchedule?.id;
     if (!duty || (!beforeSessionId && !scheduleId)) {
       setSubmitError("Choose an available shift before recording Time-In.");
       return false;
     }
+
+    const confirmReceipt = (id: string, confirmedAt: string) => {
+      setReceipt({ id, action, confirmedAt });
+      setPhotoFile(null);
+      captureOpenRef.current = false;
+      setCaptureOpen(false);
+      stopCamera();
+    };
 
     setSubmitError(null);
     try {
@@ -448,16 +478,7 @@ export function useSmartDutyClock({
       } | null;
 
       if (response.ok && result?.receipt?.id) {
-        const confirmedReceipt = {
-          id: result.receipt.id,
-          action,
-          confirmedAt: result.receipt.confirmedAt ?? new Date().toISOString(),
-        };
-        setReceipt(confirmedReceipt);
-        setPhotoFile(null);
-        captureOpenRef.current = false;
-        setCaptureOpen(false);
-        stopCamera();
+        confirmReceipt(result.receipt.id, result.receipt.confirmedAt ?? new Date().toISOString());
         if (result.currentDuty) {
           const recordsResult: PromiseSettledResult<AttendanceRecord[]> = showRecentAttendance
             ? await fetchAttendanceRecords().then(
@@ -476,6 +497,9 @@ export function useSmartDutyClock({
       }
 
       if (!response.ok) {
+        if (action === "TIME_OUT" && response.status >= 500) {
+          throw new Error("Time-Out response was uncertain.");
+        }
         if (response.status === 409) {
           try {
             const latest = await fetchCurrentDuty();
@@ -493,6 +517,21 @@ export function useSmartDutyClock({
 
       throw new Error("The server response did not include a receipt.");
     } catch {
+      if (action === "TIME_OUT" && beforeSessionId) {
+        try {
+          const confirmedAt = await fetchConfirmedTimeOut(beforeSessionId);
+          if (confirmedAt) {
+            confirmReceipt(beforeSessionId, confirmedAt);
+            await loadData();
+            return true;
+          }
+          setSubmitError("The server did not confirm this Duty Shift. Your photo is ready if you need to retry.");
+        } catch {
+          setSubmitError("Time-Out could not be confirmed. Check current duty before sending again.");
+        }
+        await loadData();
+        return false;
+      }
       try {
         const latest = await fetchCurrentDuty();
         setDuty(latest);
@@ -500,22 +539,8 @@ export function useSmartDutyClock({
         setDutyFresh(true);
         setLoadError(null);
         const confirmedTimeIn = action === "TIME_IN" && !beforeSessionId && Boolean(latest.openSession);
-        const confirmedTimeOut = action === "TIME_OUT" && Boolean(beforeSessionId) && latest.openSession?.id !== beforeSessionId;
         if (confirmedTimeIn && latest.openSession) {
-          setReceipt({ id: latest.openSession.id, action, confirmedAt: latest.openSession.timeIn });
-          setPhotoFile(null);
-          captureOpenRef.current = false;
-          setCaptureOpen(false);
-          stopCamera();
-          await loadData();
-          return true;
-        }
-        if (confirmedTimeOut && beforeSessionId) {
-          setReceipt({ id: beforeSessionId, action, confirmedAt: latest.serverTime });
-          setPhotoFile(null);
-          captureOpenRef.current = false;
-          setCaptureOpen(false);
-          stopCamera();
+          confirmReceipt(latest.openSession.id, latest.openSession.timeIn);
           await loadData();
           return true;
         }
@@ -628,6 +653,7 @@ export function useSmartDutyClock({
     cameraStarting,
     cameraStream,
     canPunch,
+    canConfirmCapture: canPunch && (captureAction !== "TIME_OUT" || duty?.openSession?.id === captureAttendanceId),
     captureAction,
     captureAndSubmit,
     captureLabel,

@@ -16,7 +16,7 @@ type DutyCaptureDialogProps = {
     | "cameraReady"
     | "cameraStarting"
     | "cameraStream"
-    | "canPunch"
+    | "canConfirmCapture"
     | "captureAction"
     | "captureAndSubmit"
     | "captureLabel"
@@ -44,7 +44,7 @@ export function DutyCaptureDialog({ clock }: DutyCaptureDialogProps) {
     cameraReady,
     cameraStarting,
     cameraStream,
-    canPunch,
+    canConfirmCapture,
     captureAction,
     captureAndSubmit,
     captureLabel,
@@ -205,7 +205,7 @@ export function DutyCaptureDialog({ clock }: DutyCaptureDialogProps) {
               if (photoFile) void submitSelectedPhoto(captureAction);
               else void captureAndSubmit();
             }}
-            disabled={isSubmitting || (!photoFile && (!cameraStream || !cameraReady)) || !canPunch}
+            disabled={isSubmitting || (!photoFile && (!cameraStream || !cameraReady)) || !canConfirmCapture}
           >
             {isSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Camera className="size-4" aria-hidden="true" />}
             {isSubmitting ? "Recording…" : photoFile ? uploadSubmitLabel : captureLabel}

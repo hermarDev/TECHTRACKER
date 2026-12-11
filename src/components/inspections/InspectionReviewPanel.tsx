@@ -27,10 +27,11 @@ export interface InspectionReviewPanelProps {
     missingRemarks: number;
     withPhoto: number;
   };
-  uploadingCount: number;
+  savingPhotoCount: number;
   submitting: boolean;
   submitError: string | null;
   itemFor: (unit: RoomUnit) => DraftItem;
+  hasSavedPhoto: (unitId: string) => boolean;
   onChangeSummaryNote: (note: string) => void;
   onJumpToUnit: (unitId: string) => void;
   onBackToInspection: () => void;
@@ -41,10 +42,11 @@ export function InspectionReviewPanel({
   room,
   summaryNote,
   counts,
-  uploadingCount,
+  savingPhotoCount,
   submitting,
   submitError,
   itemFor,
+  hasSavedPhoto,
   onChangeSummaryNote,
   onJumpToUnit,
   onBackToInspection,
@@ -66,7 +68,7 @@ export function InspectionReviewPanel({
     });
   }, [room.units, itemFor]);
 
-  const hasBlockers = blockers.length > 0 || uploadingCount > 0;
+  const hasBlockers = blockers.length > 0 || savingPhotoCount > 0;
 
   return (
     <section
@@ -198,10 +200,10 @@ export function InspectionReviewPanel({
                       <span className="text-xs font-medium text-muted-foreground">
                         {getUnitStatusLabel(item)}
                       </span>
-                      {item.photoKey && (
+                      {hasSavedPhoto(unit.id) && (
                         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                           <Paperclip className="size-3" aria-hidden="true" />
-                          Photo
+                          Draft photo
                         </span>
                       )}
                     </div>
@@ -297,8 +299,8 @@ export function InspectionReviewPanel({
           <Send className="size-4" aria-hidden="true" />
           {submitting
             ? "Submitting…"
-            : uploadingCount > 0
-              ? "Waiting for uploads…"
+            : savingPhotoCount > 0
+              ? "Saving draft photos…"
               : "Submit inspection"}
         </Button>
       </div>

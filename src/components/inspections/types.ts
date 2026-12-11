@@ -131,7 +131,11 @@ export function matchesUnitFilter(item: DraftItem, filter: UnitFilter): boolean 
   }
 }
 
-export function computeChecklistCounts(units: RoomUnit[], itemFor: (unit: RoomUnit) => DraftItem) {
+export function computeChecklistCounts(
+  units: RoomUnit[],
+  itemFor: (unit: RoomUnit) => DraftItem,
+  hasPhoto?: (unitId: string) => boolean,
+) {
   let reviewed = 0;
   let unreviewed = 0;
   let flagged = 0;
@@ -146,7 +150,7 @@ export function computeChecklistCounts(units: RoomUnit[], itemFor: (unit: RoomUn
     if (isUnitFlagged(item)) flagged += 1;
     if (isUnitMissingRemarks(item)) missingRemarks += 1;
     if (isUnitIncomplete(item)) incomplete += 1;
-    if (item.photoKey) withPhoto += 1;
+    if (hasPhoto?.(unit.id) ?? Boolean(item.photoKey)) withPhoto += 1;
   }
 
   return {
