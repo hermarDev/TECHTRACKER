@@ -60,7 +60,6 @@ type LinkedRecord =
   | { kind: "attendance"; record: AttendanceRecord }
   | { kind: "task"; task: TaskRecord; assignment: TaskAssignment };
 
-const RESOLVED_STATUSES = ["APPROVED", "UPHELD", "DISMISSED"] as const;
 const RULING_LABELS = { APPROVED: "Approve", DISMISSED: "Reject" } as const;
 type RulingStatus = keyof typeof RULING_LABELS;
 
@@ -72,62 +71,14 @@ async function fetchEscalationPage(status: string, sourceType: string, page: num
   return { rows: body.data ?? [], total: body.total ?? 0 };
 }
 
-async function fetchAllResolved(sourceType: string): Promise<EscalationRow[]> {
-  const results = await Promise.all(RESOLVED_STATUSES.map(async (status) => {
-    const firstPage = await fetchEscalationPage(status, sourceType, 1, 50);
-    const pages = Math.ceil(firstPage.total / 50);
-    const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, index) =>
-      fetchEscalationPage(status, sourceType, index + 2, 50),
-    ));
-    return [...firstPage.rows, ...rest.flatMap((page) => page.rows)];
-  }));
-  return results.flat().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-}
-
-async function fetchAttendanceRecord(row: EscalationRow, signal: AbortSignal): Promise<LinkedRecord | null> {
-  const params = new URLSearchParams({ page: "1", pageSize: "50" });
-  const query = row.student.studentIdNo || row.student.fullName;
-  if (query) params.set("search", query);
-  const response = await fetch(`/api/attendance?${params}`, { cache: "no-store", signal });
-  const body = (await response.json().catch(() => ({}))) as { items?: AttendanceRecord[]; total?: number; error?: string };
-  if (!response.ok) throw new Error(body.error ?? "The linked attendance record could not be loaded.");
-  let record = body.items?.find((item) => item.id === row.sourceId);
-  const pages = Math.ceil((body.total ?? 0) / 50);
-  for (let page = 2; !record && page <= pages; page += 1) {
-    const nextParams = new URLSearchParams({ page: String(page), pageSize: "50", search: query });
-    const nextResponse = await fetch(`/api/attendance?${nextParams}`, { cache: "no-store", signal });
-    const nextBody = (await nextResponse.json().catch(() => ({}))) as { items?: AttendanceRecord[]; error?: string };
-    if (!nextResponse.ok) throw new Error(nextBody.error ?? "The linked attendance record could not be loaded.");
-    record = nextBody.items?.find((item) => item.id === row.sourceId);
-  }
-  return record ? { kind: "attendance", record } : null;
-}
-
-async function fetchTaskRecord(row: EscalationRow, signal: AbortSignal): Promise<LinkedRecord | null> {
-  const firstParams = new URLSearchParams({ page: "1", pageSize: "50" });
-  const firstResponse = await fetch(`/api/tasks?${firstParams}`, { cache: "no-store", signal });
-  const firstBody = (await firstResponse.json().catch(() => ({}))) as {
-    items?: { id: string; assignments?: { id: string }[] }[];
-    total?: number;
-    error?: string;
-  };
-  if (!firstResponse.ok) throw new Error(firstBody.error ?? "The linked task record could not be loaded.");
-  const pages = Math.ceil((firstBody.total ?? 0) / 50);
-  const remaining = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, async (_, index) => {
-    const params = new URLSearchParams({ page: String(index + 2), pageSize: "50" });
-    const response = await fetch(`/api/tasks?${params}`, { cache: "no-store", signal });
-    const body = (await response.json().catch(() => ({}))) as { items?: { id: string; assignments?: { id: string }[] }[]; error?: string };
-    if (!response.ok) throw new Error(body.error ?? "The linked task record could not be loaded.");
-    return body.items ?? [];
-  }));
-  const taskStub = [firstBody.items ?? [], ...remaining].flat().find((task) => task.assignments?.some((assignment) => assignment.id === row.sourceId));
-  if (!taskStub) return null;
-
-  const response = await fetch(`/api/tasks/${encodeURIComponent(taskStub.id)}`, { cache: "no-store", signal });
-  const body = (await response.json().catch(() => ({}))) as { task?: TaskRecord; error?: string };
-  if (!response.ok || !body.task) throw new Error(body.error ?? "The linked task detail could not be loaded.");
-  const assignment = body.task.assignments.find((item) => item.id === row.sourceId);
-  return assignment ? { kind: "task", task: body.task, assignment } : null;
+async function fetchEscalationDetail(escalationId: string, signal: AbortSignal): Promise<LinkedRecord | null> {
+  const response = await fetch(`/api/superadmin/escalations/${encodeURIComponent(escalationId)}`, {
+    cache: "no-store",
+    signal,
+  });
+  const body = (await response.json().catch(() => ({}))) as { linkedRecord?: LinkedRecord | null; error?: string };
+  if (!response.ok) throw new Error(body.error ?? "The linked escalation detail could not be loaded.");
+  return body.linkedRecord ?? null;
 }
 
 export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
@@ -156,14 +107,7 @@ export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
     setLoading(true);
     setLoadError(null);
     try {
-      if (targetTab === "RESOLVED") {
-        const resolved = await fetchAllResolved(sourceFilter);
-        setRows(resolved);
-        setTotal(resolved.length);
-        setSelectedId((current) => current && resolved.some((row) => row.id === current) ? current : resolved[0]?.id ?? null);
-        return resolved;
-      }
-      const result = await fetchEscalationPage("OPEN", sourceFilter, targetPage, targetPageSize);
+      const result = await fetchEscalationPage(targetTab, sourceFilter, targetPage, targetPageSize);
       setRows(result.rows);
       setTotal(result.total);
       setSelectedId((current) => current && result.rows.some((row) => row.id === current) ? current : result.rows[0]?.id ?? null);
@@ -193,10 +137,7 @@ export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
   React.useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    const loadRecord = selected.sourceType === "ATTENDANCE"
-      ? fetchAttendanceRecord(selected, controller.signal)
-      : fetchTaskRecord(selected, controller.signal);
-    void loadRecord
+    void fetchEscalationDetail(selected.id, controller.signal)
       .then((record) => {
         if (!controller.signal.aborted) setLinkedRecordState({ id: selected.id, record, error: null });
       })
@@ -261,9 +202,7 @@ export function EscalationsPanel({ onMutate }: { onMutate?: () => void }) {
     }
   };
 
-  const visibleRows = tab === "RESOLVED"
-    ? rows.slice((page - 1) * pageSize, page * pageSize)
-    : rows;
+  const visibleRows = rows;
   const displayedTotal = tab === "RESOLVED" ? total : total;
   const detail = selected && (
     <CaseDetail

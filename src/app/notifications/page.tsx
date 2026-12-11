@@ -25,9 +25,13 @@ type Notification = {
   isRead: boolean;
   createdAt: string;
 };
-type NotificationPageResult =
-  | { kind: "category"; data: Notification[]; unread: number; allTotal: number }
-  | { kind: "page"; data: Notification[]; page: number; pageSize: number; total: number; unread: number };
+type NotificationPageResult = {
+  data: Notification[];
+  page: number;
+  pageSize: number;
+  total: number;
+  unread: number;
+};
 
 const NOTIFICATION_FILTERS = [
   ["ALL", "All"],
@@ -76,15 +80,6 @@ function safeInternalHref(value: string | null): string | null {
   }
 }
 
-function filterNotifications(rows: Notification[], filter: NotificationFilter): Notification[] {
-  if (filter === "ATTENDANCE") return rows.filter((notification) => notification.type === "ATTENDANCE");
-  if (filter === "TASKS") return rows.filter((notification) => notification.type === "ASSIGNMENT" || notification.type === "TASK_REVIEW");
-  if (filter === "INSPECTIONS") return rows.filter((notification) => notification.type === "INSPECTION");
-  if (filter === "ESCALATION") return rows.filter((notification) => notification.type === "ESCALATION");
-  if (filter === "SYSTEM") return rows.filter((notification) => notification.type === "SYSTEM_ALERT");
-  return rows;
-}
-
 function useManilaTodayKey(): string {
   return React.useSyncExternalStore(
     React.useCallback((onChange) => {
@@ -126,14 +121,13 @@ function NotificationsContent() {
   const error = localError ?? sessionError;
   const [busy, setBusy] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(true);
-  const [allNotifications, setAllNotifications] = React.useState<Notification[] | null>(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
 
   if (previousFilter !== notificationFilter) {
     setPreviousFilter(notificationFilter);
     setPage(1);
     setError(null);
-    setIsLoading(!isCategoryFilter(notificationFilter) || allNotifications === null);
+    setIsLoading(true);
   }
 
   function changeFilter(filter: NotificationFilter) {
@@ -155,41 +149,18 @@ function NotificationsContent() {
     async (targetPage: number, targetSize: number, filter: NotificationFilter, signal: AbortSignal) => {
       await Promise.resolve();
       if (signal.aborted) return null;
-      const fetchPage = async (pageNumber: number, pageSize: number, unreadOnly = false) => {
-        const params = new URLSearchParams({ page: String(pageNumber), pageSize: String(pageSize) });
-        if (unreadOnly) params.set("unreadOnly", "true");
-        const res = await fetch("/api/notifications?" + params.toString(), { signal });
-        if (res.status === 401) {
-          router.replace("/login?session=inactive");
-          throw new Error("Your session has expired.");
-        }
-        if (!res.ok) throw new Error("Notifications could not be loaded. Please retry.");
-        return await res.json() as {
-          data: Notification[];
-          page: number;
-          pageSize: number;
-          total: number;
-          unread: number;
-        };
-      };
-
-      if (isCategoryFilter(filter)) {
-        const firstPage = await fetchPage(1, 50);
-        let allRows = firstPage.data;
-        const pageCount = Math.ceil(firstPage.total / firstPage.pageSize);
-        for (let batchStart = 2; batchStart <= pageCount; batchStart += 4) {
-          const batchEnd = Math.min(batchStart + 3, pageCount);
-          const pages = await Promise.all(
-            Array.from({ length: batchEnd - batchStart + 1 }, (_, index) => fetchPage(batchStart + index, 50)),
-          );
-          allRows = allRows.concat(...pages.map((result) => result.data));
-        }
-        return { kind: "category", data: allRows, unread: firstPage.unread, allTotal: firstPage.total } satisfies NotificationPageResult;
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: String(targetSize) });
+      if (filter === "UNREAD") params.set("unreadOnly", "true");
+      else if (isCategoryFilter(filter)) params.set("category", filter);
+      const res = await fetch("/api/notifications?" + params.toString(), { signal });
+      if (res.status === 401) {
+        router.replace("/login?session=inactive");
+        throw new Error("Your session has expired.");
       }
-
-      const body = await fetchPage(targetPage, targetSize, filter === "UNREAD");
+      if (!res.ok) throw new Error("Notifications could not be loaded. Please retry.");
+      const body = (await res.json()) as NotificationPageResult;
       if (signal.aborted) return null;
-      return { kind: "page", ...body } satisfies NotificationPageResult;
+      return body;
     },
     [router],
   );
@@ -203,22 +174,17 @@ function NotificationsContent() {
 
   React.useEffect(() => {
     if (!user) return;
-    if (isCategoryFilter(notificationFilter) && allNotifications !== null) return;
     const controller = new AbortController();
     void fetchNotifications(page, pageSize, notificationFilter, controller.signal)
       .then((result) => {
         if (!result || controller.signal.aborted) return;
         setUnread(result.unread);
-        if (result.kind === "category") {
-          setAllNotifications(result.data);
-          setAllTotal(result.allTotal);
-        } else {
-          setRows(result.data);
-          setPage(result.page);
-          setPageSize(result.pageSize);
-          setTotal(result.total);
-          if (notificationFilter === "ALL") setAllTotal(result.total);
-        }
+        setRows(result.data);
+        setPage(result.page);
+        setPageSize(result.pageSize);
+        setTotal(result.total);
+        if (notificationFilter === "ALL") setAllTotal(result.total);
+        else setAllTotal((current) => (current === 0 ? result.total : current));
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -230,7 +196,7 @@ function NotificationsContent() {
         if (!controller.signal.aborted) setIsLoading(false);
       });
     return () => controller.abort();
-  }, [allNotifications, fetchNotifications, page, pageSize, notificationFilter, refreshKey, setUnread, user]);
+  }, [fetchNotifications, page, pageSize, notificationFilter, refreshKey, setUnread, user]);
 
   const markRead = async (ids: string[], all = false) => {
     if (!all && ids.length === 0) return;
@@ -253,7 +219,6 @@ function NotificationsContent() {
       toast.success(
         body.markedRead === 1 ? "Notification marked as read." : `${body.markedRead ?? 0} notifications marked as read.`,
       );
-      setAllNotifications(null);
       setIsLoading(true);
       setRefreshKey((current) => current + 1);
     } catch {
@@ -281,13 +246,8 @@ function NotificationsContent() {
     );
   }
 
-  const categoryFiltered = allNotifications && isCategoryFilter(notificationFilter)
-    ? filterNotifications(allNotifications, notificationFilter)
-    : null;
-  const visible = categoryFiltered
-    ? categoryFiltered.slice((page - 1) * pageSize, page * pageSize)
-    : notificationFilter === "UNREAD" ? rows.filter((notification) => !notification.isRead) : rows;
-  const visibleTotal = categoryFiltered?.length ?? total;
+  const visible = notificationFilter === "UNREAD" ? rows.filter((notification) => !notification.isRead) : rows;
+  const visibleTotal = total;
   const [year, month, day] = (todayKey || "1970-01-01").split("-").map(Number);
   const yesterdayKey = new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10);
   const groupedVisible = [
@@ -423,11 +383,11 @@ function NotificationsContent() {
             page={page}
             pageSize={pageSize}
             total={visibleTotal}
-            onPageChange={(nextPage) => { setPage(nextPage); if (categoryFiltered === null) setIsLoading(true); }}
+            onPageChange={(nextPage) => { setPage(nextPage); setIsLoading(true); }}
             onPageSizeChange={(size) => {
               setPage(1);
               setPageSize(size);
-              if (categoryFiltered === null) setIsLoading(true);
+              setIsLoading(true);
             }}
           />
         </section>

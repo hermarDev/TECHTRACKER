@@ -149,12 +149,13 @@ export function useMessages() {
               conversation.type === "DIRECT" && conversation.members.some((member) => member.user?.id === studentId),
             );
           linkedConversation = findDirectConversation(body.conversations);
-          for (let page = 1; !linkedConversation && page <= Math.ceil(conversationTotal / 50); page += 1) {
-            const pageParams = new URLSearchParams({ page: String(page), pageSize: "50" });
-            const pageResponse = await fetch(`/api/messages?${pageParams}`);
-            if (!pageResponse.ok) throw new Error("Conversations could not be loaded.");
-            const pageBody = (await pageResponse.json()) as { conversations: Conversation[] };
-            linkedConversation = findDirectConversation(pageBody.conversations);
+          if (!linkedConversation) {
+            const lookupResponse = await fetch(
+              `/api/messages?studentId=${encodeURIComponent(studentId)}`,
+            );
+            if (!lookupResponse.ok) throw new Error("Conversations could not be loaded.");
+            const lookupBody = (await lookupResponse.json()) as { conversation?: Conversation | null };
+            linkedConversation = lookupBody.conversation ?? undefined;
           }
           handledStudentDeepLinkRef.current = true;
           if (linkedConversation) {
@@ -352,7 +353,11 @@ export function useMessages() {
           attachmentSize: uploaded?.size ?? null,
         }),
       });
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as {
+        error?: string;
+        message?: ConversationMessage;
+        conversation?: Conversation;
+      };
       if (!res.ok) {
         toast.error(payload.error ?? "Message could not be sent.");
         return;
@@ -360,8 +365,36 @@ export function useMessages() {
       toast.success("Message sent.");
       composer.clearDraft();
       setAttachment(null);
-      await load();
-      await refreshThread(selected.id);
+      const sentMessage = payload.message;
+      if (sentMessage) {
+        setThreadHistoryById((current) => {
+          const existing = current[selected.id];
+          return {
+            ...current,
+            [selected.id]: {
+              messages: mergeThreadMessages(existing?.messages ?? [], [sentMessage]),
+              hasMore: existing?.hasMore ?? false,
+              nextCursor: existing?.nextCursor ?? null,
+            },
+          };
+        });
+        setConversations((current) => {
+          const updated = current.map((conv) =>
+            conv.id === selected.id
+              ? {
+                  ...conv,
+                  updatedAt: sentMessage.createdAt,
+                  messages: [sentMessage],
+                }
+              : conv,
+          );
+          const target = updated.find((conv) => conv.id === selected.id);
+          return target ? [target, ...updated.filter((conv) => conv.id !== selected.id)] : updated;
+        });
+      } else {
+        await load();
+        await refreshThread(selected.id);
+      }
     } catch {
       toast.error("Message could not be sent. Check your connection and retry.");
     } finally {

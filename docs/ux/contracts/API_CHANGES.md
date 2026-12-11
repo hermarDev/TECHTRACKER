@@ -329,3 +329,11 @@ additive integer `*Minutes` fields:
 - A supplied `photoKey` must refer to existing JPEG, PNG, or WebP Evidence
   uploaded by the inspector. The API rejects missing or invalid Evidence with
   `400`. Image type is verified from the stored bytes.
+
+## Performance & Bounded Payloads (Issue #51)
+
+- `GET /api/notifications`: accepts `category` (`ALL`, `ATTENDANCE`, `TASKS`, `INSPECTIONS`, `ESCALATION`, `SYSTEM`) filtered in SQL, accepts `pageSize=5`, and returns exact integer `totalPages`.
+- `GET /api/superadmin/escalations`: accepts `status=RESOLVED` (`APPROVED`, `UPHELD`, `DISMISSED`). `GET /api/superadmin/escalations/:id` returns `{ escalation, linkedRecord }` for the Technical Head.
+- `GET /api/messages`: inbox list returns the latest message (`rn = 1`) per conversation; `GET /api/messages?studentId=...` returns `{ conversation }` for direct conversation lookup.
+- `GET /api/inspections`: list rows return `itemCounts` (`{ total, functioning, maintenance, repair, photos }`) instead of full `items` arrays (`GET /api/inspections/:id` continues returning full `items`).
+- `GET /api/files/*key`: streams Evidence via `ReaderStream` with `ETag`, `Cache-Control: private, max-age=300`, and `304 Not Modified` support for `If-None-Match`.

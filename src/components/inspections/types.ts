@@ -171,22 +171,40 @@ export type FindingsSummary = {
   breakdown: string | null;
 };
 
+export type InspectionItemCounts = {
+  total: number;
+  functioning: number;
+  maintenance: number;
+  repair: number;
+  photos: number;
+};
+
 export function summarizeInspectionFindings(
-  items: ReadonlyArray<{ condition: string; photoKey?: string | null }>,
+  input: ReadonlyArray<{ condition: string; photoKey?: string | null }> | InspectionItemCounts,
 ): FindingsSummary {
+  let total = 0;
   let functioning = 0;
   let maintenance = 0;
   let repair = 0;
   let photos = 0;
 
-  for (const item of items) {
-    if (item.condition === "NEEDS_REPAIR") repair += 1;
-    else if (item.condition === "NEEDS_MAINTENANCE") maintenance += 1;
-    else functioning += 1;
-    if (item.photoKey) photos += 1;
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (item.condition === "NEEDS_REPAIR") repair += 1;
+      else if (item.condition === "NEEDS_MAINTENANCE") maintenance += 1;
+      else functioning += 1;
+      if (item.photoKey) photos += 1;
+    }
+    total = input.length;
+  } else {
+    const counts = input as InspectionItemCounts;
+    total = counts.total;
+    functioning = counts.functioning;
+    maintenance = counts.maintenance;
+    repair = counts.repair;
+    photos = counts.photos;
   }
 
-  const total = items.length;
   const flagged = maintenance + repair;
   const headline =
     total === 0

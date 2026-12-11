@@ -100,17 +100,21 @@ export default function RoomChecklistPage() {
     setRoomError(null);
     setIsLoading(true);
     try {
-      const roomsRes = await fetch("/api/inspections/rooms");
-      if (roomsRes.status === 401) {
+      const roomRes = await fetch(`/api/inspections/rooms/${encodeURIComponent(roomId)}`);
+      if (roomRes.status === 401) {
         router.replace("/login?session=inactive");
         return;
       }
-      if (!roomsRes.ok) {
-        setRoomError("Laboratory rooms could not be loaded. Please retry.");
+      if (roomRes.status === 404 || roomRes.status === 403) {
+        setRoom(null);
         return;
       }
-      const body = (await roomsRes.json()) as { rooms: Room[] };
-      setRoom(body.rooms.find((r) => r.id === roomId) ?? null);
+      if (!roomRes.ok) {
+        setRoomError("Laboratory room could not be loaded. Please retry.");
+        return;
+      }
+      const body = (await roomRes.json()) as { room?: Room | null };
+      setRoom(body.room ?? null);
     } catch {
       setRoomError(
         "TechTracker could not reach the server. Check your connection and retry."

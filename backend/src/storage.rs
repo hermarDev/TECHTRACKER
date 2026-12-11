@@ -1,7 +1,10 @@
 use crate::error::AppError;
 use axum::extract::multipart::Field;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use tokio::fs;
+use tokio::sync::OnceCell;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 
@@ -20,6 +23,13 @@ pub struct PreparedUpload {
 pub struct StoredEvidence {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
+}
+
+pub struct OpenedEvidence {
+    pub file: fs::File,
+    pub mime: &'static str,
+    pub len: u64,
+    pub etag: String,
 }
 
 /// Tracks written upload keys and deletes orphan files unless committed.
@@ -82,11 +92,15 @@ impl Drop for UploadGuard {
 #[derive(Clone, Debug)]
 pub struct EvidenceStorage {
     root: PathBuf,
+    canonical_root: Arc<OnceCell<PathBuf>>,
 }
 
 impl EvidenceStorage {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            canonical_root: Arc::new(OnceCell::new()),
+        }
     }
 
     pub fn prepare_bytes(
@@ -172,24 +186,58 @@ impl EvidenceStorage {
         Ok(guard)
     }
 
-    pub async fn read(&self, key: &str) -> Result<StoredEvidence, AppError> {
+    async fn canonical_root(&self) -> Result<&PathBuf, AppError> {
+        self.canonical_root
+            .get_or_try_init(|| async {
+                fs::canonicalize(&self.root)
+                    .await
+                    .map_err(|_| AppError::NotFound)
+            })
+            .await
+    }
+
+    async fn resolve_safe_path(&self, key: &str) -> Result<PathBuf, AppError> {
         if !is_safe_key(key) {
             return Err(AppError::BadRequest("Invalid file key.".into()));
         }
+        let canonical_root = self.canonical_root().await?;
         let path = self.root.join(key);
-        let canonical_root = fs::canonicalize(&self.root)
-            .await
-            .map_err(|_| AppError::NotFound)?;
         let real = fs::canonicalize(&path)
             .await
             .map_err(|_| AppError::NotFound)?;
-        if !real.starts_with(&canonical_root) {
+        if !real.starts_with(canonical_root) {
             return Err(AppError::Forbidden);
         }
+        Ok(real)
+    }
+
+    pub async fn read(&self, key: &str) -> Result<StoredEvidence, AppError> {
+        let real = self.resolve_safe_path(key).await?;
         let bytes = fs::read(&real).await.map_err(|_| AppError::NotFound)?;
         Ok(StoredEvidence {
             bytes,
             mime: mime_from_extension(key),
+        })
+    }
+
+    pub async fn open(&self, key: &str) -> Result<OpenedEvidence, AppError> {
+        let real = self.resolve_safe_path(key).await?;
+        let file = fs::File::open(&real)
+            .await
+            .map_err(|_| AppError::NotFound)?;
+        let meta = file.metadata().await.map_err(|_| AppError::NotFound)?;
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let etag = format!("\"{:x}-{:x}\"", meta.len(), modified_nanos);
+        Ok(OpenedEvidence {
+            file,
+            mime: mime_from_extension(key),
+            len: meta.len(),
+            etag,
         })
     }
 
