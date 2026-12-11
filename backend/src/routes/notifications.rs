@@ -64,7 +64,7 @@ pub(super) async fn list(
     auth: AuthUser,
     Query(q): Query<NotifQuery>,
 ) -> Result<Json<serde_json::Value>> {
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let unread_only = q.unread_only.unwrap_or(false);
     let category_types = notification_category_types(q.category.as_deref())?;
 

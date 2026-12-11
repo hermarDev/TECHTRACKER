@@ -2,7 +2,9 @@ use crate::audit::write_audit_log;
 use crate::error::{AppError, Result};
 use crate::messaging::{insert_message, MessageInput};
 use crate::middleware::AuthUser;
-use crate::scope::{CONVERSATION_ACCESS_PREDICATE, CONVERSATION_MEMBER_CANDIDATES};
+use crate::scope::{
+    has_conversation_access, CONVERSATION_ACCESS_PREDICATE, CONVERSATION_MEMBER_CANDIDATES,
+};
 use crate::state::AppState;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -54,21 +56,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/messages/contacts", get(contacts))
         .route("/api/messages", get(list).post(create_or_send))
         .route("/api/messages/:conversation_id", post(send_to_conv))
-}
-
-async fn has_conversation_access(
-    db: &sqlx::PgPool,
-    conversation_id: &str,
-    user_id: &str,
-) -> Result<bool> {
-    let query = format!(
-        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$2 WHERE c.conversation_id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
-    );
-    Ok(sqlx::query_scalar(&query)
-        .bind(conversation_id)
-        .bind(user_id)
-        .fetch_one(db)
-        .await?)
 }
 
 const MAX_MESSAGE_BODY_CHARS: usize = 4000;
@@ -779,7 +766,7 @@ mod tests {
         assert!(predicate.contains("u.\"batchId\"=c.\"batchId\""));
         assert!(predicate.contains("u.role::text='STUDENT' AND c.type::text='BATCH'"));
         assert!(predicate.contains("ConversationMember"));
-        assert!(predicate.contains("u.role::text<>'STUDENT' OR c.type::text<>'BATCH'"));
+        assert!(predicate.contains("b.technical_staff_id=u.user_id"));
     }
 
     #[test]

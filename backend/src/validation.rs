@@ -1,3 +1,4 @@
+use crate::error::{AppError, Result as AppResult};
 use serde::Deserialize;
 use validator::{Validate, ValidationError};
 
@@ -58,14 +59,19 @@ pub(crate) fn like_pattern(value: &str) -> String {
     )
 }
 
-pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
+pub(crate) fn normalize_pagination(
+    page: Option<i64>,
+    page_size: Option<i64>,
+) -> AppResult<(i64, i64, i64)> {
     let page = page.unwrap_or(1).max(1);
     let mut ps = page_size.unwrap_or(15);
     if ![5, 15, 25, 50].contains(&ps) {
         ps = 15;
     }
-    let skip = (page - 1) * ps;
-    (page, ps, skip)
+    let skip = (page - 1)
+        .checked_mul(ps)
+        .ok_or_else(|| AppError::BadRequest("Invalid pagination params".into()))?;
+    Ok((page, ps, skip))
 }
 
 pub(crate) fn total_pages(total: i64, page_size: i64) -> i64 {
@@ -73,5 +79,16 @@ pub(crate) fn total_pages(total: i64, page_size: i64) -> i64 {
         0
     } else {
         (total + page_size - 1) / page_size
+    }
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    #[test]
+    fn extreme_page_returns_bad_request() {
+        assert!(matches!(
+            super::normalize_pagination(Some(i64::MAX), Some(50)),
+            Err(super::AppError::BadRequest(_))
+        ));
     }
 }

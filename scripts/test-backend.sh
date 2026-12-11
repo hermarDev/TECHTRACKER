@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ ${1-} == --include-ignored ]]; then
-  set -- -- "$@"
+cargo_args=()
+test_args=()
+forward_test_args=false
+has_ignore_option=false
+for arg in "$@"; do
+  if [[ "$arg" == -- ]]; then
+    forward_test_args=true
+  elif [[ "$arg" == --include-ignored || "$arg" == --ignored ]]; then
+    has_ignore_option=true
+    test_args+=("$arg")
+  elif "$forward_test_args"; then
+    test_args+=("$arg")
+  else
+    cargo_args+=("$arg")
+  fi
+done
+if ! "$has_ignore_option"; then
+  test_args+=(--include-ignored)
 fi
 
 if ! docker compose exec -T db pg_isready >/dev/null 2>&1; then
@@ -42,4 +58,4 @@ PY
 
 DATABASE_URL="$TEST_DB_URL" npx prisma db push --skip-generate
 DATABASE_URL="$TEST_DB_URL" npm run db:post-push
-(cd backend && DATABASE_URL="$TEST_DB_URL" cargo test "$@")
+(cd backend && DATABASE_URL="$TEST_DB_URL" cargo test "${cargo_args[@]}" -- "${test_args[@]}")

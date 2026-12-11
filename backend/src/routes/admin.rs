@@ -1,5 +1,6 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::fetch_batch_staff_for_share;
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -243,7 +244,7 @@ async fn reports(
 ) -> Result<Response> {
     let scope = auth.scope()?;
     scope.require_staff()?;
-    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let kind = q.report_type.clone();
     let fmt = q
         .format
@@ -585,7 +586,7 @@ async fn students_list(
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     scope.require_staff()?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let mut count_query = QueryBuilder::new(
         "SELECT COUNT(*) AS c FROM \"User\" u LEFT JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.role::text='STUDENT'",
     );
@@ -691,19 +692,6 @@ async fn sync_student_batch_conversation(
             .await?;
     }
     Ok(())
-}
-
-async fn fetch_batch_staff_for_share(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    batch_id: &str,
-) -> Result<Option<String>> {
-    sqlx::query_scalar::<_, Option<String>>(
-        "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1 FOR SHARE",
-    )
-    .bind(batch_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AppError::NotFound)
 }
 
 async fn students_patch(
@@ -1123,7 +1111,7 @@ async fn batches_list(
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     scope.require_staff()?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let mut count_query = QueryBuilder::new("SELECT COUNT(*) AS c FROM \"Batch\" WHERE TRUE");
     let mut data_query = QueryBuilder::new("SELECT batch_id AS id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE TRUE");
     if let Some(search) = q.search.as_deref().filter(|s| !s.is_empty()) {
@@ -1885,52 +1873,73 @@ async fn batches_patch(
         }
     }
     if let Some((schedule_id, label, start_time, end_time, grace_minutes)) = &validated_schedule {
-        if let Some(target_schedule_id) = schedule_id {
-            let res = sqlx::query(
-                "UPDATE \"Schedule\" SET label=COALESCE($1, label),\"startTime\"=$2,\"endTime\"=$3,\"graceMinutes\"=COALESCE($4, \"graceMinutes\") WHERE schedule_id=$5 AND \"batchId\"=$6",
+        let existing_schedule_id = if let Some(target_schedule_id) = schedule_id {
+            Some(sqlx::query_scalar::<_, String>(
+                r#"SELECT schedule_id FROM "Schedule" WHERE schedule_id=$1 AND "batchId"=$2 FOR UPDATE"#,
+            )
+            .bind(target_schedule_id)
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?)
+        } else {
+            sqlx::query_scalar(
+                r#"SELECT schedule_id FROM "Schedule" WHERE "batchId"=$1
+                   ORDER BY "isActive" DESC, "createdAt" ASC LIMIT 1 FOR UPDATE"#,
+            )
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?
+        };
+        if let Some(existing_id) = existing_schedule_id {
+            // Capture legacy Duty Shifts while the Batch and Schedule locked above still have the old window.
+            sqlx::query(
+                r#"UPDATE "AttendanceLog" a
+                   SET "scheduleStartTime"=s."startTime", "scheduleEndTime"=s."endTime",
+                       "scheduleGraceMinutes"=s."graceMinutes"
+                   FROM "Schedule" s WHERE a."scheduleId"=$1 AND s.schedule_id=$1
+                     AND a."scheduleStartTime" IS NULL AND a."scheduleEndTime" IS NULL
+                     AND a."scheduleGraceMinutes" IS NULL"#,
+            )
+            .bind(&existing_id)
+            .execute(&mut *tx)
+            .await?;
+            if sqlx::query_scalar::<_, bool>(
+                r#"SELECT EXISTS (
+                    SELECT 1 FROM "AttendanceLog" WHERE "scheduleId"=$1
+                    AND ("scheduleStartTime" IS NULL OR "scheduleEndTime" IS NULL OR "scheduleGraceMinutes" IS NULL)
+                )"#,
+            )
+            .bind(&existing_id)
+            .fetch_one(&mut *tx)
+            .await?
+            {
+                return Err(AppError::Conflict("Incomplete attendance Schedule snapshot.".into()));
+            }
+            sqlx::query(
+                r#"UPDATE "Schedule" SET label=COALESCE($1, label),"startTime"=$2,"endTime"=$3,
+                   "graceMinutes"=COALESCE($4, "graceMinutes") WHERE schedule_id=$5"#,
             )
             .bind(label.as_deref())
             .bind(start_time)
             .bind(end_time)
             .bind(*grace_minutes)
-            .bind(target_schedule_id)
-            .bind(&id)
+            .bind(existing_id)
             .execute(&mut *tx)
             .await?;
-            if res.rows_affected() == 0 {
-                return Err(AppError::NotFound);
-            }
         } else {
-            let existing_schedule_id: Option<String> = sqlx::query_scalar(
-                "SELECT schedule_id FROM \"Schedule\" WHERE \"batchId\"=$1 ORDER BY \"isActive\" DESC, \"createdAt\" ASC LIMIT 1 FOR UPDATE",
+            sqlx::query(
+                r#"INSERT INTO "Schedule" (schedule_id,"batchId",label,"startTime","endTime","graceMinutes","isActive","createdAt")
+                   VALUES ($1,$2,$3,$4,$5,$6,true,NOW())"#,
             )
+            .bind(uuid::Uuid::new_v4().to_string())
             .bind(&id)
-            .fetch_optional(&mut *tx)
+            .bind(label.as_deref().unwrap_or("Regular Shift"))
+            .bind(start_time)
+            .bind(end_time)
+            .bind(grace_minutes.unwrap_or(15))
+            .execute(&mut *tx)
             .await?;
-            if let Some(existing_id) = existing_schedule_id {
-                sqlx::query(
-                    "UPDATE \"Schedule\" SET label=COALESCE($1, label),\"startTime\"=$2,\"endTime\"=$3,\"graceMinutes\"=COALESCE($4, \"graceMinutes\") WHERE schedule_id=$5",
-                )
-                .bind(label.as_deref())
-                .bind(start_time)
-                .bind(end_time)
-                .bind(*grace_minutes)
-                .bind(&existing_id)
-                .execute(&mut *tx)
-                .await?;
-            } else {
-                sqlx::query(
-                    "INSERT INTO \"Schedule\" (schedule_id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\",\"isActive\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,true,NOW())",
-                )
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(&id)
-                .bind(label.as_deref().unwrap_or("Regular Shift"))
-                .bind(start_time)
-                .bind(end_time)
-                .bind(grace_minutes.unwrap_or(15))
-                .execute(&mut *tx)
-                .await?;
-            }
         }
         sqlx::query("UPDATE \"Batch\" SET \"updatedAt\"=NOW() WHERE batch_id=$1")
             .bind(&id)

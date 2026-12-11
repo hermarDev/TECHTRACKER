@@ -38,9 +38,9 @@ fn auth_user(sub: &str, role: &str, batch_id: Option<&str>) -> AuthUser {
 
 #[test]
 fn pagination_allows_page_size_5_and_computes_exact_integer_total_pages() {
-    assert_eq!(normalize_pagination(Some(1), Some(5)), (1, 5, 0));
-    assert_eq!(normalize_pagination(Some(3), Some(5)), (3, 5, 10));
-    assert_eq!(normalize_pagination(Some(1), Some(7)), (1, 15, 0));
+    assert_eq!(normalize_pagination(Some(1), Some(5)).unwrap(), (1, 5, 0));
+    assert_eq!(normalize_pagination(Some(3), Some(5)).unwrap(), (3, 5, 10));
+    assert_eq!(normalize_pagination(Some(1), Some(7)).unwrap(), (1, 15, 0));
     assert_eq!(total_pages(0, 5), 0);
     assert_eq!(total_pages(5, 5), 1);
     assert_eq!(total_pages(6, 5), 2);
