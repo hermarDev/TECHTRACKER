@@ -779,11 +779,12 @@ async fn review(
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     scope.require_staff()?;
+    let mut tx = state.db.begin().await?;
     let insp = sqlx::query(
-        "SELECT i.status::text, r.\"assignedAdminId\" FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id=i.\"roomId\" WHERE i.inspection_id=$1",
+        "SELECT i.status::text, r.\"assignedAdminId\" FROM \"Inspection\" i JOIN \"LabRoom\" r ON r.lab_room_id=i.\"roomId\" WHERE i.inspection_id=$1 FOR UPDATE OF i FOR SHARE OF r",
     )
     .bind(&id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
     let status: String = insp.try_get("status")?;
@@ -797,34 +798,31 @@ async fn review(
         ));
     }
     let updated_rows = sqlx::query("UPDATE \"Inspection\" SET status='REVIEWED',\"reviewedById\"=$1,\"reviewedAt\"=NOW() WHERE inspection_id=$2 AND status='SUBMITTED'")
-        .bind(&auth.0.sub).bind(&id).execute(&state.db).await?;
+        .bind(&auth.0.sub).bind(&id).execute(&mut *tx).await?;
     if updated_rows.rows_affected() == 0 {
         return Err(AppError::Conflict(
             "This inspection has already been reviewed.".into(),
         ));
     }
-    crate::audit::log_audit_failure(
-        write_audit_log(
-            &state,
-            Some(&auth.0.sub),
-            "INSPECTION_REVIEWED",
-            "Inspection",
-            &id,
-            json!({"status": "REVIEWED", "reviewedBy": auth.0.sub}),
-        )
-        .await,
-        "review inspection",
-    );
-    let updated = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&id).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(&id).fetch_all(&state.db).await?;
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "INSPECTION_REVIEWED",
+        "Inspection",
+        &id,
+        json!({"status": "REVIEWED", "reviewedBy": auth.0.sub}),
+    )
+    .await?;
+    let updated = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"reviewedById\",\"reviewedAt\"::timestamptz,\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&id).fetch_one(&mut *tx).await?;
+    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(&id).fetch_all(&mut *tx).await?;
     let items_json = items
         .iter()
         .map(inspection_item_json)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let room_id: String = updated.try_get("roomId")?;
     let room = sqlx::query("SELECT lab_room_id AS id,name,building,capacity,\"isActive\",\"assignedAdminId\",\"assignedStudentId\",\"createdAt\"::timestamptz FROM \"LabRoom\" WHERE lab_room_id=$1")
-        .bind(&room_id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"inspection": {
+        .bind(&room_id).fetch_one(&mut *tx).await?;
+    let receipt = json!({"inspection": {
         "id": updated.try_get::<String, _>("id")?,
         "roomId": updated.try_get::<String, _>("roomId")?,
         "inspectorId": updated.try_get::<String, _>("inspectorId")?,
@@ -844,11 +842,51 @@ async fn review(
             "assignedStudentId": room.try_get::<Option<String>,_>("assignedStudentId")?,
             "createdAt": room.try_get::<chrono::DateTime<Utc>,_>("createdAt")?.to_rfc3339(),
         },
-    }})))
+    }});
+    tx.commit().await?;
+    Ok(Json(receipt))
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn inspection_review_rolls_back_when_audit_insert_fails() {
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "User" (LIKE "User" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "LabRoom" (LIKE "LabRoom" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "Inspection" (LIKE "Inspection" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING DEFAULTS, CHECK (false));
+
+               INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "updatedAt")
+               VALUES ('staff', 'staff@test.local', 'hash', 'Staff', 'ADMIN', 'ACTIVE', NOW());
+               INSERT INTO "LabRoom" (lab_room_id, name, building, "assignedAdminId")
+               VALUES ('room', 'Lab Room', 'Building', 'staff');
+               INSERT INTO "Inspection" (inspection_id, "roomId", "inspectorId")
+               VALUES ('inspection', 'room', 'student');"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), "staff", "ADMIN").await;
+        let result = super::review(state, auth, axum::extract::Path("inspection".into())).await;
+        let unchanged: (bool, i64) = sqlx::query_as(
+            r#"SELECT (SELECT status = 'SUBMITTED' AND "reviewedById" IS NULL AND "reviewedAt" IS NULL
+                       FROM "Inspection"), (SELECT COUNT(*) FROM "AuditLog")"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            result,
+            Err(crate::error::AppError::Db(sqlx::Error::Database(error)))
+                if error.code().as_deref() == Some("23514")
+        ));
+        assert_eq!(unchanged, (true, 0));
+    }
+
     #[tokio::test]
     async fn inspection_pdf_rendered_on_blocking_pool_has_pdf_header() {
         let pdf = super::generate_inspection_pdf_async(Vec::new())

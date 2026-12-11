@@ -138,7 +138,7 @@ describe("audit fixes for admin and superadmin", () => {
     await completeSetup(student.email);
   });
 
-  it("rejects both favorable escalation rulings until the shift has Time-Out", async () => {
+  it("requires Time-Out for approval and reserves UPHELD for historical rulings", async () => {
     const coordinator = await user("escalation", { role: "ADMIN" });
     const assignedBatch = await batch("escalation", coordinator.id);
     const student = await user("open-shift", { batchId: assignedBatch.id });
@@ -154,20 +154,60 @@ describe("audit fixes for admin and superadmin", () => {
         studentId: student.id, summary: "Open shift", policyDetails: "Attendance review",
       },
     });
-    for (const status of ["APPROVED", "UPHELD"]) {
-      const response = await api("/api/superadmin/escalations", superadminCookie, "PATCH", {
-        id: escalation.id, status, rulingNote: "Test ruling",
-      });
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: "Cannot approve an open shift without Time-Out." });
-    }
+    const openShift = await api("/api/superadmin/escalations", superadminCookie, "PATCH", {
+      id: escalation.id, status: "APPROVED", rulingNote: "Test ruling",
+    });
+    expect(openShift.status).toBe(400);
+    expect(await openShift.json()).toMatchObject({ error: "Cannot approve an open shift without Time-Out." });
+
+    const upheld = await api("/api/superadmin/escalations", superadminCookie, "PATCH", {
+      id: escalation.id, status: "UPHELD", rulingNote: "Test historical ruling",
+    });
+    expect(upheld.status).toBe(400);
+    expect(await upheld.json()).toMatchObject({ error: "Invalid escalation status" });
     expect(await db.escalationCase.findUnique({ where: { id: escalation.id } })).toMatchObject({ status: "OPEN" });
     expect(await db.attendanceLog.findUnique({ where: { id: log.id } })).toMatchObject({ creditedMinutes: 0, status: "ESCALATED" });
     await db.attendanceLog.update({ where: { id: log.id }, data: { timeOut: new Date("2026-11-01T11:00:00Z") } });
     const approved = await api("/api/superadmin/escalations", superadminCookie, "PATCH", {
-      id: escalation.id, status: "UPHELD", rulingNote: "Shift now complete",
+      id: escalation.id, status: "APPROVED", rulingNote: "Shift now complete",
     });
     expect(approved.status).toBe(200);
+  });
+
+  it("allows only a documented rejection when the source Duty Shift is missing", async () => {
+    const student = await user("missing-shift");
+    const escalation = await db.escalationCase.create({
+      data: {
+        sourceType: "ATTENDANCE", sourceId: randomUUID(), raisedById: student.id,
+        studentId: student.id, summary: "Missing Duty Shift", policyDetails: "Attendance review",
+      },
+    });
+    const patch = (status: string, rulingNote: string) => api(
+      "/api/superadmin/escalations", superadminCookie, "PATCH", { id: escalation.id, status, rulingNote },
+    );
+
+    const approval = await patch("APPROVED", "Approve the missing shift");
+    expect(approval.status).toBe(400);
+    expect(await approval.json()).toEqual({ error: "Source record missing" });
+    expect((await patch("DISMISSED", "   ")).status).toBe(400);
+    expect(await db.escalationCase.findUnique({ where: { id: escalation.id } })).toMatchObject({ status: "OPEN" });
+    expect(await db.notification.count({ where: { userId: student.id, type: "ESCALATION" } })).toBe(0);
+
+    const rejection = await patch("DISMISSED", "The source Duty Shift was deleted.");
+    expect(rejection.status).toBe(200);
+    expect(await rejection.json()).toMatchObject({ escalation: { id: escalation.id, status: "DISMISSED" } });
+    expect(await db.notification.count({ where: { userId: student.id, type: "ESCALATION" } })).toBe(1);
+    expect(await db.auditLog.count({ where: { entityId: escalation.id, action: "ESCALATION_RULED" } })).toBe(1);
+
+    const history = await db.escalationCase.create({
+      data: {
+        sourceType: "ATTENDANCE", sourceId: randomUUID(), raisedById: student.id,
+        studentId: student.id, summary: "Historical ruling", policyDetails: "Attendance review", status: "UPHELD",
+      },
+    });
+    const resolved = await api("/api/superadmin/escalations?status=UPHELD", superadminCookie);
+    expect(resolved.status).toBe(200);
+    expect((await resolved.json()).data).toContainEqual(expect.objectContaining({ id: history.id, status: "UPHELD" }));
   });
 
   it("paginates the unassigned directory while preserving default coordinator scope", async () => {
