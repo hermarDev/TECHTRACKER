@@ -517,7 +517,7 @@ export default function TasksPage() {
           )}
           <Link href="/inspections" className={buttonVariants({ variant: "outline", className: "min-h-11" })}>
             <ClipboardCheck className="size-4" aria-hidden="true" />
-            Go to Lab Audit
+            Go to Lab Inspection
           </Link>
         </>
       )}

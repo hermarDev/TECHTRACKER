@@ -135,7 +135,7 @@ export default function AttendancePage() {
     <AppShell
       user={{ id: user.id, fullName: user.fullName, email: user.email, role: user.role, studentIdNo: user.studentIdNo, section: user.section }}
       title="Attendance"
-      subtitle="Record duty and review previous sessions."
+      subtitle="Record duty and review previous Duty Shifts."
     >
       <div className="grid min-w-0 gap-6">
         <SmartDutyClock

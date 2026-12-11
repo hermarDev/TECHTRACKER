@@ -407,7 +407,7 @@ describe("C1 attendance photo integrity", () => {
     const reusedTimeInPhoto = await submit("TIME_OUT", timeInPhoto, attendanceId);
     expect(reusedTimeInPhoto.status).toBe(400);
     expect((await jsonBody(reusedTimeInPhoto)).error).toBe(
-      "This photo was already used for an earlier punch. Take a fresh photo."
+      "This photo was already used for an earlier Duty Shift. Take a fresh photo."
     );
 
     expect((await submit("TIME_OUT", timeOutPhoto, attendanceId)).status).toBe(200);

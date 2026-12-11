@@ -261,7 +261,7 @@ async fn create_self(
             }
             "attachments" => {
                 if field.file_name().is_none() {
-                    return Err(AppError::BadRequest("Attachment file is required.".into()));
+                    return Err(AppError::BadRequest("Evidence file is required.".into()));
                 }
                 collect_multipart_evidence(&mut field, &mut uploads, &mut too_many_attachments)
                     .await?;

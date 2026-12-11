@@ -229,7 +229,7 @@ function InspectionsContent() {
   return (
     <AppShell
       user={user}
-      title="Lab Audit"
+      title="Lab Inspection"
       subtitle="Room-by-unit condition audits — Functioning, Needs Maintenance, Needs Repair"
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">

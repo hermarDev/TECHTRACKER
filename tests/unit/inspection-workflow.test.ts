@@ -14,7 +14,7 @@ import {
   summarizeInspectionFindings,
 } from "@/components/inspections/types";
 
-describe("Lab Audit workflow helpers", () => {
+describe("Lab Inspection workflow helpers", () => {
   const units: RoomUnit[] = [
     { id: "u1", unitCode: "LAB1-WS-01", condition: "FUNCTIONING" },
     { id: "u2", unitCode: "LAB1-WS-02", condition: "NEEDS_MAINTENANCE" },

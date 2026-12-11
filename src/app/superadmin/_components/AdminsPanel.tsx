@@ -108,10 +108,10 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
     });
     setCreateBusy(false);
     if (!ok) {
-      setCreateError(body.error ?? "The admin account could not be created.");
+      setCreateError(body.error ?? "The Technical Staff account could not be created.");
       return;
     }
-    toast.success(`Admin account for ${createDraft.fullName.trim()} created.`);
+    toast.success(`Technical Staff account for ${createDraft.fullName.trim()} created.`);
     setCreateFieldErrors({ fullName: "", email: "", password: "" });
     setCreateOpen(false);
     setCreateDraft({ fullName: "", email: "", password: "", phone: "" });
@@ -141,10 +141,10 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
     });
     setEditBusy(false);
     if (!ok) {
-      setEditError(body.error ?? "The admin account could not be updated.");
+      setEditError(body.error ?? "The Technical Staff account could not be updated.");
       return;
     }
-    toast.success("Admin account details saved.");
+    toast.success("Technical Staff account details saved.");
     setEditFieldErrors({ fullName: "", email: "" });
     setEditing(null);
     void load(page, pageSize);
@@ -167,7 +167,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
   };
 
   const columns: ResponsiveTableColumn<AdminRow>[] = [
-    { key: "admin", header: "Admin", rowHeader: true, render: (admin) => (
+    { key: "admin", header: "Technical Staff", rowHeader: true, render: (admin) => (
       <Button
         type="button"
         variant="ghost"
@@ -212,7 +212,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 text-base font-semibold">
           <UserCog className="size-4 text-muted-foreground" />
-          Technical Staff (Admin) accounts
+          Technical Staff accounts
         </h2>
       </div>
 
@@ -223,7 +223,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           setSearch(value);
         }}
         searchPlaceholder="Search name or email"
-        searchLabel="Search admins by name or email"
+        searchLabel="Search Technical Staff by name or email"
         filters={(
           <Select
             items={[
@@ -237,7 +237,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               setStatusFilter(value === "ALL" ? "" : (value ?? ""));
             }}
           >
-            <SelectTrigger size="sm" className="min-h-11 w-full sm:w-36" aria-label="Filter admin status">
+            <SelectTrigger size="sm" className="min-h-11 w-full sm:w-36" aria-label="Filter Technical Staff status">
               <SelectValue placeholder="All statuses" />
             </SelectTrigger>
             <SelectContent>
@@ -250,14 +250,14 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
         actions={(
           <Button type="button" size="sm" className="min-h-11" onClick={() => setCreateOpen(true)}>
             <Plus className="size-4" />
-            New Admin
+            New Technical Staff
           </Button>
         )}
       />
 
       {loadError && rows.length > 0 && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
       {loading && rows.length === 0 ? (
-        <EmptyState kind="loading" title="Loading admin accounts" />
+        <EmptyState kind="loading" title="Loading Technical Staff accounts" />
       ) : loadError && rows.length === 0 ? (
         <EmptyState
           kind="error"
@@ -266,9 +266,9 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
           action={<Button type="button" variant="outline" className="min-h-11" onClick={() => void load(page, pageSize)}>Retry</Button>}
         />
       ) : rows.length === 0 ? (
-        <EmptyState kind={search || statusFilter ? "filtered" : "empty"} title={search || statusFilter ? "No admin accounts match these filters" : "No Technical Staff accounts"} />
+        <EmptyState kind={search || statusFilter ? "filtered" : "empty"} title={search || statusFilter ? "No Technical Staff accounts match these filters" : "No Technical Staff accounts"} />
       ) : (
-        <ResponsiveTable caption="Technical Staff admin accounts" rows={rows} columns={columns} getRowKey={(admin) => admin.id} />
+        <ResponsiveTable caption="Technical Staff accounts" rows={rows} columns={columns} getRowKey={(admin) => admin.id} />
       )}
       <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
         <DataTablePagination
@@ -288,7 +288,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Create admin account</DialogTitle>
+            <DialogTitle>Create Technical Staff account</DialogTitle>
             <DialogDescription>Technical Staff accounts sign in with the credentials defined here.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
@@ -334,7 +334,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
               </Button>
               <Button type="button" className="min-h-11" onClick={() => void createAdmin()} disabled={createBusy}>
                 <KeyRound className="size-4" />
-                {createBusy ? "Creating…" : "Create admin"}
+                {createBusy ? "Creating…" : "Create Technical Staff"}
               </Button>
             </div>
           </div>
@@ -344,7 +344,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Edit admin account</DialogTitle>
+            <DialogTitle>Edit Technical Staff account</DialogTitle>
             <DialogDescription>Status toggling is a separate action from the account list.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
@@ -450,7 +450,7 @@ export function AdminsPanel({ onMutate }: { onMutate?: () => void }) {
                 <dd><StatusBadge status={detail.status} /></dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-xs font-medium text-muted-foreground">Coordinated batches</dt>
+                <dt className="text-xs font-medium text-muted-foreground">Assigned batches</dt>
                 <dd className="tabular-ledger">{detail.coordinatedBatches}</dd>
               </div>
               <div className="min-w-0">

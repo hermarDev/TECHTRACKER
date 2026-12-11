@@ -295,7 +295,7 @@ async fn login(
             .into_response(),
         Ok(SignInOutcome::SuspendedOrDeactivated) => (
             StatusCode::FORBIDDEN,
-            Json(json!({"error": "This account is suspended or deactivated. Contact your Admin."})),
+            Json(json!({"error": "This account is suspended or deactivated. Contact your Technical Staff."})),
         )
             .into_response(),
         Err(error) => error.into_response(),

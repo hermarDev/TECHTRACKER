@@ -635,7 +635,7 @@ pub async fn create_self(
     }
     if config.require_self_task_evidence && uploads.is_empty() {
         return Err(AppError::BadRequest(
-            "At least one attachment is required for this task.".into(),
+            "At least one Evidence item is required for this task.".into(),
         ));
     }
 
@@ -934,7 +934,7 @@ pub async fn submittable_assignment(
 pub(crate) fn validate_attachment_count(count: usize) -> Result<()> {
     if count > MAX_TASK_ATTACHMENTS {
         return Err(AppError::BadRequest(
-            "Maximum of 5 attachments allowed per submission.".into(),
+            "Maximum of 5 Evidence items allowed per submission.".into(),
         ));
     }
     Ok(())
@@ -1162,7 +1162,7 @@ mod tests {
         assert!(matches!(
             validate_attachment_count(6),
             Err(AppError::BadRequest(message))
-                if message == "Maximum of 5 attachments allowed per submission."
+                if message == "Maximum of 5 Evidence items allowed per submission."
         ));
     }
 
@@ -2150,7 +2150,7 @@ mod tests {
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, vec![]).await,
             Err(AppError::BadRequest(message))
-                if message == "At least one attachment is required for this task."
+                if message == "At least one Evidence item is required for this task."
         ));
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, vec![pdf_attachment()]).await,
@@ -2166,7 +2166,7 @@ mod tests {
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, (0..6).map(|_| pdf_attachment()).collect()).await,
             Err(AppError::BadRequest(message))
-                if message == "Maximum of 5 attachments allowed per submission."
+                if message == "Maximum of 5 Evidence items allowed per submission."
         ));
         let logged = f
             .log_self(&storage, "Repair", &teammates, vec![pdf_attachment()])

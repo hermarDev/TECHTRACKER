@@ -318,10 +318,10 @@ export default function AdminTaskDetailPage() {
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
       <DialogContent className="max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Attachment Preview</DialogTitle>
+              <DialogTitle>Evidence Preview</DialogTitle>
             </DialogHeader>
             <div className="p-2">
-              <EvidencePreview fileKey={previewImage} alt="Submission attachment preview" />
+              <EvidencePreview fileKey={previewImage} alt="Submission evidence preview" />
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" className="min-h-11" onClick={() => setIsPreviewOpen(false)}>Close</Button>

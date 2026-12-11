@@ -414,7 +414,7 @@ test("Technical Staff screenshot", async ({ page }, testInfo) => {
 test("Technical Head Overview is the default, removed tabs stay absent, and Messages is blocked", async ({ page }) => {
   await loginAs(page, SUPERADMIN_EMAIL, "/superadmin");
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
-  const tabNames = ["Technical Staff", "Policies & Rules", "Escalations", "Audit Log", "Lab Rooms", "Live Duty"];
+  const tabNames = ["Technical Staff", "System Policy", "Escalations", "Audit Log", "Lab Rooms", "Live Duty"];
   if ((page.viewportSize()?.width ?? 1280) < 1024) {
     const panelSelect = page.getByRole("combobox", { name: "Choose Technical Head panel" });
     await expect(panelSelect).toBeVisible();

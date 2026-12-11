@@ -157,15 +157,15 @@ export function MessageThread({ messages, me }: MessageThreadProps) {
                         onClick={() =>
                           setPreviewImage({
                             src: `/api/files/${message.attachmentKey}`,
-                            name: message.attachmentName ?? "Image attachment",
+                            name: message.attachmentName ?? "Image evidence",
                           })
                         }
-                        aria-label={`Preview ${message.attachmentName ?? "image attachment"}`}
+                        aria-label={`Preview ${message.attachmentName ?? "image evidence"}`}
                         className="mt-2 block min-h-11 min-w-11 w-fit cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <img
                           src={`/api/files/${message.attachmentKey}`}
-                          alt={message.attachmentName ?? "Image attachment"}
+                          alt={message.attachmentName ?? "Image evidence"}
                           className="max-h-40 max-w-full rounded-lg border border-border object-cover"
                         />
                       </button>
@@ -178,7 +178,7 @@ export function MessageThread({ messages, me }: MessageThreadProps) {
                         className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
                       >
                         <Paperclip className="size-4" />
-                        <span className="max-w-48 truncate">{message.attachmentName ?? "Attachment"}</span>
+                        <span className="max-w-48 truncate">{message.attachmentName ?? "Evidence"}</span>
                         {message.attachmentSize != null && (
                           <span className="text-muted-foreground tabular-ledger">
                             {formatBytes(message.attachmentSize)}
@@ -196,7 +196,7 @@ export function MessageThread({ messages, me }: MessageThreadProps) {
             <div className="flex items-end gap-2 rounded-lg border border-input bg-background p-2">
               <label className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
                 <Paperclip className="size-4" />
-                <span className="sr-only">Attach file (≤ 5 MB)</span>
+                <span className="sr-only">Attach evidence (≤ 5 MB)</span>
                 <input
                   type="file"
                   className="sr-only"
@@ -243,7 +243,7 @@ export function MessageThread({ messages, me }: MessageThreadProps) {
                 className="mt-1 inline-flex min-h-11 min-w-11 items-center text-xs text-muted-foreground underline underline-offset-2"
                 onClick={() => setAttachment(null)}
               >
-                Remove selected attachment
+                Remove selected evidence
               </button>
             )}
             {composer.isDirty && (

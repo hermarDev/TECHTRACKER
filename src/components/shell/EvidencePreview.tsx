@@ -45,7 +45,7 @@ function EvidencePreviewContent({ cleanKey, alt }: { cleanKey: string; alt: stri
     return (
       <div className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-lg border border-border bg-muted/40 p-4 text-center">
         <FileText className="size-6 text-primary" aria-hidden="true" />
-        <p className="text-sm font-medium">PDF document attachment</p>
+        <p className="text-sm font-medium">PDF evidence</p>
         <a
           href={baseUrl}
           target="_blank"

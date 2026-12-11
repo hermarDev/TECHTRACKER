@@ -266,7 +266,7 @@ export default function AdminDashboardPage() {
             )}
         </DashboardDisclosure>
 
-        <DashboardDisclosure title="Live duty" description="Current session summary and students with an open duty session." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
+        <DashboardDisclosure title="Live duty" description="Current Duty Shift summary and students with an open Duty Shift." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
           {liveDutyError ? <EmptyState kind="error" title="Live duty is unavailable" description="The current summary could not be loaded." /> : !liveDuty ? <EmptyState kind="loading" title="Loading live duty" /> : (
             <>
               <dl className="mb-4 grid grid-cols-3 gap-3">
@@ -283,12 +283,12 @@ export default function AdminDashboardPage() {
                     </li>
                   ))}
                 </ul>
-              ) : <p className="text-sm text-muted-foreground">No students have an open duty session.</p>}
+              ) : <p className="text-sm text-muted-foreground">No students have an open Duty Shift.</p>}
             </>
           )}
         </DashboardDisclosure>
 
-        <DashboardDisclosure title="Program snapshot" description="Counts scoped to batches you coordinate">
+        <DashboardDisclosure title="Program snapshot" description="Counts scoped to your batches">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
             <KeyValue label="Duty time recorded" value={metrics.dutyMinutes != null ? formatMinutesHm(metrics.dutyMinutes) : metrics.dutyHours === null ? "—" : formatMinutesHm(hoursToMinutes(metrics.dutyHours))} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />
@@ -307,7 +307,7 @@ export default function AdminDashboardPage() {
           <Info aria-hidden="true" />
           <AlertTitle>Metrics scope</AlertTitle>
           <AlertDescription>
-            Figures cover the batches you coordinate. Operational Reports includes CSV and PDF exports.
+            Figures cover your batches. Operational Reports includes CSV and PDF exports.
           </AlertDescription>
         </Alert>
       </div>

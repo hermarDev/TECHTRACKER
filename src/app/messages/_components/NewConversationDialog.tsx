@@ -12,8 +12,8 @@ import type { Role } from "@/lib/types";
 import type { useMessages } from "./useMessages";
 
 function contactRoleLabel(role: Role): string {
-  if (role === "SUPERADMIN") return "SuperAdmin";
-  if (role === "ADMIN") return "Admin";
+  if (role === "SUPERADMIN") return "Technical Head";
+  if (role === "ADMIN") return "Technical Staff";
   return "Student";
 }
 

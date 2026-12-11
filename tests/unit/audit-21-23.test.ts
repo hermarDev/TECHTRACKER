@@ -15,13 +15,13 @@ const MORNING_SCHEDULE = {
 };
 
 describe("Issue #21: isWithinSchedule matches backend start + grace cutoff", () => {
-  it("accepts punches inside early grace and before start + grace", () => {
+  it("accepts Duty Shifts inside early grace and before start + grace", () => {
     expect(isWithinSchedule("2026-12-09T07:45:00+08:00", MORNING_SCHEDULE)).toBe(true);
     expect(isWithinSchedule("2026-12-09T08:00:00+08:00", MORNING_SCHEDULE)).toBe(true);
     expect(isWithinSchedule("2026-12-09T08:14:00+08:00", MORNING_SCHEDULE)).toBe(true);
   });
 
-  it("rejects punches at or after start + grace and before start - grace", () => {
+  it("rejects Duty Shifts at or after start + grace and before start - grace", () => {
     expect(isWithinSchedule("2026-12-09T07:44:00+08:00", MORNING_SCHEDULE)).toBe(false);
     expect(isWithinSchedule("2026-12-09T08:15:00+08:00", MORNING_SCHEDULE)).toBe(false);
     expect(isWithinSchedule("2026-12-09T10:00:00+08:00", MORNING_SCHEDULE)).toBe(false);
