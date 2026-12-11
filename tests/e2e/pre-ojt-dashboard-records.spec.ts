@@ -50,7 +50,8 @@ test("overview charts switch by focus and touch, with linked KPI cards and respo
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/admin$/);
   const program = page.getByRole("region", { name: "Program overview" });
-  await expect(program.getByRole("link", { name: /^Account/ })).toHaveAttribute("href", "/profile");
+  await expect(program.getByRole("link", { name: /^Account/ })).toHaveCount(0);
+  await expect(program.getByRole("link", { name: /^Tasks/ })).toHaveAttribute("href", "/admin/tasks");
   await expect(page.getByRole("button", { name: "Program snapshot" })).toHaveAttribute("aria-expanded", "false");
   for (const width of [320, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });

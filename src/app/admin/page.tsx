@@ -243,7 +243,7 @@ export default function AdminDashboardPage() {
 
         <DashboardOverview label="Program overview" metrics={[
           { label: "Students", href: "/admin/students", value: metrics.studentsTotal, chartTitle: "Weekly accredited duty hours", chart: <MiniBarChart data={metrics.dailyActivity} metric="hours" label="Accredited hours by day" /> },
-          { label: "Account", href: "/profile", value: 1, chartTitle: "Task review workload", chart: <OutcomeProgressBar label="Tasks" segments={[
+          { label: "Tasks", href: "/admin/tasks", value: metrics.tasksTotal, chartTitle: "Task review workload", chart: <OutcomeProgressBar label="Tasks" segments={[
             { label: "Awaiting review", value: metrics.tasksPendingReview ?? 0, tone: "warning" },
             { label: "Other tasks", value: (metrics.tasksTotal ?? 0) - (metrics.tasksPendingReview ?? 0) },
           ]} /> },
