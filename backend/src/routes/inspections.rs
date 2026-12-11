@@ -550,7 +550,6 @@ async fn export(
         &inspector_id,
         assigned_admin.as_deref(),
         assigned_student.as_deref(),
-        false,
     );
     if !allowed {
         return Err(AppError::Forbidden);
@@ -701,7 +700,6 @@ async fn detail(
         &inspector_id,
         assigned_admin.as_deref(),
         assigned_student.as_deref(),
-        false,
     ) {
         return Err(AppError::Forbidden);
     }

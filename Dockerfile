@@ -7,7 +7,6 @@ RUN npm ci
 COPY . .
 ARG DATABASE_URL=postgresql://build:build@localhost:5432/build
 ENV DATABASE_URL=$DATABASE_URL
-RUN npx prisma generate
 RUN npm run build
 
 FROM node:20-alpine

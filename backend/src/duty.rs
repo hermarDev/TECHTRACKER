@@ -11,8 +11,6 @@ use uuid::Uuid;
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier punch. Take a fresh photo.";
 
-pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
-
 /// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
     "a.\"timeOut\" IS NULL AND a.status='PENDING' AND a.\"shiftDate\"::date=(NOW() AT TIME ZONE 'Asia/Manila')::date";
