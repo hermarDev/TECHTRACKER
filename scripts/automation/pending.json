@@ -1,0 +1,87 @@
+{
+  "generated_by": "automate.py upgrade",
+  "actions": [
+    {
+      "kind": "document-routes",
+      "count": 39,
+      "items": [
+        "/api/admin/batches",
+        "/api/admin/batches/:id",
+        "/api/admin/batches/{batch}",
+        "/api/admin/reports",
+        "/api/attendance/:id/correct",
+        "/api/attendance/:id/escalate",
+        "/api/attendance/:id/review",
+        "/api/attendance/accreditation-pdf",
+        "/api/attendance/{id}/review",
+        "/api/attendance/{}/correct",
+        "/api/auth/forgot-password",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/me",
+        "/api/auth/register",
+        "/api/auth/reset-password",
+        "/api/auth/verify",
+        "/api/config/options",
+        "/api/config/task-options",
+        "/api/health",
+        "/api/inspections/:id/export",
+        "/api/inspections/:id/review",
+        "/api/inspections/rooms",
+        "/api/inspections/rooms/:roomId",
+        "/api/notifications?unreadOnly=true&pageSize=100",
+        "/api/profile",
+        "/api/superadmin/audit",
+        "/api/superadmin/audit/export",
+        "/api/superadmin/rooms",
+        "/api/superadmin/rooms/:room_id/next-ids",
+        "/api/superadmin/rooms/:room_id/units/bulk",
+        "/api/superadmin/users/:id/reset-password",
+        "/api/tasks/:id/confirm",
+        "/api/tasks/:id/review",
+        "/api/tasks/:id/start",
+        "/api/tasks/:id/submit",
+        "/api/tasks/batchmates",
+        "/api/tasks/self",
+        "/api/uploads"
+      ],
+      "action": "agent: document in docs/ux/contracts/API_CHANGES.md or rename to match"
+    },
+    {
+      "kind": "document-components",
+      "items": [
+        "BrandLogo",
+        "DashboardCharts",
+        "DataTablePagination",
+        "EvidencePreview",
+        "FloatingInput",
+        "InlineError",
+        "PasswordInput",
+        "PublicHeader",
+        "ResetPasswordDialog"
+      ],
+      "action": "agent: document in docs/ux/contracts/SHARED_COMPONENTS.md"
+    },
+    {
+      "kind": "document-env",
+      "items": [
+        "ALLOW_DEV_DEFAULTS",
+        "APP_ENV",
+        "APP_URL",
+        "MAIL_FROM",
+        "NODE_ENV",
+        "PORT",
+        "RUST_LOG",
+        "SMTP_HOST",
+        "SMTP_PASS",
+        "SMTP_PORT",
+        "SMTP_TLS",
+        "SMTP_USER",
+        "STORAGE_ROOT",
+        "TECHTRACKER_AUTH_LOGIN_LIMIT",
+        "TECHTRACKER_AUTH_SOURCE_LIMIT"
+      ],
+      "action": "agent: add key names (never values) to .env.example"
+    }
+  ]
+}

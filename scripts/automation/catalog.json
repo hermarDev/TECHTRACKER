@@ -1,0 +1,355 @@
+{
+  "schema": 1,
+  "version": 1,
+  "rule": "PYTHON if deterministic + repeated + no judgment. LLM if judgment needed. HYBRID if python finds/measures and llm decides/fixes.",
+  "tasks": [
+    {
+      "id": "verify-checklist",
+      "title": "Verification checklist (lint/typecheck/unit/backend/build/clippy)",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "high",
+      "judgment": false,
+      "risk": "low",
+      "command": "run verify",
+      "input": "repo commands",
+      "output": "PASS/FAIL per step, log tail only",
+      "examples": [
+        "run lint and typecheck",
+        "verify checklist",
+        "run all tests and build"
+      ]
+    },
+    {
+      "id": "code-audit-scan",
+      "title": "Code scan: TODO/console/gradient/any",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "high",
+      "judgment": false,
+      "risk": "low",
+      "command": "run audit",
+      "input": "src/**",
+      "output": "counts + file:line hits",
+      "examples": [
+        "scan for todo and console.log",
+        "find gradients",
+        "audit codebase patterns"
+      ]
+    },
+    {
+      "id": "docs-sync-check",
+      "title": "Docs sync: Rust routes vs API_CHANGES, shell vs SHARED_COMPONENTS",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "low",
+      "command": "run sync",
+      "input": "backend/src, src/components/shell, docs/ux/contracts/",
+      "output": "missing entries list",
+      "examples": [
+        "check api docs sync",
+        "undocumented routes",
+        "missing shared component docs"
+      ]
+    },
+    {
+      "id": "env-audit",
+      "title": "Env audit: .env.example keys vs code usage (names only)",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "low",
+      "command": "run env",
+      "input": ".env.example, src/, backend/src/",
+      "output": "missing/extra key names, never values",
+      "examples": [
+        "check env vars",
+        "missing env example keys"
+      ]
+    },
+    {
+      "id": "git-summary",
+      "title": "Git summary: status, diffstat, branches, worktrees",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "high",
+      "judgment": false,
+      "risk": "low",
+      "command": "run git",
+      "input": "git repo",
+      "output": "changed files + diffstat truncated",
+      "examples": [
+        "git status summary",
+        "what changed",
+        "list worktrees"
+      ]
+    },
+    {
+      "id": "file-inventory",
+      "title": "File inventory: counts by ext, largest files",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "low",
+      "command": "run inventory",
+      "input": "src/, backend/src/, docs/",
+      "output": "counts + top files",
+      "examples": [
+        "count files by type",
+        "largest files",
+        "repo inventory"
+      ]
+    },
+    {
+      "id": "data-transform",
+      "title": "Data transform: CSV/JSON rows, columns, value counts",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "med",
+      "command": "run data --file <path>",
+      "input": "CSV/JSON file",
+      "output": "shape + top values, truncated",
+      "examples": [
+        "parse csv log",
+        "count rows by status",
+        "summarize json data"
+      ]
+    },
+    {
+      "id": "scaffold-stub",
+      "title": "Scaffold stub: page/route/test template",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "med",
+      "command": "run scaffold --kind page --name X [--out path]",
+      "input": "kind + name",
+      "output": "template to stdout (--out to save in-repo, no overwrite)",
+      "examples": [
+        "generate new page stub",
+        "scaffold api route",
+        "create test stub"
+      ]
+    },
+    {
+      "id": "codemod-rename",
+      "title": "Codemod rename across repo (dry-run default)",
+      "route": "python",
+      "deterministic": true,
+      "repeat": "med",
+      "judgment": false,
+      "risk": "high",
+      "command": "run codemod --old A --new B [--write]",
+      "input": "old/new strings",
+      "output": "preview counts, --write applies, excluded dirs skipped",
+      "examples": [
+        "rename term across repo",
+        "replace string everywhere"
+      ]
+    },
+    {
+      "id": "lint-fix",
+      "title": "Fix lint/type errors",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "high",
+      "judgment": true,
+      "risk": "med",
+      "command": "run verify (python finds) then LLM fixes",
+      "input": "verify/audit findings",
+      "output": "patched code",
+      "examples": [
+        "fix lint errors",
+        "fix type errors found"
+      ]
+    },
+    {
+      "id": "dependency-upgrade",
+      "title": "Dependency upgrade decision",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "high",
+      "command": "run git + LLM reviews changelogs/breaking changes",
+      "input": "package.json, Cargo.toml, lockfiles",
+      "output": "upgrade plan + verified tests",
+      "examples": [
+        "upgrade dependencies",
+        "check breaking changes"
+      ]
+    },
+    {
+      "id": "performance-investigation",
+      "title": "Performance investigation",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "med",
+      "command": "run verify/inventory (python measures) then LLM explains",
+      "input": "timings, profiles, logs",
+      "output": "root cause + fix",
+      "examples": [
+        "why is it slow",
+        "improve performance",
+        "profile slow page"
+      ]
+    },
+    {
+      "id": "migration-plan",
+      "title": "Migration / refactor plan",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "high",
+      "command": "run inventory/git (python maps) then LLM designs steps",
+      "input": "current structure",
+      "output": "ordered reversible steps",
+      "examples": [
+        "migrate this module",
+        "refactor plan"
+      ]
+    },
+    {
+      "id": "bug-diagnosis",
+      "title": "Bug diagnosis / root cause",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "med",
+      "command": null,
+      "input": "symptom, logs, repro",
+      "output": "hypotheses tested + root cause",
+      "examples": [
+        "diagnose why login fails",
+        "debug this bug",
+        "root cause of crash"
+      ]
+    },
+    {
+      "id": "architecture-decision",
+      "title": "Architecture / technology decision",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "high",
+      "command": null,
+      "input": "constraints, options",
+      "output": "decision + trade-offs + ADR draft",
+      "examples": [
+        "decide architecture",
+        "choose database",
+        "should we use redis"
+      ]
+    },
+    {
+      "id": "ux-design-review",
+      "title": "UX / design judgment",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "med",
+      "judgment": true,
+      "risk": "low",
+      "command": null,
+      "input": "screen/flow, DESIGN.md, UX_GUIDELINES.md",
+      "output": "critique + concrete fixes",
+      "examples": [
+        "review ux of dashboard",
+        "design critique",
+        "is this layout confusing"
+      ]
+    },
+    {
+      "id": "code-review-judgment",
+      "title": "Code review judgment (correctness/security)",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "med",
+      "judgment": true,
+      "risk": "med",
+      "command": null,
+      "input": "diff + surrounding code",
+      "output": "findings by severity with file:line",
+      "examples": [
+        "review this pr",
+        "is this code safe",
+        "security review"
+      ]
+    },
+    {
+      "id": "docs-prose",
+      "title": "Docs / prose writing",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "med",
+      "judgment": true,
+      "risk": "low",
+      "command": null,
+      "input": "audience, source facts",
+      "output": "prose grounded in code/docs",
+      "examples": [
+        "write documentation",
+        "explain this feature in readme",
+        "draft adr text"
+      ]
+    },
+    {
+      "id": "threat-model",
+      "title": "Threat model / abuse paths",
+      "route": "llm",
+      "deterministic": false,
+      "repeat": "low",
+      "judgment": true,
+      "risk": "high",
+      "command": null,
+      "input": "trust boundaries, assets, RBAC",
+      "output": "threats + mitigations",
+      "examples": [
+        "threat model this feature",
+        "abuse paths",
+        "rbac risks"
+      ]
+    },
+    {
+      "id": "script-check-rust-standards",
+      "title": "Auto-registered script 'scripts/check-rust-standards.sh' (upgrade placeholder; agent must classify + add runner or route)",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "med",
+      "judgment": true,
+      "risk": "med",
+      "command": "classify manually, then update catalog entry",
+      "input": "scripts/check-rust-standards.sh",
+      "output": "TBD by classifying agent",
+      "examples": [
+        "scripts/check-rust-standards.sh"
+      ]
+    },
+    {
+      "id": "script-worktree-init",
+      "title": "Auto-registered script 'scripts/worktree-init.sh' (upgrade placeholder; agent must classify + add runner or route)",
+      "route": "hybrid",
+      "deterministic": false,
+      "repeat": "med",
+      "judgment": true,
+      "risk": "med",
+      "command": "classify manually, then update catalog entry",
+      "input": "scripts/worktree-init.sh",
+      "output": "TBD by classifying agent",
+      "examples": [
+        "scripts/worktree-init.sh"
+      ]
+    }
+  ]
+}
