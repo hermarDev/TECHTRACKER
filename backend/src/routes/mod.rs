@@ -380,6 +380,34 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
     }
 }
 
+pub(crate) async fn daily_activity(
+    db: &sqlx::PgPool,
+    staff_scope: Option<&str>,
+) -> std::result::Result<Vec<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"WITH days AS (
+            SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date - offset_days AS day
+            FROM generate_series(0, 6) AS offset_days
+        )
+        SELECT jsonb_build_object(
+            'date', to_char(days.day, 'YYYY-MM-DD'),
+            'completed', COUNT(a.attendance_log_id) FILTER (WHERE a.status='APPROVED'),
+            'open', COUNT(a.attendance_log_id) FILTER (WHERE a."timeOut" IS NULL AND a.status = 'PENDING'),
+            'hours', ROUND((COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'),0)::numeric / 60.0), 2)::float8,
+            'creditedMinutes', COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'), 0)::bigint
+        )
+        FROM days LEFT JOIN "AttendanceLog" a
+            ON a."shiftDate" >= days.day AND a."shiftDate" < days.day + 1
+            AND ($1::text IS NULL OR EXISTS (
+                SELECT 1 FROM "Batch" b WHERE b.batch_id=a."batchId" AND b.technical_staff_id=$1
+            ))
+        GROUP BY days.day ORDER BY days.day"#,
+    )
+    .bind(staff_scope)
+    .fetch_all(db)
+    .await
+}
+
 #[cfg(test)]
 pub(crate) mod row_test_support {
     use super::RowGet;

@@ -170,7 +170,7 @@ async fn overview(
             .map_err(AppError::from)
         },
         async {
-            super::admin::daily_activity(&state.db, None)
+            super::daily_activity(&state.db, None)
                 .await
                 .map_err(AppError::from)
         },
