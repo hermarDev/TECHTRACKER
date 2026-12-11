@@ -758,7 +758,7 @@ pub async fn review(
     };
 
     let updated_rows = sqlx::query(
-        "UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewerRemarks\"=$4,\"reviewedAt\"=NOW() WHERE attendance_log_id=$5 AND status='PENDING'",
+        "UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewerRemarks\"=$4,\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$5 AND status='PENDING'",
     )
     .bind(status)
     .bind(credited)
@@ -1163,7 +1163,7 @@ pub async fn correct(
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -1234,7 +1234,7 @@ pub async fn escalate(
         ));
     }
     let updated = sqlx::query(
-        "UPDATE \"AttendanceLog\" SET status='ESCALATED' WHERE attendance_log_id=$1 AND status='PENDING'",
+        "UPDATE \"AttendanceLog\" SET status='ESCALATED',\"updatedAt\"=NOW() WHERE attendance_log_id=$1 AND status='PENDING'",
     )
     .bind(attendance_id)
     .execute(&mut *tx)

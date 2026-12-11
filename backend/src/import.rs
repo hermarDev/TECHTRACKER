@@ -39,7 +39,7 @@ pub(crate) async fn queue_student_setup(
         "TechTracker — Verify Your Student Account",
         "VERIFICATION",
         &format!(
-            "Hello {full_name},\n\nVerify: {app_url}/api/auth/verify?token={raw_verification_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n"
+            "Hello {full_name},\n\nVerify: {app_url}/verify?token={raw_verification_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n"
         ),
     )
     .await

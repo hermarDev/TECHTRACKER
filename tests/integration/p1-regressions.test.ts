@@ -455,12 +455,22 @@ describe("student roster import verification", () => {
       where: { toEmail: email, category: "VERIFICATION" },
       orderBy: { createdAt: "desc" },
     });
-    expect(outbox.body).toContain("/api/auth/verify?token=");
-    const token = outbox.body.match(/\/api\/auth\/verify\?token=([a-f0-9]+)/i)?.[1];
+    expect(outbox.body).toContain("/verify?token=");
+    const token = outbox.body.match(/\/verify\?token=([a-f0-9]+)/i)?.[1];
     expect(token).toBeTruthy();
 
-    const verified = await api(`/api/auth/verify?token=${encodeURIComponent(token!)}`);
-    expect(verified.status).toBe(307);
+    const getRedirect = await api(`/api/auth/verify?token=${encodeURIComponent(token!)}`);
+    expect(getRedirect.status).toBe(307);
+    expect(getRedirect.headers.get("location")).toContain("/verify?token=");
+    const stillPending = await prisma.user.findUniqueOrThrow({ where: { email } });
+    expect(stillPending.status).toBe("PENDING_VERIFICATION");
+
+    const verified = await api("/api/auth/verify", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    expect(verified.status).toBe(200);
     const activated = await prisma.user.findUniqueOrThrow({ where: { email } });
     expect(activated.status).toBe("ACTIVE");
     expect(activated.verificationToken).toBeNull();
@@ -651,7 +661,7 @@ describe("P1 F14 transactional registration", () => {
     const audit = await prisma.auditLog.findFirst({
       where: { action: "AUTH_REGISTER", entityId: user.id },
     });
-    expect(outbox?.body).toContain("/api/auth/verify?token=");
+    expect(outbox?.body).toContain("/verify?token=");
     expect(audit).not.toBeNull();
   });
 });

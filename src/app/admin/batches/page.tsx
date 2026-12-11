@@ -163,7 +163,19 @@ export default function AdminBatchesPage() {
   });
   const [editBusy, setEditBusy] = React.useState(false);
 
-  const wizard = useDraftForm<WizardDraft>("techtracker-batch-wizard", WIZARD_INITIAL);
+  const wizard = useDraftForm<WizardDraft>(
+    user?.id ? `techtracker-batch-wizard-${user.id}` : null,
+    WIZARD_INITIAL,
+  );
+
+  React.useEffect(() => {
+    // Remove legacy unscoped draft key so shared workstations never leak drafts across users.
+    try {
+      window.localStorage.removeItem("techtracker-batch-wizard");
+    } catch {
+      // Ignore blocked localStorage
+    }
+  }, []);
 
   const load = React.useCallback(async () => {
     setError(null);

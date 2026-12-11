@@ -62,15 +62,15 @@ async function completeSetup(email: string) {
   const message = await db.emailOutbox.findFirstOrThrow({
     where: { toEmail: email, category: "VERIFICATION" },
   });
-  const verification = message.body.match(/\/api\/auth\/verify\?token=([a-f0-9]+)/)?.[1];
+  const verification = message.body.match(/\/verify\?token=([a-f0-9]+)/)?.[1];
   const reset = message.body.match(/\/reset-password\?token=([a-f0-9]+)/)?.[1];
   expect(verification).toBeTruthy();
   expect(reset).toBeTruthy();
   const token = await db.passwordResetToken.findFirstOrThrow({ where: { userId: student.id } });
   expect(token.tokenHash).toBe(createHash("sha256").update(reset!).digest("hex"));
   expect(token.expiresAt.getTime() - token.createdAt.getTime()).toBe(24 * 60 * 60 * 1000);
-  const verificationResponse = await api(`/api/auth/verify?token=${verification}`);
-  expect(verificationResponse.headers.get("location")).toContain("/login?verified=1");
+  const verificationResponse = await api("/api/auth/verify", undefined, "POST", { token: verification });
+  expect(verificationResponse.status).toBe(200);
   expect((await api("/api/auth/reset-password", undefined, "POST", {
     token: reset, password, confirmPassword: password,
   })).status).toBe(200);
