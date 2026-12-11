@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, chore/dev-runner-docker-bloat, feat/spec-45-i1-i16]
+    branches: [main, chore/dev-runner-docker-bloat]
 
 jobs:
   automation:
