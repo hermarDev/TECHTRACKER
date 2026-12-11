@@ -203,7 +203,7 @@ async fn login(
         source_ip(peer_addr, &headers, is_trusted_proxy)
     );
     let limit_key = format!("login:{email}");
-    let source_limit = auth_source_limit(20);
+    let source_limit = auth_source_limit(120);
     let login_limit = auth_login_limit(20);
 
     for (key, max_attempts) in [(&source_limit_key, source_limit), (&limit_key, login_limit)] {
@@ -399,13 +399,17 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::source_ip;
+    use super::{login, source_ip};
     use crate::auth::{cookie_str, secure_cookie};
-    use axum::http::HeaderMap;
+    use crate::state::AppState;
+    use axum::extract::{ConnectInfo, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::Json;
+    use serde_json::json;
     use std::net::{IpAddr, SocketAddr};
 
     #[test]
-    fn registration_source_ignores_forwarded_ip_from_public_peer() {
+    fn auth_source_ignores_forwarded_ip_from_public_peer() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
@@ -418,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_source_uses_rightmost_non_proxy_ip() {
+    fn auth_source_uses_rightmost_non_proxy_ip() {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "198.51.100.8, 10.0.0.1".parse().unwrap());
         let trusted_proxy: IpAddr = "10.0.0.1".parse().unwrap();
@@ -431,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
+    fn auth_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
         let peer: SocketAddr = "[fd12::1]:443".parse().unwrap();
         let trusted_peer = peer.ip();
         assert_eq!(
@@ -445,6 +449,67 @@ mod tests {
             source_ip(peer, &headers, |ip| ip == trusted_peer),
             "fd12::1"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn login_source_allows_120_per_minute_for_each_client() {
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"
+            CREATE TEMP TABLE "RateLimitHit" (LIKE "RateLimitHit" INCLUDING ALL);
+            INSERT INTO "RateLimitHit" (rate_limit_hit_id, "bucketKey", "attemptedAt")
+            SELECT hit::text, 'login:src:198.51.100.8', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+            FROM generate_series(1, 119) AS hit
+            UNION ALL
+            SELECT hit::text, 'login:second@example.test', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+            FROM generate_series(120, 138) AS hit;
+            "#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let config = crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: "http://127.0.0.1:3219".into(),
+            env: "test".into(),
+            mail: None,
+            storage_root: std::env::temp_dir(),
+        };
+        let state = AppState::new(config, db);
+        for (peer, email, expected) in [
+            (
+                "198.51.100.8:443",
+                "first@example.test",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "198.51.100.8:443",
+                "second@example.test",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                "198.51.100.9:443",
+                "second@example.test",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "198.51.100.10:443",
+                "second@example.test",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+        ] {
+            let response = login(
+                State(state.clone()),
+                ConnectInfo(peer.parse().unwrap()),
+                HeaderMap::new(),
+                Json(json!({"email": email, "password": "WrongHorse1"})),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "login from {peer}");
+        }
     }
 
     #[test]
