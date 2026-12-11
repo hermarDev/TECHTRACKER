@@ -661,13 +661,15 @@ pub async fn create_self(
         }
     }
     let technical_staff_id: Option<String> =
-        sqlx::query_scalar("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
-            .bind(batch_id)
-            .fetch_optional(db)
-            .await?
-            .ok_or(AppError::BadRequest(
-                "Student is not assigned to an active batch.".into(),
-            ))?;
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1",
+        )
+        .bind(batch_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::BadRequest(
+            "Student is not assigned to an active batch.".into(),
+        ))?;
 
     let mut tx = db.begin().await?;
     let lock_key = format!("{category}\u{1f}{}", target_lab.as_deref().unwrap_or(""));

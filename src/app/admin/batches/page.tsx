@@ -38,9 +38,9 @@ type Batch = {
   academicYear: string;
   isActive: boolean;
   createdAt: string;
-  technicalStaff: { fullName: string };
+  technicalStaff: { fullName: string } | null;
   students: { id: string; fullName?: string; studentIdNo?: string | null }[];
-  schedules?: { id: string; label: string; startTime: string; endTime: string }[];
+  schedules?: { id: string; label: string; startTime: string; endTime: string; graceMinutes?: number }[];
 };
 
 type DirectoryStudent = {
@@ -142,9 +142,26 @@ export default function AdminBatchesPage() {
   const [pendingToggle, setPendingToggle] = React.useState<Batch | null>(null);
   const [toggleBusy, setToggleBusy] = React.useState(false);
   const [rosterBatch, setRosterBatch] = React.useState<Batch | null>(null);
-  const [editDraft, setEditDraft] = React.useState({ name: "", section: "", academicYear: "" });
+  const [editDraft, setEditDraft] = React.useState({
+    name: "",
+    section: "",
+    academicYear: "",
+    scheduleId: "",
+    scheduleLabel: "",
+    startTime: "08:00",
+    endTime: "17:00",
+    graceMinutes: "15",
+  });
   const [editError, setEditError] = React.useState<string | null>(null);
-  const [editFieldErrors, setEditFieldErrors] = React.useState({ name: "", section: "", academicYear: "" });
+  const [editFieldErrors, setEditFieldErrors] = React.useState({
+    name: "",
+    section: "",
+    academicYear: "",
+    scheduleLabel: "",
+    startTime: "",
+    endTime: "",
+    graceMinutes: "",
+  });
   const [editBusy, setEditBusy] = React.useState(false);
 
   const wizard = useDraftForm<WizardDraft>("techtracker-batch-wizard", WIZARD_INITIAL);
@@ -319,20 +336,48 @@ export default function AdminBatchesPage() {
   };
 
   const openEdit = (batch: Batch) => {
+    const primarySchedule = batch.schedules?.[0];
     setEditing(batch);
-    setEditDraft({ name: batch.name, section: batch.section, academicYear: batch.academicYear });
+    setEditDraft({
+      name: batch.name,
+      section: batch.section,
+      academicYear: batch.academicYear,
+      scheduleId: primarySchedule?.id ?? "",
+      scheduleLabel: primarySchedule?.label ?? "Regular Shift",
+      startTime: primarySchedule?.startTime ?? "08:00",
+      endTime: primarySchedule?.endTime ?? "17:00",
+      graceMinutes: String(primarySchedule?.graceMinutes ?? 15),
+    });
+    setEditFieldErrors({
+      name: "",
+      section: "",
+      academicYear: "",
+      scheduleLabel: "",
+      startTime: "",
+      endTime: "",
+      graceMinutes: "",
+    });
     setEditError(null);
   };
 
   const saveEdit = async () => {
     if (!editing) return;
+    const grace = Number(editDraft.graceMinutes);
     const errors = {
       name: editDraft.name.trim().length < 2 ? "Batch name must be at least 2 characters." : "",
       section: editDraft.section.trim() ? "" : "Section is required.",
       academicYear: editDraft.academicYear.trim() ? "" : "Academic year is required.",
+      scheduleLabel: editDraft.scheduleLabel.trim() ? "" : "Schedule label is required.",
+      startTime: editDraft.startTime ? "" : "Start time is required.",
+      endTime: !editDraft.endTime
+        ? "End time is required."
+        : editDraft.endTime <= editDraft.startTime
+          ? "End time must be after start time."
+          : "",
+      graceMinutes: !Number.isInteger(grace) || grace < 0 ? "Grace minutes must be 0 or greater." : "",
     };
     setEditFieldErrors(errors);
-    if (errors.name || errors.section || errors.academicYear) return;
+    if (Object.values(errors).some(Boolean)) return;
     setEditBusy(true);
     try {
       const res = await fetch(`/api/admin/batches/${editing.id}`, {
@@ -342,6 +387,13 @@ export default function AdminBatchesPage() {
           name: editDraft.name.trim(),
           section: editDraft.section.trim(),
           academicYear: editDraft.academicYear.trim(),
+          schedule: {
+            id: editDraft.scheduleId || undefined,
+            label: editDraft.scheduleLabel.trim(),
+            startTime: editDraft.startTime,
+            endTime: editDraft.endTime,
+            graceMinutes: grace,
+          },
         }),
       });
       const body = (await res.json()) as { error?: string };
@@ -851,7 +903,7 @@ export default function AdminBatchesPage() {
         <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Edit batch</DialogTitle>
-            <DialogDescription>Update the batch identity fields. Activation is toggled from the list.</DialogDescription>
+            <DialogDescription>Update the batch identity and duty schedule. Activation is toggled from the list.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <FloatingInput
@@ -884,6 +936,90 @@ export default function AdminBatchesPage() {
               }}
               error={editFieldErrors.academicYear}
             />
+            <div className="grid gap-2 border-t border-border pt-3">
+              <p className="text-sm font-medium">Duty schedule</p>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Schedule presets">
+                {SCHEDULE_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.scheduleLabel}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 lg:min-h-9"
+                    onClick={() => {
+                      setEditDraft((d) => ({
+                        ...d,
+                        scheduleLabel: preset.scheduleLabel,
+                        startTime: preset.startTime,
+                        endTime: preset.endTime,
+                        graceMinutes: preset.graceMinutes,
+                      }));
+                      setEditFieldErrors((old) => ({
+                        ...old,
+                        scheduleLabel: "",
+                        startTime: "",
+                        endTime: "",
+                        graceMinutes: "",
+                      }));
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
+              <FloatingInput
+                id="edit-schedule-label"
+                label="Schedule label"
+                value={editDraft.scheduleLabel}
+                onChange={(e) => {
+                  setEditDraft((d) => ({ ...d, scheduleLabel: e.target.value }));
+                  setEditFieldErrors((old) => ({ ...old, scheduleLabel: "" }));
+                }}
+                error={editFieldErrors.scheduleLabel}
+              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <ScheduleTimePicker
+                  id="edit-start-time"
+                  label="Start time"
+                  value={editDraft.startTime}
+                  onChange={(value) => {
+                    setEditDraft((d) => ({ ...d, startTime: value }));
+                    setEditFieldErrors((old) => ({ ...old, startTime: "", endTime: "" }));
+                  }}
+                  invalid={Boolean(editFieldErrors.startTime)}
+                  errorId={editFieldErrors.startTime ? "edit-start-time-error" : undefined}
+                />
+                <ScheduleTimePicker
+                  id="edit-end-time"
+                  label="End time"
+                  value={editDraft.endTime}
+                  onChange={(value) => {
+                    setEditDraft((d) => ({ ...d, endTime: value }));
+                    setEditFieldErrors((old) => ({ ...old, endTime: "" }));
+                  }}
+                  invalid={Boolean(editFieldErrors.endTime)}
+                  errorId={editFieldErrors.endTime ? "edit-end-time-error" : undefined}
+                />
+              </div>
+              {(editFieldErrors.startTime || editFieldErrors.endTime) && (
+                <InlineError
+                  id={editFieldErrors.endTime ? "edit-end-time-error" : "edit-start-time-error"}
+                  message={editFieldErrors.endTime || editFieldErrors.startTime}
+                />
+              )}
+              <FloatingInput
+                id="edit-grace-minutes"
+                label="Grace minutes"
+                type="number"
+                min={0}
+                value={editDraft.graceMinutes}
+                onChange={(e) => {
+                  setEditDraft((d) => ({ ...d, graceMinutes: e.target.value }));
+                  setEditFieldErrors((old) => ({ ...old, graceMinutes: "" }));
+                }}
+                error={editFieldErrors.graceMinutes}
+              />
+            </div>
             {editError && (
               <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
                 <CircleAlert />
@@ -892,10 +1028,10 @@ export default function AdminBatchesPage() {
               </Alert>
             )}
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing(null)}>
                 Cancel
               </Button>
-              <Button type="button" onClick={() => void saveEdit()} disabled={editBusy}>
+              <Button type="button" className="min-h-11" onClick={() => void saveEdit()} disabled={editBusy}>
                 {editBusy ? "Saving…" : "Save changes"}
               </Button>
             </div>

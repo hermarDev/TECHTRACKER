@@ -663,6 +663,48 @@ async fn students_list(
     ))
 }
 
+async fn sync_student_batch_conversation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    student_id: &str,
+    previous_batch: Option<&str>,
+    new_batch: Option<&str>,
+) -> Result<()> {
+    if previous_batch == new_batch {
+        return Ok(());
+    }
+    if let Some(target_batch) = new_batch {
+        sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$1 AND c.type::text='BATCH' AND c.\"batchId\" IS DISTINCT FROM $2")
+            .bind(student_id)
+            .bind(target_batch)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text,c.conversation_id,$1,NOW() FROM \"Conversation\" c WHERE c.type::text='BATCH' AND c.\"batchId\"=$2 ON CONFLICT DO NOTHING")
+            .bind(student_id)
+            .bind(target_batch)
+            .execute(&mut **tx)
+            .await?;
+    } else if previous_batch.is_some() {
+        sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$1 AND c.type::text='BATCH'")
+            .bind(student_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn fetch_batch_staff_for_share(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    batch_id: &str,
+) -> Result<Option<String>> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1 FOR SHARE",
+    )
+    .bind(batch_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)
+}
+
 async fn students_patch(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -675,22 +717,161 @@ async fn students_patch(
             return Err(AppError::BadRequest("Invalid batchId.".into()));
         }
     }
-    if let Some(student_id) = body.get("studentId").and_then(serde_json::Value::as_str) {
-        let row = sqlx::query("SELECT user_id AS id,email,status::text,\"batchId\" FROM \"User\" WHERE user_id=$1 AND role::text='STUDENT'")
-            .bind(student_id).fetch_optional(&state.db).await?.ok_or(AppError::NotFound)?;
-        let batch_id: Option<String> = row.try_get("batchId")?;
-        if scope.technical_staff_id().is_some() {
-            let batch_id = batch_id.as_deref().ok_or(AppError::Forbidden)?;
-            let batch_staff_id: Option<String> =
-                sqlx::query_scalar("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
-                    .bind(batch_id)
-                    .fetch_one(&state.db)
-                    .await?;
-            scope.can_manage_batch(batch_staff_id.as_deref())?;
+    if let Some(student_ids_val) = body.get("studentIds") {
+        let student_ids: Vec<String> = serde_json::from_value(student_ids_val.clone())
+            .map_err(|_| AppError::BadRequest("Invalid studentIds.".into()))?;
+        if student_ids.is_empty() || student_ids.len() > 200 {
+            return Err(AppError::BadRequest(
+                "Select between 1 and 200 students.".into(),
+            ));
         }
-        sqlx::query("UPDATE \"User\" SET status='ACTIVE',\"verificationToken\"=NULL,\"verificationSentAt\"=NULL,\"updatedAt\"=NOW() WHERE user_id=$1")
-            .bind(student_id).execute(&state.db).await?;
-        crate::audit::write_audit_log(&state, Some(&auth.0.sub), "STUDENT_VERIFIED", "User", student_id, json!({"email": row.try_get::<String,_>("email")?, "previousStatus": row.try_get::<String,_>("status")?})).await?;
+        let target_batch_id = body
+            .get("batchId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest("Choose a batch before verifying students.".into())
+            })?;
+        let mut tx = state.db.begin().await?;
+        let target_staff_id = fetch_batch_staff_for_share(&mut tx, target_batch_id).await?;
+        scope.can_manage_batch(target_staff_id.as_deref())?;
+        let rows = sqlx::query(
+            "SELECT user_id AS id, email, status::text AS status, \"batchId\" FROM \"User\" WHERE user_id = ANY($1) AND role::text='STUDENT' FOR UPDATE",
+        )
+        .bind(&student_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.len() != student_ids.len() {
+            return Err(AppError::NotFound);
+        }
+        let mut audit_entries = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let sid: String = row.try_get("id")?;
+            let email: String = row.try_get("email")?;
+            let prev_status: String = row.try_get("status")?;
+            let prev_batch: Option<String> = row.try_get("batchId")?;
+            if prev_status != "PENDING_VERIFICATION" {
+                return Err(AppError::BadRequest(
+                    "Only students pending verification can be verified.".into(),
+                ));
+            }
+            if let (Some(_), Some(curr_bid)) = (scope.technical_staff_id(), prev_batch.as_deref()) {
+                let curr_staff_id = fetch_batch_staff_for_share(&mut tx, curr_bid).await?;
+                scope.can_manage_batch(curr_staff_id.as_deref())?;
+            }
+            sync_student_batch_conversation(
+                &mut tx,
+                &sid,
+                prev_batch.as_deref(),
+                Some(target_batch_id),
+            )
+            .await?;
+            audit_entries.push((sid, email, prev_status, prev_batch));
+        }
+        sqlx::query(
+            "UPDATE \"User\" SET status='ACTIVE',\"batchId\"=$1,\"verificationToken\"=NULL,\"verificationSentAt\"=NULL,\"updatedAt\"=NOW() WHERE user_id = ANY($2) AND role::text='STUDENT'",
+        )
+        .bind(target_batch_id)
+        .bind(&student_ids)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        for (sid, email, prev_status, prev_batch) in &audit_entries {
+            crate::audit::write_audit_log(
+                &state,
+                Some(&auth.0.sub),
+                "STUDENT_VERIFIED",
+                "User",
+                sid,
+                json!({
+                    "email": email,
+                    "previousStatus": prev_status,
+                    "batchId": target_batch_id,
+                    "previousBatchId": prev_batch,
+                }),
+            )
+            .await?;
+        }
+        return Ok(Json(json!({
+            "verifiedCount": audit_entries.len(),
+            "batchId": target_batch_id,
+        })));
+    }
+    if let Some(student_id) = body.get("studentId").and_then(serde_json::Value::as_str) {
+        let mut tx = state.db.begin().await?;
+        let row = sqlx::query("SELECT user_id AS id,email,status::text,\"batchId\" FROM \"User\" WHERE user_id=$1 AND role::text='STUDENT' FOR UPDATE")
+            .bind(student_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+        let email: String = row.try_get("email")?;
+        let previous_status: String = row.try_get("status")?;
+        if previous_status != "PENDING_VERIFICATION" {
+            return Err(AppError::BadRequest(
+                "Only students pending verification can be verified.".into(),
+            ));
+        }
+        let current_batch_id: Option<String> = row.try_get("batchId")?;
+        let requested_batch_id = body
+            .get("batchId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty());
+        let effective_batch_id = requested_batch_id
+            .or(current_batch_id.as_deref())
+            .ok_or_else(|| {
+                AppError::BadRequest("Assign the student to a batch before activating.".into())
+            })?
+            .to_string();
+        if let (Some(_), Some(curr_bid)) =
+            (scope.technical_staff_id(), current_batch_id.as_deref())
+        {
+            if curr_bid != effective_batch_id {
+                let curr_staff_id = fetch_batch_staff_for_share(&mut tx, curr_bid).await?;
+                scope.can_manage_batch(curr_staff_id.as_deref())?;
+            }
+        }
+        let target_staff_id = fetch_batch_staff_for_share(&mut tx, &effective_batch_id).await?;
+        if scope.technical_staff_id().is_some() {
+            scope.can_manage_batch(target_staff_id.as_deref())?;
+        }
+        sqlx::query("UPDATE \"User\" SET status='ACTIVE',\"batchId\"=$2,\"verificationToken\"=NULL,\"verificationSentAt\"=NULL,\"updatedAt\"=NOW() WHERE user_id=$1")
+            .bind(student_id)
+            .bind(&effective_batch_id)
+            .execute(&mut *tx)
+            .await?;
+        sync_student_batch_conversation(
+            &mut tx,
+            student_id,
+            current_batch_id.as_deref(),
+            Some(&effective_batch_id),
+        )
+        .await?;
+        tx.commit().await?;
+        crate::audit::write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            "STUDENT_VERIFIED",
+            "User",
+            student_id,
+            json!({
+                "email": email,
+                "previousStatus": previous_status,
+                "batchId": effective_batch_id,
+                "previousBatchId": current_batch_id,
+            }),
+        )
+        .await?;
+        if current_batch_id.as_deref() != Some(effective_batch_id.as_str()) {
+            crate::audit::write_audit_log(
+                &state,
+                Some(&auth.0.sub),
+                "STUDENT_BATCH_TRANSFERRED",
+                "User",
+                student_id,
+                json!({
+                    "previousBatchId": current_batch_id,
+                    "batchId": effective_batch_id,
+                }),
+            )
+            .await?;
+        }
         let student = sqlx::query("SELECT user_id AS id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE user_id=$1")
             .bind(student_id).fetch_one(&state.db).await?;
         return Ok(Json(
@@ -704,21 +885,24 @@ async fn students_patch(
         .ok_or_else(|| AppError::BadRequest("Invalid input".into()))?;
     let mut tx = state.db.begin().await?;
     let current = sqlx::query(
-        "SELECT \"batchId\" FROM \"User\" WHERE user_id=$1 AND role='STUDENT' FOR UPDATE",
+        "SELECT \"batchId\", status::text AS status, email FROM \"User\" WHERE user_id=$1 AND role='STUDENT' FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
     let current_batch: Option<String> = current.try_get("batchId")?;
+    let current_status: String = current.try_get("status")?;
+    let student_email: String = current.try_get("email")?;
     let current_batch_coordinator =
         if let (Some(_), Some(batch_id)) = (scope.technical_staff_id(), current_batch.as_deref()) {
-            sqlx::query_scalar::<_, String>(
+            sqlx::query_scalar::<_, Option<String>>(
                 "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1 FOR SHARE",
             )
             .bind(batch_id)
             .fetch_optional(&mut *tx)
             .await?
+            .flatten()
         } else {
             None
         };
@@ -727,6 +911,11 @@ async fn students_patch(
         if !["PENDING_VERIFICATION", "ACTIVE", "SUSPENDED", "DEACTIVATED"].contains(&status) {
             return Err(AppError::BadRequest("Invalid status".into()));
         }
+        if current_status == "ACTIVE" && status == "PENDING_VERIFICATION" {
+            return Err(AppError::BadRequest(
+                "Active students cannot be reverted to pending verification.".into(),
+            ));
+        }
     }
     let program = body.get("program").and_then(serde_json::Value::as_str);
     let section = body.get("section").and_then(serde_json::Value::as_str);
@@ -734,15 +923,20 @@ async fn students_patch(
     if batch_id.is_some_and(|value| !value.is_null() && !value.is_string()) {
         return Err(AppError::BadRequest("Invalid batchId".into()));
     }
+    let resulting_batch = if let Some(batch_val) = batch_id {
+        batch_val.as_str()
+    } else {
+        current_batch.as_deref()
+    };
+    let resulting_status = status.unwrap_or(&current_status);
+    if resulting_status == "ACTIVE" && resulting_batch.is_none() {
+        return Err(AppError::BadRequest(
+            "Active students must be assigned to a batch.".into(),
+        ));
+    }
     let target_batch_coordinator =
         if let Some(new_batch_id) = batch_id.and_then(serde_json::Value::as_str) {
-            let target_coordinator: Option<String> =
-                sqlx::query_scalar("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1 FOR SHARE")
-                    .bind(new_batch_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            let target_coordinator = target_coordinator.ok_or(AppError::NotFound)?;
-            Some(target_coordinator)
+            fetch_batch_staff_for_share(&mut tx, new_batch_id).await?
         } else if batch_id.is_none() {
             current_batch_coordinator.clone()
         } else {
@@ -796,18 +990,49 @@ async fn students_patch(
         .build()
         .execute(&mut *tx)
         .await?;
-    if let Some(new_batch) = batch_id.and_then(serde_json::Value::as_str) {
-        if current_batch.as_deref() != Some(new_batch) {
-            sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$1 AND c.type::text='BATCH' AND c.\"batchId\" IS DISTINCT FROM $2")
-                .bind(id).bind(new_batch).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO \"ConversationMember\" (conversation_member_id,\"conversationId\",\"userId\",\"joinedAt\") SELECT gen_random_uuid()::text,c.conversation_id,$1,NOW() FROM \"Conversation\" c WHERE c.type::text='BATCH' AND c.\"batchId\"=$2 ON CONFLICT DO NOTHING")
-                .bind(id).bind(new_batch).execute(&mut *tx).await?;
-        }
-    } else if batch_id.is_some() && current_batch.is_some() {
-        sqlx::query("DELETE FROM \"ConversationMember\" cm USING \"Conversation\" c WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$1 AND c.type::text='BATCH'")
-            .bind(id).execute(&mut *tx).await?;
+    if batch_id.is_some() {
+        sync_student_batch_conversation(&mut tx, id, current_batch.as_deref(), resulting_batch)
+            .await?;
     }
     tx.commit().await?;
+    if let Some(new_status) = status.filter(|s| *s != current_status) {
+        let action = match new_status {
+            "ACTIVE" if current_status == "PENDING_VERIFICATION" => "STUDENT_VERIFIED",
+            "ACTIVE" => "STUDENT_ACTIVATED",
+            "SUSPENDED" => "STUDENT_SUSPENDED",
+            "DEACTIVATED" => "STUDENT_DEACTIVATED",
+            _ => "STUDENT_STATUS_UPDATED",
+        };
+        crate::audit::write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            action,
+            "User",
+            id,
+            json!({
+                "email": student_email,
+                "previousStatus": current_status,
+                "status": new_status,
+                "batchId": resulting_batch,
+            }),
+        )
+        .await?;
+    }
+    if batch_id.is_some() && resulting_batch != current_batch.as_deref() {
+        crate::audit::write_audit_log(
+            &state,
+            Some(&auth.0.sub),
+            "STUDENT_BATCH_TRANSFERRED",
+            "User",
+            id,
+            json!({
+                "email": student_email,
+                "previousBatchId": current_batch,
+                "batchId": resulting_batch,
+            }),
+        )
+        .await?;
+    }
     let student = sqlx::query("SELECT user_id AS id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE user_id=$1")
         .bind(id).fetch_one(&state.db).await?;
     Ok(Json(
@@ -988,7 +1213,7 @@ async fn batches_list(
     let mut schedules_by_batch: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     if !batch_ids.is_empty() {
-        for schedule in sqlx::query("SELECT schedule_id AS id,\"batchId\",label,\"startTime\",\"endTime\" FROM \"Schedule\" WHERE \"batchId\" = ANY($1) ORDER BY \"startTime\" ASC")
+        for schedule in sqlx::query("SELECT schedule_id AS id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE \"batchId\" = ANY($1) ORDER BY \"startTime\" ASC")
             .bind(&batch_ids)
             .fetch_all(&state.db)
             .await?
@@ -999,6 +1224,7 @@ async fn batches_list(
                 "label": schedule.try_get::<String, _>("label")?,
                 "startTime": schedule.try_get::<String, _>("startTime")?,
                 "endTime": schedule.try_get::<String, _>("endTime")?,
+                "graceMinutes": schedule.try_get::<i32, _>("graceMinutes")?,
             }));
         }
     }
@@ -1159,9 +1385,6 @@ async fn batches_create(
         if batch
             .get("isActive")
             .is_some_and(|value| !value.is_boolean())
-            || batch
-                .get("technicalStaffId")
-                .is_some_and(|value| !value.is_string())
             || schedule
                 .get("graceMinutes")
                 .is_some_and(|value| value.as_i64().is_none())
@@ -1377,6 +1600,14 @@ fn batch_json(row: &impl super::RowGet) -> std::result::Result<serde_json::Value
     }))
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 async fn batches_patch(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1400,20 +1631,24 @@ async fn batches_patch(
         academic_year: Option<String>,
         #[serde(rename = "isActive")]
         is_active: Option<bool>,
-        #[serde(rename = "technicalStaffId")]
-        technical_staff_id: Option<String>,
+        #[serde(default, rename = "technicalStaffId", deserialize_with = "deserialize_double_option")]
+        technical_staff_id: Option<Option<String>>,
         schedule: Option<ScheduleTimes>,
     }
     #[derive(Deserialize)]
     struct ScheduleTimes {
+        id: Option<String>,
+        label: Option<String>,
         #[serde(rename = "startTime")]
         start_time: Option<String>,
         #[serde(rename = "endTime")]
         end_time: Option<String>,
+        #[serde(rename = "graceMinutes")]
+        grace_minutes: Option<i64>,
     }
     let b: B =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid batch.".into()))?;
-    if let Some(schedule) = &b.schedule {
+    let validated_schedule = if let Some(schedule) = &b.schedule {
         let start = schedule
             .start_time
             .as_deref()
@@ -1423,7 +1658,29 @@ async fn batches_patch(
             .as_deref()
             .ok_or_else(|| AppError::BadRequest("Invalid schedule.".into()))?;
         validate_schedule_times(start, end)?;
-    }
+        let label = match schedule.label.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::BadRequest("Schedule label is required.".into()));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        let grace = match schedule.grace_minutes {
+            Some(value) => {
+                if !(0..=i32::MAX as i64).contains(&value) {
+                    return Err(AppError::BadRequest("Invalid graceMinutes".into()));
+                }
+                Some(value as i32)
+            }
+            None => None,
+        };
+        Some((schedule.id.clone(), label, start.to_string(), end.to_string(), grace))
+    } else {
+        None
+    };
     let mut tx = state.db.begin().await?;
     if let Some(n) = &b.name {
         let trimmed = n.trim();
@@ -1478,32 +1735,138 @@ async fn batches_patch(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(c) = &b.technical_staff_id {
-        if auth.0.role == "ADMIN" && c != &auth.0.sub {
-            return Err(AppError::Forbidden);
+    if let Some(staff_update) = &b.technical_staff_id {
+        match staff_update {
+            None => {
+                if scope.technical_staff_id().is_some() {
+                    return Err(AppError::Forbidden);
+                }
+                sqlx::query(
+                    "UPDATE \"Batch\" SET technical_staff_id=NULL,\"updatedAt\"=NOW() WHERE batch_id=$1",
+                )
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            Some(c) => {
+                if scope.technical_staff_id().is_some() && *c != auth.0.sub {
+                    return Err(AppError::Forbidden);
+                }
+                if sqlx::query("SELECT user_id AS id FROM \"User\" WHERE user_id=$1 AND role::text='ADMIN' AND status::text='ACTIVE' FOR SHARE")
+                    .bind(c)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .is_none()
+                {
+                    return Err(AppError::BadRequest(
+                        "Choose an active Technical Staff account.".into(),
+                    ));
+                }
+                sqlx::query(
+                    "UPDATE \"Batch\" SET technical_staff_id=$1,\"updatedAt\"=NOW() WHERE batch_id=$2",
+                )
+                .bind(c)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
-        if sqlx::query("SELECT user_id AS id FROM \"User\" WHERE user_id=$1 AND role::text='ADMIN' AND status::text='ACTIVE' FOR SHARE")
-            .bind(c)
+    }
+    if let Some((schedule_id, label, start_time, end_time, grace_minutes)) = &validated_schedule {
+        if let Some(target_schedule_id) = schedule_id {
+            let res = sqlx::query(
+                "UPDATE \"Schedule\" SET label=COALESCE($1, label),\"startTime\"=$2,\"endTime\"=$3,\"graceMinutes\"=COALESCE($4, \"graceMinutes\") WHERE schedule_id=$5 AND \"batchId\"=$6",
+            )
+            .bind(label.as_deref())
+            .bind(start_time)
+            .bind(end_time)
+            .bind(*grace_minutes)
+            .bind(target_schedule_id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(AppError::NotFound);
+            }
+        } else {
+            let existing_schedule_id: Option<String> = sqlx::query_scalar(
+                "SELECT schedule_id FROM \"Schedule\" WHERE \"batchId\"=$1 ORDER BY \"isActive\" DESC, \"createdAt\" ASC LIMIT 1 FOR UPDATE",
+            )
+            .bind(&id)
             .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-        {
-            return Err(AppError::BadRequest(
-                "Choose an active Technical Staff account.".into(),
-            ));
+            .await?;
+            if let Some(existing_id) = existing_schedule_id {
+                sqlx::query(
+                    "UPDATE \"Schedule\" SET label=COALESCE($1, label),\"startTime\"=$2,\"endTime\"=$3,\"graceMinutes\"=COALESCE($4, \"graceMinutes\") WHERE schedule_id=$5",
+                )
+                .bind(label.as_deref())
+                .bind(start_time)
+                .bind(end_time)
+                .bind(*grace_minutes)
+                .bind(&existing_id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO \"Schedule\" (schedule_id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\",\"isActive\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,true,NOW())",
+                )
+                .bind(uuid::Uuid::new_v4().to_string())
+                .bind(&id)
+                .bind(label.as_deref().unwrap_or("Regular Shift"))
+                .bind(start_time)
+                .bind(end_time)
+                .bind(grace_minutes.unwrap_or(15))
+                .execute(&mut *tx)
+                .await?;
+            }
         }
-        sqlx::query(
-            "UPDATE \"Batch\" SET technical_staff_id=$1,\"updatedAt\"=NOW() WHERE batch_id=$2",
-        )
-        .bind(c)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE \"Batch\" SET \"updatedAt\"=NOW() WHERE batch_id=$1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
-    crate::audit::write_audit_log(&state, Some(&auth.0.sub), "BATCH_UPDATED", "Batch", &id, json!({"name": b.name, "section": b.section, "academicYear": b.academic_year, "isActive": b.is_active})).await?;
+    crate::audit::write_audit_log(
+        &state,
+        Some(&auth.0.sub),
+        "BATCH_UPDATED",
+        "Batch",
+        &id,
+        json!({
+            "name": b.name,
+            "section": b.section,
+            "academicYear": b.academic_year,
+            "isActive": b.is_active,
+            "technicalStaffId": b.technical_staff_id,
+            "schedule": validated_schedule.as_ref().map(|(sid, lbl, st, et, gm)| json!({
+                "id": sid,
+                "label": lbl,
+                "startTime": st,
+                "endTime": et,
+                "graceMinutes": gm,
+            })),
+        }),
+    )
+    .await?;
     let updated = sqlx::query("SELECT batch_id AS id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE batch_id=$1").bind(&id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"batch": batch_json(&updated)?})))
+    let schedules: Vec<serde_json::Value> = sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE \"batchId\"=$1 ORDER BY \"startTime\" ASC")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|s| {
+            Ok::<_, sqlx::Error>(json!({
+                "id": s.try_get::<String, _>("id")?,
+                "label": s.try_get::<String, _>("label")?,
+                "startTime": s.try_get::<String, _>("startTime")?,
+                "endTime": s.try_get::<String, _>("endTime")?,
+                "graceMinutes": s.try_get::<i32, _>("graceMinutes")?,
+            }))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut batch_value = batch_json(&updated)?;
+    batch_value["schedules"] = json!(schedules);
+    Ok(Json(json!({"batch": batch_value})))
 }
 
 #[cfg(test)]

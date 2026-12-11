@@ -274,8 +274,13 @@ describe("audit fixes for admin and superadmin", () => {
   });
 
   it("revokes existing admin and student sessions through reactivation", async () => {
+    const staff = await user("status-staff", { role: "ADMIN" });
+    const studentBatch = await batch("status-batch", staff.id);
     for (const role of ["ADMIN", "STUDENT"] as const) {
-      const account = await user(`status-${role.toLowerCase()}`, { role });
+      const account = await user(`status-${role.toLowerCase()}`, {
+        role,
+        ...(role === "STUDENT" ? { batchId: studentBatch.id } : {}),
+      });
       const cookie = await login(account.email);
       const endpoint = role === "ADMIN" ? "/api/superadmin/admins" : "/api/admin/students";
       const restrictedStatus = role === "ADMIN" ? "DEACTIVATED" : "SUSPENDED";
