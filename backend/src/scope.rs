@@ -23,6 +23,14 @@ impl Role {
 
 pub(crate) const CONVERSATION_ACCESS_PREDICATE: &str = "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=u.user_id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))";
 
+pub(crate) const CONVERSATION_MEMBER_CANDIDATES: &str = r#"
+    SELECT stored."userId" FROM "ConversationMember" stored
+    WHERE stored."conversationId" = c.conversation_id
+    UNION
+    SELECT student.user_id FROM "User" student
+    WHERE c.type = 'BATCH' AND student."batchId" = c."batchId" AND student.role = 'STUDENT'
+"#;
+
 /// Deep authorization and Technical Staff Scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.
 #[derive(Clone, Debug)]

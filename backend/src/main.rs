@@ -8,7 +8,9 @@ mod import;
 mod lab_inspections;
 mod lab_inventory;
 mod mail;
+mod messaging;
 mod middleware;
+mod notifications;
 mod pdf;
 mod policy;
 mod routes;
@@ -446,3 +448,6 @@ mod tests {
         assert!(!orphan_exists);
     }
 }
+
+#[cfg(test)]
+mod notification_trigger_tests;

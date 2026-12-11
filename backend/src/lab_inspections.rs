@@ -309,6 +309,23 @@ pub(crate) async fn submit(
         json!({"roomId": input.room_id, "itemCount": input.items.len()}),
     )
     .await?;
+    if let Some(staff_id) = assigned_admin.as_deref() {
+        let flagged = input
+            .items
+            .iter()
+            .filter(|item| item.condition != "FUNCTIONING")
+            .count();
+        let unit_label = if flagged == 1 { "unit" } else { "units" };
+        crate::notifications::insert_notification_tx(
+            &mut tx,
+            staff_id,
+            "INSPECTION",
+            "Lab Inspection submitted",
+            &format!("A Lab Inspection was submitted with {flagged} flagged {unit_label}."),
+            "/inspections",
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Submission::Created(iid))
 }

@@ -1,7 +1,8 @@
 use crate::audit::write_audit_log;
 use crate::error::{AppError, Result};
+use crate::messaging::{insert_message, MessageInput};
 use crate::middleware::AuthUser;
-use crate::scope::CONVERSATION_ACCESS_PREDICATE;
+use crate::scope::{CONVERSATION_ACCESS_PREDICATE, CONVERSATION_MEMBER_CANDIDATES};
 use crate::state::AppState;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -25,19 +26,6 @@ struct MsgSendInput {
     recipient_ids: Option<Vec<String>>,
     #[serde(rename = "batchId")]
     batch_id: Option<String>,
-    body: String,
-    #[serde(rename = "attachmentKey")]
-    attachment_key: Option<String>,
-    #[serde(rename = "attachmentName")]
-    attachment_name: Option<String>,
-    #[serde(rename = "attachmentMime")]
-    attachment_mime: Option<String>,
-    #[serde(rename = "attachmentSize")]
-    attachment_size: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct MessageInput {
     body: String,
     #[serde(rename = "attachmentKey")]
     attachment_key: Option<String>,
@@ -546,32 +534,13 @@ async fn insert_and_load_message(
     conv_id: &str,
     sender_id: &str,
     input: &MessageInput,
-    mut tx: Option<Transaction<'_, Postgres>>,
+    tx: Option<Transaction<'_, Postgres>>,
 ) -> Result<serde_json::Value> {
-    let mid = Uuid::new_v4().to_string();
-    // Only conversation creation and direct-pair reuse already have a transaction.
-    {
-        let mut connection;
-        let db = match tx.as_mut() {
-            Some(tx) => &mut **tx,
-            None => {
-                connection = state.db.acquire().await?;
-                &mut *connection
-            }
-        };
-        sqlx::query("INSERT INTO \"Message\" (message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())")
-            .bind(&mid).bind(conv_id).bind(sender_id).bind(&input.body)
-            .bind(input.attachment_key.as_deref()).bind(input.attachment_name.as_deref())
-            .bind(input.attachment_mime.as_deref()).bind(input.attachment_size.map(|x| x as i32))
-            .execute(&mut *db).await?;
-        sqlx::query("UPDATE \"Conversation\" SET \"updatedAt\"=NOW() WHERE conversation_id=$1")
-            .bind(conv_id)
-            .execute(&mut *db)
-            .await?;
-    }
-    if let Some(tx) = tx {
-        tx.commit().await?;
-    }
+    let tx = match tx {
+        Some(tx) => tx,
+        None => state.db.begin().await?,
+    };
+    let mid = insert_message(tx, conv_id, sender_id, input).await?;
     crate::audit::log_audit_failure(
         write_audit_log(
         state,
@@ -642,14 +611,7 @@ async fn conversation_members(
                   COALESCE(cm."joinedAt", GREATEST(c."createdAt", u."createdAt"))::timestamptz AS "joinedAt",
                   u."fullName", u.email, u.role::text
            FROM "Conversation" c
-           JOIN LATERAL (
-               SELECT stored."userId" FROM "ConversationMember" stored
-               WHERE stored."conversationId" = c.conversation_id
-               UNION
-               SELECT student.user_id FROM "User" student
-               WHERE c.type::text = 'BATCH' AND student."batchId" = c."batchId"
-                 AND student.role::text = 'STUDENT'
-           ) candidate ON true
+           JOIN LATERAL ({CONVERSATION_MEMBER_CANDIDATES}) candidate ON true
            JOIN "User" u ON u.user_id = candidate."userId"
            LEFT JOIN "ConversationMember" cm ON cm."conversationId" = c.conversation_id AND cm."userId" = u.user_id
            WHERE c.conversation_id = ANY($1) AND {CONVERSATION_ACCESS_PREDICATE}"#

@@ -337,3 +337,19 @@ additive integer `*Minutes` fields:
 - `GET /api/messages`: inbox list returns the latest message (`rn = 1`) per conversation; `GET /api/messages?studentId=...` returns `{ conversation }` for direct conversation lookup.
 - `GET /api/inspections`: list rows return `itemCounts` (`{ total, functioning, maintenance, repair, photos }`) instead of full `items` arrays (`GET /api/inspections/:id` continues returning full `items`).
 - `GET /api/files/*key`: streams Evidence via `ReaderStream` with `ETag`, `Cache-Control: private, max-age=300`, and `304 Not Modified` support for `If-None-Match`.
+
+## Technical Staff deactivation
+
+`PATCH /api/superadmin/admins` returns HTTP `409` when a deactivation would
+leave active Batches or Lab Rooms assigned to the account. The response includes
+`error`, `activeAssignedBatchCount`, and `activeAssignedLabRoomCount`. A rejected
+request leaves the account and its credentials unchanged.
+
+## Institutional notifications
+
+`GET /api/notifications` now includes `ATTENDANCE` for approved, rejected, and
+corrected Duty Shifts, and `INSPECTION` for every submitted Lab Inspection with
+assigned Technical Staff. The inspection notification gives the flagged unit
+count. `MESSAGE` is sent to each other conversation member if they have no
+unread message notification for that conversation. `SYSTEM_ALERT` is sent to
+each active Technical Head when an account reaches the sign-in lockout threshold.

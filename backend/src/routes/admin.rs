@@ -1721,11 +1721,13 @@ async fn batches_patch(
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
     scope.require_staff()?;
-    let existing = sqlx::query("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let mut tx = state.db.begin().await?;
+    let existing =
+        sqlx::query(r#"SELECT technical_staff_id FROM "Batch" WHERE batch_id=$1 FOR UPDATE"#)
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
     let technical_staff_id: Option<String> = existing.try_get("technical_staff_id")?;
     scope.can_manage_batch(technical_staff_id.as_deref())?;
     #[derive(Deserialize)]
@@ -1786,7 +1788,11 @@ async fn batches_patch(
     } else {
         None
     };
-    let mut tx = state.db.begin().await?;
+    if b.is_active == Some(true) && b.technical_staff_id.is_none() {
+        if let Some(staff_id) = technical_staff_id.as_deref() {
+            validate_batch_staff(&mut tx, staff_id).await?;
+        }
+    }
     if let Some(n) = &b.name {
         let trimmed = n.trim();
         if trimmed.chars().count() < 2 {

@@ -688,6 +688,28 @@ pub async fn time_out(
     })
 }
 
+async fn notify_duty_shifts(
+    conn: &mut PgConnection,
+    attendance_ids: &[&str],
+    title: &str,
+    body: &str,
+) -> Result<()> {
+    sqlx::query(
+        r#"INSERT INTO "Notification" (notification_id, "userId", type, title, body, link)
+           SELECT gen_random_uuid()::text, "studentId", 'ATTENDANCE', $2, $3, '/attendance'
+           FROM "AttendanceLog" WHERE attendance_log_id = ANY($1)"#,
+    )
+    .bind(attendance_ids)
+    .bind(title)
+    .bind(body)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+const DUTY_APPROVED_TITLE: &str = "Duty Shift approved";
+const DUTY_APPROVED_BODY: &str = "Your Accredited Hours have been updated.";
+
 pub async fn review(
     db: &PgPool,
     scope: &ActorScope<'_>,
@@ -762,6 +784,15 @@ pub async fn review(
         attendance_id,
         json!({"remarks": remarks}),
     ).await?;
+    let (title, body) = if status == "APPROVED" {
+        (DUTY_APPROVED_TITLE, DUTY_APPROVED_BODY)
+    } else {
+        (
+            "Duty Shift rejected",
+            "Open Attendance to review the decision.",
+        )
+    };
+    notify_duty_shifts(&mut tx, &[attendance_id], title, body).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -856,11 +887,19 @@ async fn approve_clean_with_chunk_size(
         }
         let updated_rows = update_query
             .push(" RETURNING a.attendance_log_id AS id")
-            .build()
+            .build_query_scalar::<String>()
             .fetch_all(&mut *tx)
             .await?;
 
         let approved_count = updated_rows.len();
+        let updated_ids: Vec<&str> = updated_rows.iter().map(String::as_str).collect();
+        notify_duty_shifts(
+            &mut tx,
+            &updated_ids,
+            DUTY_APPROVED_TITLE,
+            DUTY_APPROVED_BODY,
+        )
+        .await?;
         let operation_id = Uuid::new_v4().to_string();
         crate::audit::write_audit_log_tx(
             &mut tx,
@@ -1027,6 +1066,14 @@ pub async fn approve_selected(
         ));
     }
 
+    let updated_ids: Vec<&str> = approved_ids.iter().map(String::as_str).collect();
+    notify_duty_shifts(
+        &mut tx,
+        &updated_ids,
+        DUTY_APPROVED_TITLE,
+        DUTY_APPROVED_BODY,
+    )
+    .await?;
     let approved_count = updated_rows.len();
     let operation_id = Uuid::new_v4().to_string();
     crate::audit::write_audit_log_tx(
@@ -1139,6 +1186,13 @@ pub async fn correct(
             "reason": reason.trim()
         }),
     ).await?;
+    notify_duty_shifts(
+        &mut tx,
+        &[attendance_id],
+        "Duty Shift corrected",
+        "Your Time-In or Time-Out was updated.",
+    )
+    .await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }

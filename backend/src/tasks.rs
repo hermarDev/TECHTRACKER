@@ -1,5 +1,6 @@
 use crate::duty::{self, ACTIVE_DUTY_TODAY_SQL};
 use crate::error::{AppError, Result};
+use crate::notifications::insert_notification_tx;
 use crate::policy::SystemPolicy;
 use crate::scope::{ActorScope, Role};
 use crate::storage::{EvidenceStorage, PreparedUpload, UploadGuard};
@@ -7,7 +8,7 @@ use crate::validation::{like_pattern, normalize_pagination};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{postgres::PgRow, PgPool, QueryBuilder, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -1146,26 +1147,6 @@ pub async fn review(
     let assignment = TaskAssignmentRecord::from_row(&updated)?;
     tx.commit().await?;
     Ok(assignment)
-}
-
-async fn insert_notification_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    user_id: &str,
-    kind: &str,
-    title: &str,
-    body: &str,
-    link: &str,
-) -> Result<()> {
-    sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,$3::\"NotificationType\",$4,$5,$6,false,NOW())")
-        .bind(Uuid::new_v4().to_string())
-        .bind(user_id)
-        .bind(kind)
-        .bind(title)
-        .bind(body)
-        .bind(link)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]
