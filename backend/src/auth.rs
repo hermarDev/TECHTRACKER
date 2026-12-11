@@ -385,6 +385,7 @@ async fn record_sign_in_failure(
 ) -> Result<SignInOutcome, AppError> {
     // Recheck after bcrypt so concurrent failures cannot extend an active lock. An expired
     // lockout resets the counter so one wrong password cannot immediately re-lock.
+    let mut tx = db.begin().await?;
     let failure = sqlx::query_as::<_, (i32, Option<DateTime<Utc>>)>(
         r#"UPDATE "User"
            SET "failedLoginCount" = CASE WHEN "lockedUntil" IS NOT NULL THEN 1
@@ -400,10 +401,23 @@ async fn record_sign_in_failure(
     .bind(&account.id)
     .bind(account.token_version)
     .bind(now.naive_utc())
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    if let Some((MAX_FAILED_LOGIN_ATTEMPTS, _)) = failure {
+    let triggered_lockout = matches!(failure, Some((_, Some(_))));
+    if triggered_lockout {
+        sqlx::query(
+            r#"INSERT INTO "Notification" (notification_id, "userId", type, title, body, link)
+               SELECT gen_random_uuid()::text, user_id, 'SYSTEM_ALERT', 'Account locked', $1, '/superadmin'
+               FROM "User" WHERE role = 'SUPERADMIN' AND status = 'ACTIVE'"#,
+        )
+        .bind(format!("Account {email} was locked after {MAX_FAILED_LOGIN_ATTEMPTS} failed sign-in attempts."))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    if triggered_lockout {
         let _ = queue_email_outbox_db(
             db,
             email,
@@ -564,6 +578,28 @@ pub(crate) async fn revoke_staff_credentials(
     staff_id: &str,
     status: &str,
 ) -> Result<(), AppError> {
+    if status == "DEACTIVATED" {
+        // Assignment writes hold a shared lock on the assignee through commit.
+        sqlx::query(r#"SELECT 1 FROM "User" WHERE user_id = $1 FOR NO KEY UPDATE"#)
+            .bind(staff_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let (batch_count, lab_room_count) = sqlx::query_as::<_, (i64, i64)>(
+            r#"SELECT
+                (SELECT COUNT(*) FROM "Batch" WHERE technical_staff_id = $1 AND "isActive"),
+                (SELECT COUNT(*) FROM "LabRoom" WHERE "assignedAdminId" = $1 AND "isActive")"#,
+        )
+        .bind(staff_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if batch_count > 0 || lab_room_count > 0 {
+            return Err(AppError::ActiveStaffAssignments {
+                batch_count,
+                lab_room_count,
+            });
+        }
+    }
     sqlx::query(
         r#"UPDATE "User"
            SET status = $1::"UserStatus",

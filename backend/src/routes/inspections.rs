@@ -236,12 +236,12 @@ async fn create(
             return Err(AppError::BadRequest("Invalid unit condition".into()));
         }
     }
-    // room
+    let mut tx = state.db.begin().await?;
     let room = sqlx::query(
-        "SELECT lab_room_id AS id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE lab_room_id=$1",
+        "SELECT lab_room_id AS id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE lab_room_id=$1 FOR SHARE",
     )
     .bind(&input.room_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound)?;
     let scope = auth.scope()?;
@@ -249,7 +249,7 @@ async fn create(
     let assigned_student: Option<String> = room.try_get("assignedStudentId")?;
     let is_active: bool = room.try_get("isActive")?;
     let allow_open = if scope.role == crate::scope::Role::Student {
-        crate::policy::SystemPolicy::load(&state.db)
+        crate::policy::SystemPolicy::load_conn(&mut tx)
             .await?
             .allow_open_lab_inspections
     } else {
@@ -269,7 +269,7 @@ async fn create(
         sqlx::query("SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND computer_unit_id = ANY($2)")
             .bind(&input.room_id)
             .bind(&unit_ids)
-            .fetch_all(&state.db)
+            .fetch_all(&mut *tx)
             .await?;
     if matched_units.len() != unit_ids.len() {
         return Err(AppError::BadRequest(
@@ -300,7 +300,6 @@ async fn create(
         }
     }
     let iid = Uuid::new_v4().to_string();
-    let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO \"Inspection\" (inspection_id,\"roomId\",\"inspectorId\",status,\"summaryNote\",\"createdAt\") VALUES ($1,$2,$3,'SUBMITTED',$4,NOW())")
         .bind(&iid).bind(&input.room_id).bind(&auth.0.sub).bind(input.summary_note.as_deref()).execute(&mut *tx).await?;
     let item_ids: Vec<String> = input
@@ -360,6 +359,23 @@ async fn create(
         &iid,
         json!({"roomId": input.room_id, "itemCount": input.items.len()}),
     ).await?;
+    if let Some(staff_id) = assigned_admin.as_deref() {
+        let flagged = input
+            .items
+            .iter()
+            .filter(|item| item.condition != "FUNCTIONING")
+            .count();
+        let unit_label = if flagged == 1 { "unit" } else { "units" };
+        crate::notifications::insert_notification_tx(
+            &mut tx,
+            staff_id,
+            "INSPECTION",
+            "Lab Inspection submitted",
+            &format!("A Lab Inspection was submitted with {flagged} flagged {unit_label}."),
+            "/inspections",
+        )
+        .await?;
+    }
     tx.commit().await?;
     // fetch created
     let insp = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&iid).fetch_one(&state.db).await?;

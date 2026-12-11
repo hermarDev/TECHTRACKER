@@ -315,3 +315,19 @@ additive integer `*Minutes` fields:
 - `PATCH /api/superadmin/escalations` accepts `APPROVED` and `DISMISSED` with a non-empty ruling note. Historical `UPHELD` cases remain available through `GET /api/superadmin/escalations?status=UPHELD`.
 - Approval of a case with a missing source Duty Shift returns `400` with `{"error":"Source record missing"}`. A documented rejection closes the case and notifies the Student.
 - Escalation Case ruling and Lab Inspection review receipts confirm committed writes, including their respective audit entries.
+
+## Technical Staff deactivation
+
+`PATCH /api/superadmin/admins` returns HTTP `409` when a deactivation would
+leave active Batches or Lab Rooms assigned to the account. The response includes
+`error`, `activeAssignedBatchCount`, and `activeAssignedLabRoomCount`. A rejected
+request leaves the account and its credentials unchanged.
+
+## Institutional notifications
+
+`GET /api/notifications` now includes `ATTENDANCE` for approved, rejected, and
+corrected Duty Shifts, and `INSPECTION` for every submitted Lab Inspection with
+assigned Technical Staff. The inspection notification gives the flagged unit
+count. `MESSAGE` is sent to each other conversation member if they have no
+unread message notification for that conversation. `SYSTEM_ALERT` is sent to
+each active Technical Head when an account reaches the sign-in lockout threshold.

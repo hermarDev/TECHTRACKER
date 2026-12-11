@@ -17,6 +17,11 @@ pub enum AppError {
     NotFound,
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("Technical Staff account has active assignments")]
+    ActiveStaffAssignments {
+        batch_count: i64,
+        lab_room_count: i64,
+    },
     #[error("internal: {0}")]
     Internal(String),
     #[error("db error: {0}")]
@@ -32,6 +37,17 @@ impl IntoResponse for AppError {
             AppError::ForbiddenMessage(m) => (StatusCode::FORBIDDEN, json!({"error": m})),
             AppError::NotFound => (StatusCode::NOT_FOUND, json!({"error": "Not found"})),
             AppError::Conflict(m) => (StatusCode::CONFLICT, json!({"error": m})),
+            AppError::ActiveStaffAssignments {
+                batch_count,
+                lab_room_count,
+            } => (
+                StatusCode::CONFLICT,
+                json!({
+                    "error": "Reassign active Batches and Lab Rooms before deactivating this Technical Staff account.",
+                    "activeAssignedBatchCount": batch_count,
+                    "activeAssignedLabRoomCount": lab_room_count
+                }),
+            ),
             AppError::Internal(m) => {
                 tracing::error!("internal error: {m}");
                 (

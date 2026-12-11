@@ -635,15 +635,23 @@ pub async fn patch_room_or_unit(
         return Err(AppError::BadRequest("Invalid capacity".into()));
     }
     let mut tx = pool.begin().await?;
-    let current =
-        sqlx::query("SELECT name,capacity FROM \"LabRoom\" WHERE lab_room_id=$1 FOR UPDATE")
-            .bind(room_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+    let current = sqlx::query(
+        r#"SELECT name, capacity, "assignedAdminId" FROM "LabRoom" WHERE lab_room_id=$1 FOR UPDATE"#,
+    )
+    .bind(room_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let active = body.get("isActive").and_then(serde_json::Value::as_bool);
+    let existing_admin: Option<String> = current.try_get("assignedAdminId")?;
+    let admin_to_validate = match admin_id {
+        Some(value) => value.as_str(),
+        None if active == Some(true) => existing_admin.as_deref(),
+        None => None,
+    };
     validate_room_assignees(
         &mut tx,
-        admin_id.and_then(serde_json::Value::as_str),
+        admin_to_validate,
         student_id.and_then(serde_json::Value::as_str),
     )
     .await?;
@@ -703,7 +711,7 @@ pub async fn patch_room_or_unit(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(active) = body.get("isActive").and_then(serde_json::Value::as_bool) {
+    if let Some(active) = active {
         sqlx::query("UPDATE \"LabRoom\" SET \"isActive\"=$1 WHERE lab_room_id=$2")
             .bind(active)
             .bind(room_id)
