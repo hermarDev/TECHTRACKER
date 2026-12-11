@@ -124,7 +124,10 @@ function AttendanceReviewModalBody({
   React.useEffect(() => {
     if (focusRemarksPendingRef.current && (showNote || rejectMode)) {
       focusRemarksPendingRef.current = false;
-      remarksRef.current?.focus();
+      const raf = window.requestAnimationFrame(() => {
+        remarksRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
   }, [showNote, rejectMode]);
 

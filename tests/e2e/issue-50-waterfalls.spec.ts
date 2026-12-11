@@ -126,14 +126,14 @@ test.describe("Issue #50: eliminate request waterfalls, off-duty ticks, and hidd
     await page.goto("/admin/attendance");
     await expect(page.getByRole("heading", { name: "Attendance Review" })).toBeVisible();
     expect(meCalls).toBe(1);
-    expect(notifCalls).toBe(1);
+    await expect.poll(() => notifCalls).toBe(1);
 
     meCalls = 0;
     notifCalls = 0;
     await page.goto("/admin/tasks");
     await expect(page.getByRole("heading", { name: /Task/i }).first()).toBeVisible();
     expect(meCalls).toBe(1);
-    expect(notifCalls).toBe(1);
+    await expect.poll(() => notifCalls).toBe(1);
   });
 
   test("LiveDutyPanel pauses 30s polling when tab is hidden and resumes when visible", async ({ page }) => {
@@ -161,6 +161,7 @@ test.describe("Issue #50: eliminate request waterfalls, off-duty ticks, and hidd
       route.fulfill({
         json: {
           usersByRole: [],
+          escalationsByStatus: [],
           batchesTotal: 0,
           roomsTotal: 0,
           openEscalations: 0,
@@ -179,9 +180,14 @@ test.describe("Issue #50: eliminate request waterfalls, off-duty ticks, and hidd
         json: {
           serverTime: "2026-05-01T08:00:00.000Z",
           shiftDate: "2026-05-01",
-          summary: { onDuty: 0, idle: 0, completedToday: 0, priorDayOpen: 0 },
+          summary: {
+            onDutyTotal: 0,
+            expectedActiveStudents: 0,
+            priorDayOpenCount: 0,
+            idleCount: 0,
+            bySchedule: [],
+          },
           items: [],
-          scheduleLabels: [],
         },
       });
     });

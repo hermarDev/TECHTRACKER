@@ -8,7 +8,7 @@ const ADMIN_EMAIL = "coordinator@aclc-mandaue.edu.ph";
 
 async function loginAsAdmin(page: Page) {
   await page.goto("/login");
-  await page.getByLabel("Institutional Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Email address").fill(ADMIN_EMAIL);
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/admin$/);
@@ -63,7 +63,9 @@ test("Issue #48: dashboard KPI, inline batch schedule edit, manage student dropd
 
     // 2. Inline batch schedule editor on Batches screen
     await page.goto("/admin/batches");
-    const batchRow = page.getByRole("row", { name: new RegExp(`E2E Batch ${run}`) });
+    const batchRow = page
+      .locator('[data-testid="responsive-table-desktop"]:visible tr, [data-testid="responsive-table-mobile"]:visible [data-testid="responsive-table-row"]')
+      .filter({ hasText: `E2E Batch ${run}` });
     await batchRow.getByRole("button", { name: "Edit" }).click();
     await page.getByLabel("Schedule label").fill("Afternoon");
     await page.getByLabel("Start time").fill("13:00");
@@ -77,14 +79,16 @@ test("Issue #48: dashboard KPI, inline batch schedule edit, manage student dropd
     await page.getByRole("button", { name: "Pending Verification" }).click();
     await page.getByRole("button", { name: "Unassigned" }).click();
 
+    const visibleTable = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
     await page.getByPlaceholder("Search name, ID, email, or section").fill(run);
-    await expect(page.getByText(pending1.fullName)).toBeVisible();
+    await expect(visibleTable.getByText(pending1.fullName)).toBeVisible();
 
     // Open Manage Student modal directly (without opening Import wizard first) and verify Batch dropdown is populated
-    const row1 = page.getByRole("row", { name: new RegExp(pending1.fullName) });
-    await row1.getByRole("button", { name: `More actions for ${pending1.fullName}` }).click();
+    await visibleTable.getByRole("button", { name: `More actions for ${pending1.fullName}` }).click();
     await page.getByRole("menuitem", { name: "Manage account" }).click();
-    await page.getByLabel("Batch").click();
+    await page.getByRole("combobox", { name: "Batch" }).click();
     await expect(page.getByRole("option", { name: new RegExp(`E2E Batch ${run}`) })).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Cancel" }).click();
@@ -93,7 +97,7 @@ test("Issue #48: dashboard KPI, inline batch schedule edit, manage student dropd
     await page.getByRole("checkbox", { name: `Select ${pending1.fullName}` }).click();
     await page.getByRole("checkbox", { name: `Select ${pending2.fullName}` }).click();
     await page.getByRole("button", { name: "Verify & assign to Batch" }).click();
-    await page.getByLabel("Batch").click();
+    await page.getByRole("combobox", { name: "Batch" }).click();
     await page.getByRole("option", { name: new RegExp(`E2E Batch ${run}`) }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Verify & assign to Batch" }).click();
 

@@ -19,6 +19,9 @@ test("a missing source Duty Shift allows only a rejection with a note", async ({
     const data = open && submissions.length === 0 ? [row] : [];
     return route.fulfill({ json: { data, total: data.length } });
   });
+  await page.route("**/api/superadmin/escalations/missing-source-case", (route) =>
+    route.fulfill({ json: { linkedRecord: null } }),
+  );
   await page.route("**/api/attendance?*", (route) => route.fulfill({ json: { items: [], total: 0 } }));
   await page.route("**/api/superadmin/escalations", (route) => {
     submissions.push(route.request().postDataJSON());
