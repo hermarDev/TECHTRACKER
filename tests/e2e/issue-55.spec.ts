@@ -41,7 +41,7 @@ test("Issue #55: email verification confirmation page and user-scoped Batch wiza
 
   // Clicking the confirmation button submits POST /api/auth/verify and activates
   await page.getByRole("button", { name: "Confirm email verification" }).click();
-  await expect(page.getByText(/Email verified\. Your account is now active/i)).toBeVisible();
+  await expect(page.getByText(/Email verified\. Your account is now active/i).first()).toBeVisible();
   const activated = await db.user.findUniqueOrThrow({ where: { email } });
   expect(activated.status).toBe("ACTIVE");
 
@@ -58,13 +58,13 @@ test("Issue #55: email verification confirmation page and user-scoped Batch wiza
   });
 
   await page.goto("/login");
-  await page.getByLabel("Institutional Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Email address").fill(ADMIN_EMAIL);
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/admin$/);
 
   await page.goto("/admin/batches");
-  await page.getByRole("button", { name: "Create batch" }).click();
+  await page.getByRole("button", { name: "New Batch" }).click();
   await page.getByLabel("Batch name").fill(`Draft Batch ${run}`);
 
   const scopedKey = await page.evaluate(
@@ -76,13 +76,13 @@ test("Issue #55: email verification confirmation page and user-scoped Batch wiza
   // Switch user on the same browser workstation: otherAdmin must not see staff's draft
   await page.request.post("/api/auth/logout");
   await page.goto("/login");
-  await page.getByLabel("Institutional Email").fill(otherAdmin.email);
+  await page.getByLabel("Email address").fill(otherAdmin.email);
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/admin$/);
 
   await page.goto("/admin/batches");
-  await page.getByRole("button", { name: "Create batch" }).click();
+  await page.getByRole("button", { name: "New Batch" }).click();
   await expect(page.getByLabel("Batch name")).toHaveValue("");
 
   await db.user.deleteMany({ where: { id: { in: [activated.id, otherAdmin.id] } } });

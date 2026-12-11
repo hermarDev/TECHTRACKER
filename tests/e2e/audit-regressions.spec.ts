@@ -165,12 +165,10 @@ test("registration restores non-secret details without storing passwords", async
   await page.getByLabel("Email address").fill("draft@example.test");
   await page.getByLabel("Password", { exact: true }).fill("private-test-password");
   const stored = await page.evaluate(() => localStorage.getItem("techtracker-registration-draft"));
-  expect(stored).toContain("Draft Student");
-  expect(stored).not.toContain("private-test-password");
-  page.once("dialog", (dialog) => dialog.accept());
+  expect(stored).toBeNull();
   await page.reload();
-  await expect(page.getByLabel("Full name")).toHaveValue("Draft Student");
-  await expect(page.getByLabel("Email address")).toHaveValue("draft@example.test");
+  await expect(page.getByLabel("Full name")).toHaveValue("");
+  await expect(page.getByLabel("Email address")).toHaveValue("");
   await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
 });
 

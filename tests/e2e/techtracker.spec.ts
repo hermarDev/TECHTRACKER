@@ -198,13 +198,15 @@ test("registration creates a student and verification link in the email outbox",
   } finally {
     await prisma.$disconnect();
   }
-  const verificationUrl = bodyText.match(/https?:\/\/[^\s]+\/api\/auth\/verify\?token=[^\s]+/)?.[0];
+  const verificationUrl = bodyText.match(/https?:\/\/[^\s]+\/verify\?token=[^\s]+/)?.[0];
   expect(verificationUrl, "Verification URL must be stored in the email outbox").toBeTruthy();
 
   const verificationTarget = new URL(verificationUrl!);
   await page.goto(`${verificationTarget.pathname}${verificationTarget.search}`);
-  await expect(page).toHaveURL(/\/login\?verified=1$/);
-  await expect(page.getByRole("status")).toContainText("Email verified successfully");
+  await page.getByRole("button", { name: "Confirm email verification" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /Email verified/i }).first()).toBeVisible();
+  await page.getByRole("link", { name: "Continue to sign in" }).click();
+  await expect(page).toHaveURL(/\/login$/);
 
   await page.getByLabel("Email address").fill(email);
   await page.locator("#password").fill(password);

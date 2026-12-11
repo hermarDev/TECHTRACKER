@@ -447,6 +447,7 @@ test("Reset inspection asks for confirmation before discarding unit data", async
     ],
   };
   await page.route("**/api/inspections/rooms", (route) => route.fulfill({ json: { rooms: [room] } }));
+  await page.route(`**/api/inspections/rooms/${room.id}`, (route) => route.fulfill({ json: { room } }));
 
   await login(page, STUDENT_EMAIL, "/student");
   await page.goto("/inspections/room-1");

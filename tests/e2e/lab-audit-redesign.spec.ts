@@ -29,6 +29,9 @@ async function mockRoom(page: Page, room = MOCK_ROOM) {
   await page.route("**/api/inspections/rooms", (route) =>
     route.fulfill({ json: { rooms: [room] } })
   );
+  await page.route(`**/api/inspections/rooms/${room.id}`, (route) =>
+    route.fulfill({ json: { room } })
+  );
 }
 
 test.describe("Lab Inspection submission contract", () => {
@@ -100,7 +103,9 @@ test.describe("Lab Inspection submission contract", () => {
     await expect(page.getByText("Room roster changed", { exact: true })).toBeVisible();
     await expect(page.getByText("COMPLAB1-WS-02 (removed)")).toBeVisible();
     await expect(page.getByText("1 of 2 reviewed")).toBeVisible();
-    await expect(page.locator('[aria-label="COMPLAB1-WS-05, Not reviewed, Roster changed"]:visible')).toBeVisible();
+    await expect(
+      page.locator('[aria-label="COMPLAB1-WS-05, Not reviewed, Roster changed"]:visible').first(),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Functioning", exact: true }).click();
     await review.click();
     await submit.click();
@@ -413,6 +418,13 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
               summaryNote: "Checked all workstations before class",
               room: { name: MOCK_ROOM.name, building: MOCK_ROOM.building },
               inspector: { fullName: "Student Inspector" },
+              itemCounts: {
+                total: 2,
+                functioning: 1,
+                maintenance: 0,
+                repair: 1,
+                photos: 0,
+              },
               items: [
                 { condition: "NEEDS_REPAIR", remarks: "PSU dead", photoKey: null },
                 { condition: "FUNCTIONING", remarks: null, photoKey: null },
