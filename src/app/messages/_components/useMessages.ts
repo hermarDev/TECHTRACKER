@@ -3,7 +3,9 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { Role } from "@/lib/types";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { stripImageExif } from "@/lib/image-exif";
 import { isActiveAccountStatus, mergePageById, mergeThreadMessages } from "@/lib/ux/workflow";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // Charter: <= 5 MB uploads
 
@@ -51,8 +53,20 @@ type MessageContact = { id: string; fullName: string; email: string; role: Role 
 
 export function useMessages() {
   const router = useRouter();
-  const [me, setMe] = React.useState<Me | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
+  const me = React.useMemo<Me | null>(
+    () =>
+      sessionUser && isActiveAccountStatus(sessionUser.status)
+        ? {
+            id: sessionUser.id,
+            fullName: sessionUser.fullName,
+            email: sessionUser.email,
+            role: sessionUser.role,
+            status: sessionUser.status,
+          }
+        : null,
+    [sessionUser],
+  );
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
   const [threadHistoryById, setThreadHistoryById] = React.useState<Record<string, ThreadHistory>>({});
   const [conversationTotal, setConversationTotal] = React.useState(0);
@@ -95,31 +109,20 @@ export function useMessages() {
   const effectivePickerMode = role === "STUDENT" ? "DIRECT" : pickerMode;
 
   const load = React.useCallback(async (targetPage = conversationPage) => {
+    if (sessionError) {
+      setError(sessionError);
+      setIsConversationLoading(false);
+      return;
+    }
+    if (!sessionUser) return;
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return;
+    }
+    if (sessionUser.role === "STUDENT") setPickerMode("DIRECT");
     setError(null);
     setIsConversationLoading(true);
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
-        router.replace("/login?session=inactive");
-        return;
-      }
-      const meBody = (await meRes.json()) as { user: Me };
-      if (!isActiveAccountStatus(meBody.user.status)) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      setMe(meBody.user);
-      if (meBody.user.role === "STUDENT") setPickerMode("DIRECT");
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
-      }
       const params = new URLSearchParams({ page: String(targetPage), pageSize: "5" });
       const res = await fetch("/api/messages?" + params.toString());
       if (res.status === 401) {
@@ -139,7 +142,7 @@ export function useMessages() {
       let linkedConversation: Conversation | undefined;
       if (!handledStudentDeepLinkRef.current) {
         const studentId = new URLSearchParams(window.location.search).get("studentId");
-        if (!studentId || !["ADMIN", "SUPERADMIN"].includes(meBody.user.role)) {
+        if (!studentId || !["ADMIN", "SUPERADMIN"].includes(sessionUser.role)) {
           handledStudentDeepLinkRef.current = true;
         } else {
           const findDirectConversation = (items: Conversation[]) =>
@@ -147,12 +150,13 @@ export function useMessages() {
               conversation.type === "DIRECT" && conversation.members.some((member) => member.user?.id === studentId),
             );
           linkedConversation = findDirectConversation(body.conversations);
-          for (let page = 1; !linkedConversation && page <= Math.ceil(conversationTotal / 50); page += 1) {
-            const pageParams = new URLSearchParams({ page: String(page), pageSize: "50" });
-            const pageResponse = await fetch(`/api/messages?${pageParams}`);
-            if (!pageResponse.ok) throw new Error("Conversations could not be loaded.");
-            const pageBody = (await pageResponse.json()) as { conversations: Conversation[] };
-            linkedConversation = findDirectConversation(pageBody.conversations);
+          if (!linkedConversation) {
+            const lookupResponse = await fetch(
+              `/api/messages?studentId=${encodeURIComponent(studentId)}`,
+            );
+            if (!lookupResponse.ok) throw new Error("Conversations could not be loaded.");
+            const lookupBody = (await lookupResponse.json()) as { conversation?: Conversation | null };
+            linkedConversation = lookupBody.conversation ?? undefined;
           }
           handledStudentDeepLinkRef.current = true;
           if (linkedConversation) {
@@ -178,7 +182,7 @@ export function useMessages() {
     } finally {
       setIsConversationLoading(false);
     }
-  }, [conversationPage, router]);
+  }, [conversationPage, router, sessionError, sessionUser]);
 
   React.useEffect(() => {
     const loadData = async () => {
@@ -316,16 +320,17 @@ export function useMessages() {
       let uploaded: { key: string; name: string; mime: string; size: number } | null = null;
       if (attachment) {
         if (attachment.size > MAX_UPLOAD_BYTES) {
-          setAttachmentError("Attachments must be 5 MB or smaller.");
+          setAttachmentError("Evidence must be 5 MB or smaller.");
           return;
         }
         if (!ACCEPTED_UPLOAD_MIMES.includes(attachment.type)) {
-          setAttachmentError("Attachments must be a JPEG, PNG, WEBP image or PDF.");
+          setAttachmentError("Evidence must be a JPEG, PNG, WEBP image or PDF.");
           return;
         }
         setAttachmentError("");
+        const safeAttachment = await stripImageExif(attachment, MAX_UPLOAD_BYTES);
         const formData = new FormData();
-        formData.set("file", attachment);
+        formData.set("file", safeAttachment);
         formData.set("category", "messages");
         const uploadRes = await fetch("/api/uploads", { method: "POST", body: formData });
         const uploadBody = (await uploadRes.json()) as {
@@ -333,7 +338,7 @@ export function useMessages() {
           error?: string;
         };
         if (!uploadRes.ok || !uploadBody.file) {
-          toast.error(uploadBody.error ?? "Attachment upload failed.");
+          toast.error(uploadBody.error ?? "Evidence upload failed.");
           return;
         }
         uploaded = uploadBody.file;
@@ -350,7 +355,11 @@ export function useMessages() {
           attachmentSize: uploaded?.size ?? null,
         }),
       });
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as {
+        error?: string;
+        message?: ConversationMessage;
+        conversation?: Conversation;
+      };
       if (!res.ok) {
         toast.error(payload.error ?? "Message could not be sent.");
         return;
@@ -358,8 +367,36 @@ export function useMessages() {
       toast.success("Message sent.");
       composer.clearDraft();
       setAttachment(null);
-      await load();
-      await refreshThread(selected.id);
+      const sentMessage = payload.message;
+      if (sentMessage) {
+        setThreadHistoryById((current) => {
+          const existing = current[selected.id];
+          return {
+            ...current,
+            [selected.id]: {
+              messages: mergeThreadMessages(existing?.messages ?? [], [sentMessage]),
+              hasMore: existing?.hasMore ?? false,
+              nextCursor: existing?.nextCursor ?? null,
+            },
+          };
+        });
+        setConversations((current) => {
+          const updated = current.map((conv) =>
+            conv.id === selected.id
+              ? {
+                  ...conv,
+                  updatedAt: sentMessage.createdAt,
+                  messages: [sentMessage],
+                }
+              : conv,
+          );
+          const target = updated.find((conv) => conv.id === selected.id);
+          return target ? [target, ...updated.filter((conv) => conv.id !== selected.id)] : updated;
+        });
+      } else {
+        await load();
+        await refreshThread(selected.id);
+      }
     } catch {
       toast.error("Message could not be sent. Check your connection and retry.");
     } finally {
@@ -517,6 +554,5 @@ export function useMessages() {
     threadMessages,
     threadRef,
     threadScrollRef,
-    unread,
   };
 }

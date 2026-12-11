@@ -39,6 +39,8 @@ type AttendanceReviewModalProps = {
   item: AttendanceReviewItem | null;
   pendingIndex: number;
   pendingCount: number;
+  hasMorePages?: boolean;
+  busy?: boolean;
   remarks: Record<string, string>;
   remarkError?: string;
   onRemarksChange: (id: string, value: string) => void;
@@ -52,7 +54,7 @@ const QUICK_REASONS = [
   "Unclear / blurry photo",
   "Off-schedule without approval",
   "Incomplete shift / missing Time-Out",
-  "Duplicate punch",
+  "Duplicate Duty Shift",
 ];
 
 export function AttendanceReviewModal({
@@ -60,6 +62,8 @@ export function AttendanceReviewModal({
   item,
   pendingIndex,
   pendingCount,
+  hasMorePages = false,
+  busy = false,
   remarks,
   remarkError,
   onRemarksChange,
@@ -78,6 +82,8 @@ export function AttendanceReviewModal({
           item={item}
           pendingIndex={pendingIndex}
           pendingCount={pendingCount}
+          hasMorePages={hasMorePages}
+          busy={busy}
           remarks={remarks}
           remarkError={remarkError}
           onRemarksChange={onRemarksChange}
@@ -94,6 +100,8 @@ function AttendanceReviewModalBody({
   item,
   pendingIndex,
   pendingCount,
+  hasMorePages = false,
+  busy = false,
   remarks,
   remarkError,
   onRemarksChange,
@@ -104,10 +112,60 @@ function AttendanceReviewModalBody({
   const [rejectMode, setRejectMode] = React.useState(false);
   const [showNote, setShowNote] = React.useState(false);
   const [autoAdvance, setAutoAdvance] = React.useState(true);
+  const remarksRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const focusRemarksPendingRef = React.useRef(false);
 
   const remarksId = `attendance-review-remarks-${item.id}`;
   const remarksValue = remarks[item.id] ?? "";
+  const isOpenShift = item.timeOut == null;
+  const canSkip = item.status === "PENDING" && (pendingCount > 1 || hasMorePages);
   const showPendingPosition = item.status === "PENDING" && pendingCount > 0;
+
+  React.useEffect(() => {
+    if (focusRemarksPendingRef.current && (showNote || rejectMode)) {
+      focusRemarksPendingRef.current = false;
+      const raf = window.requestAnimationFrame(() => {
+        remarksRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [showNote, rejectMode]);
+
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === "a" && !rejectMode && item.status === "PENDING" && !isOpenShift && !busy) {
+        event.preventDefault();
+        onApprove(item.id, true);
+      } else if (key === "r") {
+        event.preventDefault();
+        if (rejectMode || showNote) {
+          remarksRef.current?.focus();
+        } else {
+          focusRemarksPendingRef.current = true;
+          setShowNote(true);
+        }
+      } else if (key === "s" && !rejectMode && canSkip && !busy) {
+        event.preventDefault();
+        onSkip();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [busy, canSkip, isOpenShift, item.id, item.status, onApprove, onSkip, rejectMode, showNote]);
 
   return (
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden sm:max-w-4xl">
@@ -161,6 +219,7 @@ function AttendanceReviewModalBody({
               <div className="space-y-2">
                 <Label htmlFor={remarksId}>Review remarks</Label>
                 <Textarea
+                  ref={remarksRef}
                   id={remarksId}
                   rows={3}
                   placeholder="Explain why this attendance record is being rejected."
@@ -209,6 +268,7 @@ function AttendanceReviewModalBody({
                   <div className="space-y-2">
                     <Label htmlFor={remarksId}>Review remarks</Label>
                     <Textarea
+                      ref={remarksRef}
                       id={remarksId}
                       rows={3}
                       placeholder="Optional note for this review."
@@ -222,7 +282,13 @@ function AttendanceReviewModalBody({
                 )}
               </div>
 
-              {item.status === "PENDING" && pendingCount > 1 && (
+              {item.status === "PENDING" && isOpenShift && (
+                <p role="status" className="rounded-lg border border-border bg-warning-fill px-3 py-2 text-xs text-warning">
+                  Open Duty Shift (missing Time-Out) cannot be approved until Time-Out is recorded or corrected.
+                </p>
+              )}
+
+              {item.status === "PENDING" && (pendingCount > 1 || hasMorePages) && (
                 <div className="flex min-h-11 items-center gap-2">
                   <Checkbox
                     id={`auto-advance-${item.id}`}
@@ -232,20 +298,29 @@ function AttendanceReviewModalBody({
                   <Label htmlFor={`auto-advance-${item.id}`}>Automatically open next record</Label>
                 </div>
               )}
+
+              {item.status === "PENDING" && (
+                <p className="text-xs text-muted-foreground">
+                  Shortcuts: <kbd className="rounded border border-border bg-muted px-1 font-mono">A</kbd> Approve &amp; Next ·{" "}
+                  <kbd className="rounded border border-border bg-muted px-1 font-mono">R</kbd> Focus remarks ·{" "}
+                  <kbd className="rounded border border-border bg-muted px-1 font-mono">S</kbd> Skip
+                </p>
+              )}
             </>
           )}
         </div>
 
         {rejectMode ? (
           <DialogFooter className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-2 flex-col-reverse border-t border-border bg-background px-6 pb-6 pt-3 sm:flex-row sm:justify-between">
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => setRejectMode(false)}>
+            <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => setRejectMode(false)}>
               Back to review
             </Button>
             <Button
               type="button"
               variant="destructive"
               className="min-h-11"
-              onClick={() => onReject(item.id, autoAdvance && pendingCount > 1)}
+              disabled={busy}
+              onClick={() => onReject(item.id, autoAdvance && (pendingCount > 1 || hasMorePages))}
             >
               Confirm rejection
             </Button>
@@ -253,8 +328,8 @@ function AttendanceReviewModalBody({
         ) : (
           <DialogFooter className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-2 flex-col-reverse border-t border-border bg-background px-6 pb-6 pt-3 sm:flex-row sm:justify-between">
             <div>
-              {item.status === "PENDING" && pendingCount > 1 && (
-                <Button type="button" variant="outline" className="min-h-11" onClick={onSkip}>Skip</Button>
+              {canSkip && (
+                <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={onSkip}>Skip</Button>
               )}
             </div>
             {item.status === "PENDING" && (
@@ -263,11 +338,18 @@ function AttendanceReviewModalBody({
                   type="button"
                   variant="destructive"
                   className="min-h-11"
+                  disabled={busy}
                   onClick={() => setRejectMode(true)}
                 >
                   Reject
                 </Button>
-                <Button type="button" className="min-h-11" onClick={() => onApprove(item.id, autoAdvance && pendingCount > 1)}>
+                <Button
+                  type="button"
+                  className="min-h-11"
+                  disabled={isOpenShift || busy}
+                  title={isOpenShift ? "Open Duty Shift cannot be approved without Time-Out" : undefined}
+                  onClick={() => onApprove(item.id, autoAdvance && (pendingCount > 1 || hasMorePages))}
+                >
                   Approve
                 </Button>
               </div>

@@ -60,8 +60,14 @@ impl SystemPolicy {
         json!({
             "requiredPreOjtHours": self.required_pre_ojt_hours,
             "taskCategories": self.task_categories,
+            "taskTemplates": self.task_templates,
             "creditRoundingRule": self.credit_rounding_rule,
             "allowSelfRegistration": self.allow_self_registration,
+            "allowStudentSelfTasks": self.allow_student_self_tasks,
+            "autoAcceptSelfTasks": self.auto_accept_self_tasks,
+            "requireSelfTaskEvidence": self.require_self_task_evidence,
+            "requireActiveShiftForUnassigned": self.require_active_shift_for_unassigned,
+            "allowOpenLabInspections": self.allow_open_lab_inspections,
             "autoApproveCleanAttendance": self.auto_approve_clean_attendance,
         })
     }
@@ -72,16 +78,17 @@ impl SystemPolicy {
     }
 
     pub async fn load_conn(conn: &mut PgConnection) -> Result<Self, AppError> {
-        sqlx::query(
-            "INSERT INTO \"SystemConfig\" (system_config_id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (system_config_id) DO NOTHING",
-        )
-        .execute(&mut *conn)
-        .await?;
-        let row = sqlx::query(
-            "SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE system_config_id='singleton'",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
+        let select = "SELECT \"requiredPreOjtHours\",\"taskCategories\",\"taskTemplates\",\"creditRoundingRule\",\"allowSelfRegistration\",\"allowStudentSelfTasks\",\"autoAcceptSelfTasks\",\"requireSelfTaskEvidence\",\"requireActiveShiftForUnassigned\",\"allowOpenLabInspections\",\"autoApproveCleanAttendance\",\"updatedAt\"::timestamptz FROM \"SystemConfig\" WHERE system_config_id='singleton'";
+        let row = if let Some(row) = sqlx::query(select).fetch_optional(&mut *conn).await? {
+            row
+        } else {
+            sqlx::query(
+                "INSERT INTO \"SystemConfig\" (system_config_id, \"updatedAt\") VALUES ('singleton', NOW()) ON CONFLICT (system_config_id) DO NOTHING",
+            )
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(select).fetch_one(&mut *conn).await?
+        };
         Ok(Self {
             required_pre_ojt_hours: row.try_get("requiredPreOjtHours").unwrap_or(100.0),
             task_categories: row.try_get("taskCategories").unwrap_or_else(|_| json!([])),
@@ -293,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires local Postgres"]
-    async fn load_conn_bootstraps_and_reads_singleton_policy() {
+    async fn load_conn_bootstraps_then_reads_current_policy_without_inserting() {
         let _ = dotenvy::from_filename("../.env");
         let _ = dotenvy::dotenv();
         let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
@@ -305,8 +312,76 @@ mod tests {
             .await
             .expect("local Postgres must be reachable for SystemPolicy tests");
         let mut tx = pool.begin().await.unwrap();
+        sqlx::query(r#"CREATE TEMP TABLE "SystemConfig" (LIKE public."SystemConfig" INCLUDING ALL) ON COMMIT DROP"#)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
         let policy = SystemPolicy::load_conn(&mut tx).await.unwrap();
-        assert!(policy.required_pre_ojt_hours > 0.0);
-        assert!(!policy.credit_rounding_rule.is_empty());
+        assert_eq!(policy.required_pre_ojt_hours, 100.0);
+        assert_eq!(policy.credit_rounding_rule, "EXACT_MINUTES");
+        let singleton: String =
+            sqlx::query_scalar(r#"SELECT system_config_id FROM "SystemConfig""#)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(singleton, "singleton");
+
+        // A statement-level trigger rejects even an INSERT that would skip a conflict.
+        sqlx::raw_sql(
+            r#"
+            CREATE FUNCTION pg_temp.reject_policy_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'unexpected System Policy INSERT';
+            END;
+            $$;
+            CREATE TRIGGER reject_insert BEFORE INSERT ON "SystemConfig"
+            FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.reject_policy_insert();
+            UPDATE "SystemConfig" SET "requiredPreOjtHours" = 125;
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let policy = SystemPolicy::load_conn(&mut tx).await.unwrap();
+        assert_eq!(policy.required_pre_ojt_hours, 125.0);
+        tx.rollback().await.unwrap();
+    }
+
+    #[test]
+    fn audit_snapshot_captures_all_eleven_policy_fields() {
+        let policy = SystemPolicy {
+            required_pre_ojt_hours: 120.0,
+            task_categories: json!(["Hardware"]),
+            task_templates: json!([{"title": "T1"}]),
+            credit_rounding_rule: "NEAREST_QUARTER".to_string(),
+            allow_self_registration: false,
+            allow_student_self_tasks: false,
+            auto_accept_self_tasks: false,
+            require_self_task_evidence: true,
+            require_active_shift_for_unassigned: false,
+            allow_open_lab_inspections: false,
+            auto_approve_clean_attendance: true,
+            updated_at: "2026-12-11T00:00:00Z".to_string(),
+        };
+        let snapshot = policy.audit_snapshot();
+        let obj = snapshot.as_object().expect("snapshot must be an object");
+        assert_eq!(obj.len(), 11);
+        for key in [
+            "requiredPreOjtHours",
+            "taskCategories",
+            "taskTemplates",
+            "creditRoundingRule",
+            "allowSelfRegistration",
+            "allowStudentSelfTasks",
+            "autoAcceptSelfTasks",
+            "requireSelfTaskEvidence",
+            "requireActiveShiftForUnassigned",
+            "allowOpenLabInspections",
+            "autoApproveCleanAttendance",
+        ] {
+            assert!(obj.contains_key(key), "missing policy field {key}");
+        }
     }
 }

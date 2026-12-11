@@ -133,35 +133,66 @@ async fn register(
     Ok((StatusCode::CREATED, Json(resp)).into_response())
 }
 
-async fn verify_get(State(state): State<AppState>, Query(q): Query<VerifyQuery>) -> Response {
-    let token = match q.token {
-        Some(t) if !t.is_empty() => t,
-        _ => {
-            return Redirect::temporary(&format!(
-                "{}/login?verified=invalid",
-                state.config.app_url.trim_end_matches('/')
-            ))
-            .into_response();
-        }
-    };
-    if verify_email(&state.db, &token, Utc::now()).await.is_err() {
-        return Redirect::temporary(&format!(
-            "{}/login?verified=invalid",
-            state.config.app_url.trim_end_matches('/')
-        ))
-        .into_response();
+async fn enforce_source_rate_limit(
+    state: &AppState,
+    prefix: &str,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+    max_attempts: i64,
+    window: chrono::Duration,
+    error_message: &str,
+) -> Option<Response> {
+    let source_bucket = format!(
+        "{prefix}:src:{}",
+        source_ip(peer_addr, headers, is_trusted_proxy)
+    );
+    if !state
+        .rate_limiter
+        .allow(&state.db, &source_bucket, max_attempts, window)
+        .await
+        .unwrap_or(false)
+    {
+        return Some(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error": error_message})),
+            )
+                .into_response(),
+        );
     }
-    Redirect::temporary(&format!(
-        "{}/login?verified=1",
-        state.config.app_url.trim_end_matches('/')
-    ))
-    .into_response()
+    None
+}
+
+async fn verify_get(State(state): State<AppState>, Query(q): Query<VerifyQuery>) -> Response {
+    let base = state.config.app_url.trim_end_matches('/');
+    let location = match q.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(token) if token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => {
+            format!("{base}/verify?token={token}")
+        }
+        _ => format!("{base}/verify"),
+    };
+    Redirect::temporary(&location).into_response()
 }
 
 async fn verify_post(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
+    if let Some(resp) = enforce_source_rate_limit(
+        &state,
+        "verify",
+        peer_addr,
+        &headers,
+        auth_source_limit(60),
+        chrono::Duration::minutes(10),
+        "Too many verification attempts. Try again shortly.",
+    )
+    .await
+    {
+        return Ok(resp);
+    }
     let token = body
         .get("token")
         .and_then(|v| v.as_str())
@@ -203,7 +234,7 @@ async fn login(
         source_ip(peer_addr, &headers, is_trusted_proxy)
     );
     let limit_key = format!("login:{email}");
-    let source_limit = auth_source_limit(20);
+    let source_limit = auth_source_limit(120);
     let login_limit = auth_login_limit(20);
 
     for (key, max_attempts) in [(&source_limit_key, source_limit), (&limit_key, login_limit)] {
@@ -264,7 +295,7 @@ async fn login(
             .into_response(),
         Ok(SignInOutcome::SuspendedOrDeactivated) => (
             StatusCode::FORBIDDEN,
-            Json(json!({"error": "This account is suspended or deactivated. Contact your Admin."})),
+            Json(json!({"error": "This account is suspended or deactivated. Contact your Technical Staff."})),
         )
             .into_response(),
         Err(error) => error.into_response(),
@@ -338,8 +369,23 @@ async fn forgot_password(
 
 async fn reset_password(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
+    if let Some(resp) = enforce_source_rate_limit(
+        &state,
+        "reset",
+        peer_addr,
+        &headers,
+        auth_source_limit(60),
+        chrono::Duration::minutes(10),
+        "Too many password reset attempts. Try again shortly.",
+    )
+    .await
+    {
+        return Ok(resp);
+    }
     #[derive(Deserialize)]
     struct B {
         token: String,
@@ -369,15 +415,21 @@ async fn reset_password(
 }
 
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
+    let row = sqlx::query(
+        "SELECT \"studentIdNo\", section, \"requiredHours\" FROM \"User\" WHERE user_id=$1",
+    )
+    .bind(&auth.0.sub)
+    .fetch_optional(&state.db)
+    .await?;
+    let (student_id_no, section, required_hours) = match row {
+        Some(r) => (
+            r.try_get::<Option<String>, _>("studentIdNo")?,
+            r.try_get::<Option<String>, _>("section")?,
+            r.try_get::<f64, _>("requiredHours").unwrap_or(100.0),
+        ),
+        None => (None, None, 100.0),
+    };
     let pre = if auth.0.role == "STUDENT" && !auth.must_change_password() {
-        let row = sqlx::query("SELECT \"requiredHours\" FROM \"User\" WHERE user_id=$1")
-            .bind(&auth.0.sub)
-            .fetch_optional(&state.db)
-            .await?;
-        let required_hours: f64 = row
-            .map(|r| r.try_get::<f64, _>("requiredHours"))
-            .transpose()?
-            .unwrap_or(100.0);
         crate::duty::is_pre_ojt_completed(&state.db, &auth.0.sub, required_hours).await?
     } else {
         false
@@ -390,6 +442,9 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
             "role": auth.0.role,
             "status": "ACTIVE",
             "batchId": auth.0.batch_id,
+            "studentIdNo": student_id_no,
+            "section": section,
+            "requiredHours": required_hours,
             "preOjtCompleted": pre,
             "mustChangePassword": auth.must_change_password(),
         }
@@ -399,13 +454,17 @@ async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::source_ip;
+    use super::{login, source_ip};
     use crate::auth::{cookie_str, secure_cookie};
-    use axum::http::HeaderMap;
+    use crate::state::AppState;
+    use axum::extract::{ConnectInfo, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::Json;
+    use serde_json::json;
     use std::net::{IpAddr, SocketAddr};
 
     #[test]
-    fn registration_source_ignores_forwarded_ip_from_public_peer() {
+    fn auth_source_ignores_forwarded_ip_from_public_peer() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
@@ -418,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_source_uses_rightmost_non_proxy_ip() {
+    fn auth_source_uses_rightmost_non_proxy_ip() {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "198.51.100.8, 10.0.0.1".parse().unwrap());
         let trusted_proxy: IpAddr = "10.0.0.1".parse().unwrap();
@@ -431,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
+    fn auth_source_falls_back_to_trusted_peer_without_valid_forwarded_ip() {
         let peer: SocketAddr = "[fd12::1]:443".parse().unwrap();
         let trusted_peer = peer.ip();
         assert_eq!(
@@ -445,6 +504,67 @@ mod tests {
             source_ip(peer, &headers, |ip| ip == trusted_peer),
             "fd12::1"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn login_source_allows_120_per_minute_for_each_client() {
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"
+            CREATE TEMP TABLE "RateLimitHit" (LIKE "RateLimitHit" INCLUDING ALL);
+            INSERT INTO "RateLimitHit" (rate_limit_hit_id, "bucketKey", "attemptedAt")
+            SELECT hit::text, 'login:src:198.51.100.8', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+            FROM generate_series(1, 119) AS hit
+            UNION ALL
+            SELECT hit::text, 'login:second@example.test', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+            FROM generate_series(120, 138) AS hit;
+            "#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let config = crate::config::Config {
+            database_url: String::new(),
+            jwt_secret: String::new(),
+            app_url: "http://127.0.0.1:3219".into(),
+            env: "test".into(),
+            mail: None,
+            storage_root: std::env::temp_dir(),
+        };
+        let state = AppState::new(config, db);
+        for (peer, email, expected) in [
+            (
+                "198.51.100.8:443",
+                "first@example.test",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "198.51.100.8:443",
+                "second@example.test",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                "198.51.100.9:443",
+                "second@example.test",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "198.51.100.10:443",
+                "second@example.test",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+        ] {
+            let response = login(
+                State(state.clone()),
+                ConnectInfo(peer.parse().unwrap()),
+                HeaderMap::new(),
+                Json(json!({"email": email, "password": "WrongHorse1"})),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "login from {peer}");
+        }
     }
 
     #[test]

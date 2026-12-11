@@ -166,6 +166,8 @@ model Schedule {
   createdAt    DateTime @default(now())
 
   attendanceLogs AttendanceLog[]
+
+  @@index([batchId])
 }
 
 model AttendanceLog {
@@ -222,6 +224,9 @@ model Task {
   updatedAt    DateTime         @updatedAt
 
   assignments  TaskAssignment[]
+
+  @@index([batchId, createdById])
+  @@index([createdById])
 }
 
 model TaskAssignment {
@@ -251,6 +256,9 @@ model TaskSubmission {
   summary        String
   attachmentKeys Json           @default("[]")
   submittedAt    DateTime       @default(now())
+
+  @@index([assignmentId])
+  @@index([attachmentKeys], type: Gin)
 }
 
 model TaskRemark {
@@ -307,7 +315,11 @@ model Inspection {
   reviewedAt   DateTime?
   createdAt    DateTime         @default(now())
 
+  retryId      String?
   items        InspectionItem[]
+
+  @@index([roomId, createdAt])
+  @@unique([roomId, inspectorId, retryId])
 }
 
 model InspectionItem {
@@ -319,6 +331,8 @@ model InspectionItem {
   condition    UnitCondition
   remarks      String?
   photoKey     String?
+
+  @@index([inspectionId, unitId])
 }
 
 model Conversation {
@@ -343,6 +357,7 @@ model ConversationMember {
   joinedAt       DateTime     @default(now())
 
   @@unique([conversationId, userId])
+  @@index([userId])
 }
 
 model Message {
@@ -399,6 +414,8 @@ model EscalationCase {
   ruledBy       User?            @relation("EscalationRuledBy", fields: [ruledById], references: [id])
   ruledAt       DateTime?
   createdAt     DateTime         @default(now())
+
+  @@index([status, createdAt])
 }
 
 model AuditLog {

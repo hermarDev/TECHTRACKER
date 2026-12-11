@@ -13,12 +13,10 @@ import {
   UploadCloud,
   UserCheck,
 } from "lucide-react";
-import type { Role } from "@/lib/types";
 import { preOjtRecordHref } from "@/lib/pre-ojt-records";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ResetPasswordDialog } from "@/components/shell/ResetPasswordDialog";
-import { ConfirmDialog } from "@/components/shell/ConfirmDialog";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { DataTableToolbar } from "@/components/shell/DataTableToolbar";
@@ -26,8 +24,11 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { InlineError } from "@/components/shell/InlineError";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { SectionCard } from "@/components/shell/SectionCard";
+import { StickyActionBar } from "@/components/shell/StickyActionBar";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -112,8 +113,8 @@ function formatDate(value: string): string {
 }
 
 export default function AdminStudentsPage() {
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role } | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser, error: sessionError } = useWorkspaceSession();
+  const user = sessionUser;
   const [rows, setRows] = React.useState<Student[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
@@ -121,6 +122,13 @@ export default function AdminStudentsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = React.useState<Student | null>(null);
+  const [verifyBatchId, setVerifyBatchId] = React.useState<string>("");
+  const [verifyError, setVerifyError] = React.useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [bulkVerifyOpen, setBulkVerifyOpen] = React.useState(false);
+  const [bulkBatchId, setBulkBatchId] = React.useState<string>("");
+  const [bulkBusy, setBulkBusy] = React.useState(false);
+  const [bulkError, setBulkError] = React.useState<string | null>(null);
   const [resetTarget, setResetTarget] = React.useState<Student | null>(null);
   const [manageTarget, setManageTarget] = React.useState<Student | null>(null);
   const [manageStatus, setManageStatus] = React.useState<string>("ACTIVE");
@@ -148,28 +156,8 @@ export default function AdminStudentsPage() {
   );
 
   const load = React.useCallback(async () => {
-    setError(null);
-    try {
-      const meRes = await fetch("/api/auth/me");
-      if (!meRes.ok) {
-        setError("Your session expired. Please sign in again.");
-        return;
-      }
-      const meBody = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role } };
-      setUser(meBody.user);
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
-      }
-    } catch {
-      setError("TechTracker could not reach the server. Check your connection and retry.");
-    }
-  }, []);
+    setError(sessionError);
+  }, [sessionError]);
 
   const [searchDraft, setSearchDraft] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
@@ -187,6 +175,7 @@ export default function AdminStudentsPage() {
       }
       const body = (await res.json()) as { data: Student[]; page: number; pageSize: number; total: number };
       setRows(body.data);
+      setSelectedIds([]);
       setPage(body.page);
       setPageSize(body.pageSize);
       setTotal(body.total);
@@ -209,7 +198,7 @@ export default function AdminStudentsPage() {
   }, [loadStudents, page, pageSize]);
 
   React.useEffect(() => {
-    if (!wizardOpen) return;
+    if (!wizardOpen && !manageTarget && !verifyTarget && !bulkVerifyOpen) return;
     void (async () => {
       const res = await fetch("/api/admin/batches?page=1&pageSize=50");
       if (res.ok) {
@@ -217,7 +206,7 @@ export default function AdminStudentsPage() {
         setBatches(body.data);
       }
     })();
-  }, [wizardOpen, manageTarget]);
+  }, [wizardOpen, manageTarget, verifyTarget, bulkVerifyOpen]);
 
   const openManage = (student: Student) => {
     setManageTarget(student);
@@ -231,6 +220,14 @@ export default function AdminStudentsPage() {
   const saveManage = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!manageTarget) return;
+    if (manageStatus === "ACTIVE" && !manageBatchId) {
+      setManageError("Active students must be assigned to a batch.");
+      return;
+    }
+    if (manageTarget.status === "ACTIVE" && manageStatus === "PENDING_VERIFICATION") {
+      setManageError("Active students cannot be reverted to pending verification.");
+      return;
+    }
     setManageBusy(true);
     setManageError(null);
     try {
@@ -260,25 +257,75 @@ export default function AdminStudentsPage() {
     }
   };
 
-  const verifyStudent = async (student: Student) => {
+  const openVerify = (student: Student) => {
+    setVerifyTarget(student);
+    setVerifyBatchId(student.batch?.id ?? "");
+    setVerifyError(null);
+  };
+
+  const verifyStudent = async (student: Student, batchId: string) => {
+    if (!batchId) {
+      setVerifyError("Choose a batch before activating this student.");
+      return false;
+    }
     setVerifyingId(student.id);
+    setVerifyError(null);
     try {
       const res = await fetch("/api/admin/students", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ studentId: student.id }),
+        body: JSON.stringify({ studentId: student.id, batchId }),
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) {
-        toast.error(body.error ?? "Verification could not be recorded.");
-        return;
+        const message = body.error ?? "Verification could not be recorded.";
+        setVerifyError(message);
+        toast.error(message);
+        return false;
       }
       toast.success(`${student.fullName} is now verified and active.`);
       await loadStudents(page, pageSize);
+      return true;
     } catch {
+      setVerifyError("Verification could not be recorded. Check your connection and retry.");
       toast.error("Verification could not be recorded. Check your connection and retry.");
+      return false;
     } finally {
       setVerifyingId(null);
+    }
+  };
+
+  const runBulkVerify = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (selectedIds.length === 0) return;
+    if (!bulkBatchId) {
+      setBulkError("Choose a batch to assign the selected students.");
+      return;
+    }
+    setBulkBusy(true);
+    setBulkError(null);
+    try {
+      const res = await fetch("/api/admin/students", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ studentIds: selectedIds, batchId: bulkBatchId }),
+      });
+      const body = (await res.json()) as { verifiedCount?: number; error?: string };
+      if (!res.ok) {
+        const message = body.error ?? "Students could not be verified.";
+        setBulkError(message);
+        toast.error(message);
+        return;
+      }
+      toast.success(`Verified and assigned ${body.verifiedCount ?? selectedIds.length} student(s).`);
+      setBulkVerifyOpen(false);
+      setBulkBatchId("");
+      setSelectedIds([]);
+      await loadStudents(page, pageSize);
+    } catch {
+      setBulkError("The server could not be reached. Check your connection and retry.");
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -389,7 +436,7 @@ export default function AdminStudentsPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Student Directory">
+      <AppShell user={user} title="Student Directory">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -399,7 +446,42 @@ export default function AdminStudentsPage() {
     );
   }
 
+  const pendingOnPage = rows.filter((student) => student.status === "PENDING_VERIFICATION");
+  const allPendingSelected =
+    pendingOnPage.length > 0 && pendingOnPage.every((student) => selectedIds.includes(student.id));
+
   const studentColumns: ResponsiveTableColumn<Student>[] = [
+    {
+      key: "select",
+      header: (
+        <Checkbox
+          aria-label="Select all pending verification students on this page"
+          checked={allPendingSelected}
+          disabled={pendingOnPage.length === 0}
+          onCheckedChange={(checked) => {
+            if (checked) {
+              setSelectedIds(pendingOnPage.map((student) => student.id));
+            } else {
+              setSelectedIds([]);
+            }
+          }}
+        />
+      ),
+      render: (student) => (
+        <Checkbox
+          aria-label={`Select ${student.fullName}`}
+          checked={selectedIds.includes(student.id)}
+          disabled={student.status !== "PENDING_VERIFICATION"}
+          onCheckedChange={(checked) => {
+            setSelectedIds((current) =>
+              checked
+                ? Array.from(new Set([...current, student.id]))
+                : current.filter((id) => id !== student.id),
+            );
+          }}
+        />
+      ),
+    },
     { key: "student", header: "Student", rowHeader: true, render: (student) => <div><p className="font-medium">{student.fullName}</p><p className="text-xs text-muted-foreground">{student.email}</p></div> },
     { key: "id", header: "Student ID", render: (student) => <span className="font-mono tabular-ledger">{student.studentIdNo ?? "—"}</span> },
     { key: "program", header: "Program / Section", render: (student) => `${student.program ?? "—"} / ${student.section ?? "—"}` },
@@ -413,8 +495,8 @@ export default function AdminStudentsPage() {
         <div className="flex flex-wrap items-center gap-1.5">
           <Link href={preOjtRecordHref("daily-time-record", student.id)} aria-label={`Pre-OJT records for ${student.fullName}`} className={buttonVariants({ variant: "outline", size: "sm", className: "min-h-11 lg:min-h-9" })}>Pre-OJT records</Link>
           {student.status === "PENDING_VERIFICATION" && (
-            <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => setVerifyTarget(student)}>
-              <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify"}
+            <Button type="button" size="sm" className="min-h-11 lg:min-h-9" disabled={verifyingId === student.id} onClick={() => openVerify(student)}>
+              <BadgeCheck className="size-4" />{verifyingId === student.id ? "Verifying…" : "Verify & assign"}
             </Button>
           )}
           {user?.role === "SUPERADMIN" && (
@@ -448,7 +530,6 @@ export default function AdminStudentsPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Student Directory & Import"
       subtitle="Verify accounts and import student rosters (CSV/XLSX)"
       actions={
@@ -494,7 +575,7 @@ export default function AdminStudentsPage() {
                       setStatusFilter((current) => current === "PENDING_VERIFICATION" ? "" : "PENDING_VERIFICATION");
                     }}
                   >
-                    Pending verification
+                    Pending Verification
                   </Button>
                   <Button
                     type="button"
@@ -541,6 +622,38 @@ export default function AdminStudentsPage() {
           ) : (
             <>
               <ResponsiveTable caption="Student directory results" rows={rows} columns={studentColumns} getRowKey={(student) => student.id} />
+              {selectedIds.length > 0 && (
+                <StickyActionBar
+                  className="shadow-md lg:rounded-xl lg:border lg:border-border lg:bg-card lg:px-4 lg:py-3 lg:shadow-xs"
+                  contentClassName="sm:items-center sm:justify-between"
+                >
+                  <p role="status" className="text-sm font-medium">
+                    {selectedIds.length} pending student{selectedIds.length === 1 ? "" : "s"} selected
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      onClick={() => setSelectedIds([])}
+                    >
+                      Clear selection
+                    </Button>
+                    <Button
+                      type="button"
+                      className="min-h-11"
+                      onClick={() => {
+                        setBulkBatchId("");
+                        setBulkError(null);
+                        setBulkVerifyOpen(true);
+                      }}
+                    >
+                      <BadgeCheck className="size-4" />
+                      Verify &amp; assign to Batch
+                    </Button>
+                  </div>
+                </StickyActionBar>
+              )}
               <div className="min-w-0 max-w-full [&_div]:flex-wrap [&_button]:max-w-full [&_button]:whitespace-normal">
                 <DataTablePagination
                   page={page}
@@ -849,7 +962,9 @@ export default function AdminStudentsPage() {
                   <SelectItem value="ACTIVE">Active</SelectItem>
                   <SelectItem value="SUSPENDED">Suspended</SelectItem>
                   <SelectItem value="DEACTIVATED">Deactivated</SelectItem>
-                  <SelectItem value="PENDING_VERIFICATION">Pending verification</SelectItem>
+                  {manageTarget?.status !== "ACTIVE" && (
+                    <SelectItem value="PENDING_VERIFICATION">Pending verification</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>
@@ -885,22 +1000,85 @@ export default function AdminStudentsPage() {
         </DialogContent>
       </Dialog>
 
-      <ConfirmDialog
-        open={verifyTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setVerifyTarget(null);
-        }}
-        title={verifyTarget ? `Verify ${verifyTarget.fullName}?` : ""}
-        description="This student account will be activated immediately and allowed to sign in"
-        confirmLabel="Verify & activate student"
-        cancelLabel="Cancel"
-        busy={verifyTarget !== null && verifyingId === verifyTarget.id}
-        onConfirm={async () => {
-          if (!verifyTarget) return;
-          await verifyStudent(verifyTarget);
-          setVerifyTarget(null);
-        }}
-      />
+      <Dialog open={verifyTarget !== null} onOpenChange={(open) => { if (!open && verifyingId === null) setVerifyTarget(null); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{verifyTarget ? `Verify & assign ${verifyTarget.fullName}` : "Verify & assign to Batch"}</DialogTitle>
+            <DialogDescription>
+              Activate this student account and assign them to a batch in your scope.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!verifyTarget) return;
+              const ok = await verifyStudent(verifyTarget, verifyBatchId);
+              if (ok) setVerifyTarget(null);
+            }}
+            className="grid gap-3"
+          >
+            {verifyError && <InlineError message={verifyError} />}
+            <div className="grid gap-1.5">
+              <Label htmlFor="verify-batch">Batch</Label>
+              <Select value={verifyBatchId || "NONE"} onValueChange={(value) => setVerifyBatchId(value === "NONE" ? "" : (value ?? ""))}>
+                <SelectTrigger id="verify-batch" className="min-h-11 w-full">
+                  <SelectValue placeholder="Choose a batch" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="NONE">Choose a batch…</SelectItem>
+                  {batches.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>{b.name} ({b.section})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setVerifyTarget(null)} disabled={verifyingId !== null}>
+                Cancel
+              </Button>
+              <Button type="submit" className="min-h-11" disabled={verifyingId !== null || !verifyBatchId}>
+                {verifyingId !== null ? "Verifying…" : "Verify & assign to Batch"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkVerifyOpen} onOpenChange={(open) => { if (!open && !bulkBusy) setBulkVerifyOpen(false); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Verify &amp; assign to Batch</DialogTitle>
+            <DialogDescription>
+              Activate {selectedIds.length} selected student{selectedIds.length === 1 ? "" : "s"} and place them in one batch.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(event) => void runBulkVerify(event)} className="grid gap-3">
+            {bulkError && <InlineError message={bulkError} />}
+            <div className="grid gap-1.5">
+              <Label htmlFor="bulk-verify-batch">Batch</Label>
+              <Select value={bulkBatchId || "NONE"} onValueChange={(value) => setBulkBatchId(value === "NONE" ? "" : (value ?? ""))}>
+                <SelectTrigger id="bulk-verify-batch" className="min-h-11 w-full">
+                  <SelectValue placeholder="Choose a batch" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="NONE">Choose a batch…</SelectItem>
+                  {batches.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>{b.name} ({b.section})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setBulkVerifyOpen(false)} disabled={bulkBusy}>
+                Cancel
+              </Button>
+              <Button type="submit" className="min-h-11" disabled={bulkBusy || !bulkBatchId}>
+                {bulkBusy ? "Verifying…" : "Verify & assign to Batch"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </AppShell>
   );
 }

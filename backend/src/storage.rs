@@ -1,7 +1,10 @@
 use crate::error::AppError;
 use axum::extract::multipart::Field;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use tokio::fs;
+use tokio::sync::OnceCell;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 
@@ -20,6 +23,13 @@ pub struct PreparedUpload {
 pub struct StoredEvidence {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
+}
+
+pub struct OpenedEvidence {
+    pub file: fs::File,
+    pub mime: &'static str,
+    pub len: u64,
+    pub etag: String,
 }
 
 /// Tracks written upload keys and deletes orphan files unless committed.
@@ -82,11 +92,15 @@ impl Drop for UploadGuard {
 #[derive(Clone, Debug)]
 pub struct EvidenceStorage {
     root: PathBuf,
+    canonical_root: Arc<OnceCell<PathBuf>>,
 }
 
 impl EvidenceStorage {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            canonical_root: Arc::new(OnceCell::new()),
+        }
     }
 
     pub fn prepare_bytes(
@@ -172,20 +186,33 @@ impl EvidenceStorage {
         Ok(guard)
     }
 
-    pub async fn read(&self, key: &str) -> Result<StoredEvidence, AppError> {
+    async fn canonical_root(&self) -> Result<&PathBuf, AppError> {
+        self.canonical_root
+            .get_or_try_init(|| async {
+                fs::canonicalize(&self.root)
+                    .await
+                    .map_err(|_| AppError::NotFound)
+            })
+            .await
+    }
+
+    async fn resolve_safe_path(&self, key: &str) -> Result<PathBuf, AppError> {
         if !is_safe_key(key) {
             return Err(AppError::BadRequest("Invalid file key.".into()));
         }
+        let canonical_root = self.canonical_root().await?;
         let path = self.root.join(key);
-        let canonical_root = fs::canonicalize(&self.root)
-            .await
-            .map_err(|_| AppError::NotFound)?;
         let real = fs::canonicalize(&path)
             .await
             .map_err(|_| AppError::NotFound)?;
-        if !real.starts_with(&canonical_root) {
+        if !real.starts_with(canonical_root) {
             return Err(AppError::Forbidden);
         }
+        Ok(real)
+    }
+
+    pub async fn read(&self, key: &str) -> Result<StoredEvidence, AppError> {
+        let real = self.resolve_safe_path(key).await?;
         let bytes = fs::read(&real).await.map_err(|_| AppError::NotFound)?;
         Ok(StoredEvidence {
             bytes,
@@ -193,8 +220,73 @@ impl EvidenceStorage {
         })
     }
 
+    pub async fn open(&self, key: &str) -> Result<OpenedEvidence, AppError> {
+        let real = self.resolve_safe_path(key).await?;
+        let file = fs::File::open(&real)
+            .await
+            .map_err(|_| AppError::NotFound)?;
+        let meta = file.metadata().await.map_err(|_| AppError::NotFound)?;
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let etag = format!("\"{:x}-{:x}\"", meta.len(), modified_nanos);
+        Ok(OpenedEvidence {
+            file,
+            mime: mime_from_extension(key),
+            len: meta.len(),
+            etag,
+        })
+    }
+
     pub fn owns_user_upload(user_id: &str, key: &str) -> bool {
         is_safe_key(key) && key.starts_with(&format!("uploads/{user_id}/"))
+    }
+
+    /// Verifies that a user-owned upload key exists on disk, is non-empty within `MAX_UPLOAD_BYTES`,
+    /// and matches any client-declared byte size.
+    pub async fn verify_user_upload(
+        &self,
+        user_id: &str,
+        key: &str,
+        declared_size: Option<i64>,
+    ) -> Result<i32, AppError> {
+        if !Self::owns_user_upload(user_id, key) {
+            return Err(AppError::BadRequest("Evidence key is not yours.".into()));
+        }
+        let path = self.root.join(key);
+        let canonical_root = fs::canonicalize(&self.root)
+            .await
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
+        let real = fs::canonicalize(&path)
+            .await
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
+        if !real.starts_with(&canonical_root) {
+            return Err(AppError::BadRequest("Evidence key is not yours.".into()));
+        }
+        let meta = fs::metadata(&real)
+            .await
+            .map_err(|_| AppError::BadRequest("Evidence file does not exist.".into()))?;
+        if !meta.is_file() {
+            return Err(AppError::BadRequest("Evidence file does not exist.".into()));
+        }
+        let actual_size = meta.len();
+        if actual_size == 0 || actual_size > MAX_UPLOAD_BYTES as u64 {
+            return Err(AppError::BadRequest(
+                "Evidence file size is invalid.".into(),
+            ));
+        }
+        if let Some(expected) = declared_size {
+            if expected <= 0 || expected as u64 != actual_size {
+                return Err(AppError::BadRequest(
+                    "Evidence file size does not match stored file.".into(),
+                ));
+            }
+        }
+        i32::try_from(actual_size)
+            .map_err(|_| AppError::BadRequest("Evidence file size is invalid.".into()))
     }
 }
 
@@ -222,24 +314,24 @@ pub(crate) async fn read_field_capped(
 
 const MALFORMED_IMAGE: &str = "Image metadata could not be removed safely.";
 
-/// Removes EXIF-bearing containers while preserving the remaining image bytes.
+/// Removes metadata containers while preserving the remaining image bytes.
 fn strip_image_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        strip_jpeg_app1(bytes)
+        strip_jpeg_metadata(bytes)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        strip_png_exif(bytes)
+        strip_png_metadata(bytes)
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        strip_webp_exif(bytes)
+        strip_webp_metadata(bytes)
     } else {
         Ok(bytes.to_vec())
     }
 }
 
-fn strip_jpeg_app1(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut output = Vec::with_capacity(bytes.len());
     output.extend_from_slice(&bytes[..2]);
     let mut cursor = 2;
-    let mut removed_app1 = false;
+    let mut removed_metadata = false;
     let mut in_scan = false;
     let mut marker_from_scan = false;
 
@@ -269,7 +361,7 @@ fn strip_jpeg_app1(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             }
             if in_scan {
                 output.extend_from_slice(&bytes[scan_start..]);
-                return Ok(if removed_app1 { output } else { bytes.to_vec() });
+                return Ok(if removed_metadata { output } else { bytes.to_vec() });
             }
             continue;
         }
@@ -305,8 +397,9 @@ fn strip_jpeg_app1(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         let segment = bytes
             .get(marker_start..segment_end)
             .ok_or(MALFORMED_IMAGE)?;
-        if marker == 0xE1 {
-            removed_app1 = true;
+        // Strip APP1 (EXIF/XMP), APP13 (IPTC/Photoshop IRB), and COM (comment) segments.
+        if matches!(marker, 0xE1 | 0xED | 0xFE) {
+            removed_metadata = true;
         } else {
             output.extend_from_slice(segment);
         }
@@ -315,10 +408,10 @@ fn strip_jpeg_app1(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         marker_from_scan = false;
     }
 
-    Ok(if removed_app1 { output } else { bytes.to_vec() })
+    Ok(if removed_metadata { output } else { bytes.to_vec() })
 }
 
-fn strip_png_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     let mut output = Vec::with_capacity(bytes.len());
     output.extend_from_slice(SIGNATURE);
@@ -335,7 +428,7 @@ fn strip_png_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         let chunk = bytes.get(cursor..chunk_end).ok_or(MALFORMED_IMAGE)?;
         let chunk_type = &header[4..8];
 
-        if chunk_type != b"eXIf" {
+        if !matches!(chunk_type, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt") {
             output.extend_from_slice(chunk);
         }
         cursor = chunk_end;
@@ -346,7 +439,7 @@ fn strip_png_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     }
 }
 
-fn strip_webp_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let declared_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let riff_end = 8usize
         .checked_add(declared_size)
@@ -354,7 +447,7 @@ fn strip_webp_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         .ok_or(MALFORMED_IMAGE)?;
 
     let mut cursor = 12;
-    let mut removed_exif = false;
+    let mut removed_metadata = false;
     while cursor < riff_end {
         let header_end = cursor.checked_add(8).ok_or(MALFORMED_IMAGE)?;
         let header = bytes.get(cursor..header_end).ok_or(MALFORMED_IMAGE)?;
@@ -366,15 +459,15 @@ fn strip_webp_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             .checked_add(padded_len)
             .filter(|end| *end <= riff_end)
             .ok_or(MALFORMED_IMAGE)?;
-        if &header[..4] == b"EXIF" {
-            removed_exif = true;
+        if matches!(&header[..4], b"EXIF" | b"XMP ") {
+            removed_metadata = true;
         }
         cursor = chunk_end;
     }
     if cursor != riff_end {
         return Err(MALFORMED_IMAGE);
     }
-    if !removed_exif {
+    if !removed_metadata {
         return Ok(bytes[..riff_end].to_vec());
     }
 
@@ -386,12 +479,12 @@ fn strip_webp_exif(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         let header = &bytes[cursor..header_end];
         let chunk_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         let chunk_end = header_end + chunk_len + (chunk_len & 1);
-        if &header[..4] != b"EXIF" {
+        if !matches!(&header[..4], b"EXIF" | b"XMP ") {
             let output_start = output.len();
             output.extend_from_slice(&bytes[cursor..chunk_end]);
             if &header[..4] == b"VP8X" && chunk_len > 0 {
-                // VP8X's E flag marks the presence of an EXIF chunk.
-                output[output_start + 8] &= !0x08;
+                // VP8X's E (0x08) and X (0x04) flags mark EXIF and XMP metadata chunks.
+                output[output_start + 8] &= !0x0C;
             }
         }
         cursor = chunk_end;
@@ -562,6 +655,9 @@ mod tests {
         let mut png = signature.to_vec();
         png.extend_from_slice(&ihdr_chunk);
         png.extend_from_slice(&exif_chunk);
+        png.extend_from_slice(&chunk(b"tEXt", b"Comment\0secret-text"));
+        png.extend_from_slice(&chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0<xmp/>"));
+        png.extend_from_slice(&chunk(b"zTXt", b"Software\0\0\x78\x9c\x03\x00\x00\x00\x00\x01"));
         png.extend_from_slice(&idat_chunk);
         png.extend_from_slice(&iend_chunk);
         png.extend_from_slice(&exif_chunk);
@@ -707,15 +803,17 @@ mod tests {
     }
 
     #[test]
-    fn strips_jpeg_app1_and_preserves_image_segments() {
-        fn app1(payload: &[u8]) -> Vec<u8> {
-            let mut segment = vec![0xFF, 0xE1];
-            segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
-            segment.extend_from_slice(payload);
-            segment
+    fn strips_jpeg_app1_iptc_com_and_preserves_image_segments() {
+        fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+            let mut seg = vec![0xFF, marker];
+            seg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            seg.extend_from_slice(payload);
+            seg
         }
 
         let exif = b"Exif\0\0GPS coordinates";
+        let iptc = b"Photoshop 3.0\0IPTC";
+        let comment = b"Camera serial 12345";
         let app0 = [0xFF, 0xE0, 0, 4, 0x12, 0x34];
         let scan_header = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
         let scan_data = [0x11, 0xFF, 0, 0x22];
@@ -723,30 +821,34 @@ mod tests {
         let mut jpeg = vec![0xFF, 0xD8];
         let mut expected = jpeg.clone();
 
-        jpeg.extend_from_slice(&app1(exif));
+        jpeg.extend_from_slice(&segment(0xE1, exif));
+        jpeg.extend_from_slice(&segment(0xED, iptc));
+        jpeg.extend_from_slice(&segment(0xFE, comment));
         jpeg.extend_from_slice(&app0);
         expected.extend_from_slice(&app0);
         jpeg.extend_from_slice(&scan_header);
         expected.extend_from_slice(&scan_header);
         jpeg.extend_from_slice(&scan_data);
         expected.extend_from_slice(&scan_data);
-        jpeg.extend_from_slice(&app1(b"XMP metadata"));
+        jpeg.extend_from_slice(&segment(0xE1, b"XMP metadata"));
         jpeg.extend_from_slice(&scan_header);
         expected.extend_from_slice(&scan_header);
         jpeg.extend_from_slice(&final_scan);
         expected.extend_from_slice(&final_scan);
-        jpeg.extend_from_slice(&app1(exif));
+        jpeg.extend_from_slice(&segment(0xE1, exif));
 
         let cleaned = EvidenceStorage::prepare_bytes(jpeg, AllowedMedia::ImageOnly, "bad")
             .unwrap()
             .bytes;
         assert_eq!(cleaned, expected);
         assert!(!cleaned.windows(exif.len()).any(|window| window == exif));
+        assert!(!cleaned.windows(iptc.len()).any(|window| window == iptc));
+        assert!(!cleaned.windows(comment.len()).any(|window| window == comment));
         assert!(!cleaned.windows(12).any(|window| window == b"XMP metadata"));
     }
 
     #[test]
-    fn strips_webp_exif_chunk_and_updates_container_flags_and_size() {
+    fn strips_webp_exif_and_xmp_chunks_and_updates_container_flags_and_size() {
         fn append_chunk(bytes: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
             bytes.extend_from_slice(kind);
             bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -757,9 +859,10 @@ mod tests {
         }
 
         let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
-        append_chunk(&mut webp, b"VP8X", &[0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        append_chunk(&mut webp, b"VP8X", &[0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         append_chunk(&mut webp, b"VP8 ", &[0x10, 0x20, 0x30, 0x40]);
         append_chunk(&mut webp, b"EXIF", b"GPS");
+        append_chunk(&mut webp, b"XMP ", b"<x:xmpmeta/>");
         let riff_size = (webp.len() - 8) as u32;
         webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
 
@@ -770,9 +873,10 @@ mod tests {
             u32::from_le_bytes(cleaned[4..8].try_into().unwrap()) as usize,
             cleaned.len() - 8
         );
-        assert_eq!(cleaned[20] & 0x08, 0);
+        assert_eq!(cleaned[20] & 0x0C, 0);
         assert!(cleaned.windows(4).any(|window| window == b"VP8 "));
         assert!(!cleaned.windows(4).any(|window| window == b"EXIF"));
+        assert!(!cleaned.windows(4).any(|window| window == b"XMP "));
     }
 
     #[test]

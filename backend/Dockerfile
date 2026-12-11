@@ -11,9 +11,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --no-create-home app
 WORKDIR /app
-COPY --from=build /app/techtracker-backend ./techtracker-backend
+COPY --from=build --chown=app:app /app/techtracker-backend ./techtracker-backend
+RUN mkdir -p /storage && chown -R app:app /app /storage
+USER app
 EXPOSE 8080
 CMD ["./techtracker-backend"]

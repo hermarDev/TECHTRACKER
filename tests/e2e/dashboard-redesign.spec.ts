@@ -58,7 +58,7 @@ test("dashboard routes render without horizontal overflow on desktop and 320px m
   }
 });
 
-test("Live Duty bulk assignment supports mobile selection and preserves per-student failures", async ({ page }) => {
+test("Live Duty bulk assignment supports mobile selection and submits one transactional multi-assignee POST", async ({ page }) => {
   await mockLiveDuty(page);
   await login(page, SUPERADMIN_EMAIL, "/superadmin");
   await page.goto("/superadmin?tab=live-duty");
@@ -72,27 +72,32 @@ test("Live Duty bulk assignment supports mobile selection and preserves per-stud
   await dialog.getByLabel("Description").fill("Check keyboard and mouse condition.");
   await dialog.getByLabel("Lab room (optional)").fill("Computer Lab 1");
   await dialog.getByLabel("Due date (Mandaue)").fill("2026-12-03T17:00");
-  await dialog.locator("#live-duty-bulk-category").click();
-  await page.getByRole("option", { name: "Maintenance" }).click();
+  await expect(dialog.locator("#live-duty-bulk-category")).toContainText("Maintenance");
 
   const posts: Array<{ studentIds: string[] }> = [];
+  let shouldFail = true;
   await page.route("**/api/tasks", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     const body = route.request().postDataJSON() as { studentIds: string[] };
     posts.push(body);
-    if (body.studentIds[0] === "student-b") {
-      await route.fulfill({ status: 409, json: { error: "Student already has this task." } });
+    if (shouldFail) {
+      shouldFail = false;
+      await route.fulfill({ status: 409, json: { error: "One or more students already have this task." } });
     } else {
-      await route.fulfill({ status: 201, json: { task: { id: "task-a" } } });
+      await route.fulfill({ status: 201, json: { task: { id: "task-bulk-1" } } });
     }
   });
-  await dialog.getByRole("button", { name: "Assign task" }).click();
-  await expect(dialog.getByText("Assigned to 1 of 2 students")).toBeVisible();
-  await expect(dialog.getByText("Ben Student: Student already has this task.")).toBeVisible();
-  expect(posts).toHaveLength(2);
-  expect(posts.map((post) => post.studentIds[0]).sort()).toEqual(["student-a", "student-b"]);
+  await dialog.getByRole("button", { name: "Assign task" }).dispatchEvent("click");
+  await expect(dialog.getByRole("alert")).toContainText("One or more students already have this task.");
+  expect(posts).toHaveLength(1);
+  expect(posts[0].studentIds.slice().sort()).toEqual(["student-a", "student-b"]);
 
-  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("button", { name: "Assign task" }).dispatchEvent("click");
+  await expect(dialog).toBeHidden();
+  expect(posts).toHaveLength(2);
+  expect(posts[1].studentIds.slice().sort()).toEqual(["student-a", "student-b"]);
+
+  await page.getByRole("checkbox", { name: "Select all visible" }).check();
   await page.setViewportSize({ width: 320, height: 720 });
   await assertNoOverflow(page);
   const bulkAssign = page.getByTestId("live-duty-bulk-actions").getByRole("button", { name: "Assign task" });

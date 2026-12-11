@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { ResponsiveTable } from "@/components/shell/ResponsiveTable";
 import { StatusBadge } from "@/components/shell/StatusBadge";
+import { DutyProgressPanel } from "@/components/attendance/DutyProgressPanel";
 
 describe("shared UX components", () => {
   it("distinguishes loading, request errors, filtered results, and no data", () => {
@@ -46,5 +47,39 @@ describe("shared UX components", () => {
     expect(html).toContain("Returned for Revision");
     expect(html).toContain('data-testid="status-badge"');
     expect(html).toContain('aria-hidden="true"');
+  });
+
+  it("displays configured requiredHours in DutyProgressPanel when unlocked", () => {
+    const html = renderToStaticMarkup(createElement(DutyProgressPanel, {
+      clock: {
+        allAssignedTasksAccepted: true,
+        isAccreditationUnlocked: true,
+        isLoading: false,
+        lockReasons: [],
+        progress: {
+          pendingMinutes: 0,
+          creditedMinutes: 7200,
+          remainingMinutes: 0,
+          requiredMinutes: 7200,
+          pendingHours: 0,
+          creditedHours: 120,
+          remainingHours: 0,
+          requiredHours: 120,
+          percentCredited: 100,
+          preOjtEligibleForCompletion: true,
+        },
+        progressError: null,
+        progressReady: true,
+        records: [],
+        sessionCount: undefined,
+        showRecentAttendance: false,
+        showViewAll: false,
+        studentId: "student-1",
+        variant: "default",
+      },
+    }));
+
+    expect(html).toContain("120 credited hours reached and assigned tasks accepted.");
+    expect(html).not.toContain("100 credited hours");
   });
 });

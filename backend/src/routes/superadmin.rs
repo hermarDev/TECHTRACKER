@@ -17,13 +17,13 @@ use sqlx::{QueryBuilder, Row};
 use uuid::Uuid;
 
 #[derive(Deserialize, Default)]
-struct PageQ {
-    page: Option<i64>,
+pub(super) struct PageQ {
+    pub(super) page: Option<i64>,
     #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
-    status: Option<String>,
+    pub(super) page_size: Option<i64>,
+    pub(super) status: Option<String>,
     #[serde(rename = "sourceType")]
-    source_type: Option<String>,
+    pub(super) source_type: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -90,6 +90,7 @@ pub fn router() -> Router<AppState> {
             "/api/superadmin/escalations",
             get(esc_list).patch(esc_patch),
         )
+        .route("/api/superadmin/escalations/:id", get(esc_detail))
         .route(
             "/api/superadmin/config",
             get(config_get).patch(config_patch),
@@ -105,8 +106,92 @@ async fn overview(
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
     auth.scope()?.require_superadmin()?;
-    let users = sqlx::query("SELECT role::text AS role, COUNT(user_id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
-        .fetch_all(&state.db).await?;
+    let (
+        users,
+        escalations,
+        (batch_count, active_batch_count),
+        inspection_count,
+        unread_notifications,
+        personal_unread_notifications,
+        prior_day_open_count,
+        daily_activity,
+        inspection_outcomes,
+        task_completion,
+    ) = tokio::try_join!(
+        async {
+            sqlx::query("SELECT role::text AS role, COUNT(user_id)::bigint AS count FROM \"User\" GROUP BY role ORDER BY role")
+                .fetch_all(&state.db)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            sqlx::query("SELECT status::text AS status, COUNT(escalation_case_id)::bigint AS count FROM \"EscalationCase\" GROUP BY status ORDER BY status")
+                .fetch_all(&state.db)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE \"isActive\") FROM \"Batch\"",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::bigint FROM \"Inspection\"")
+                .fetch_one(&state.db)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"isRead\"=false",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"userId\"=$1 AND \"isRead\"=false",
+            )
+            .bind(&auth.0.sub)
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE \"timeOut\" IS NULL AND status = 'PENDING' AND \"shiftDate\"::date < (NOW() AT TIME ZONE 'Asia/Manila')::date",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            super::daily_activity(&state.db, None)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            sqlx::query(
+                "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM \"ComputerUnit\"",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query(
+                "SELECT COUNT(*) FILTER (WHERE status::text IN ('ACCEPTED','SUBMITTED'))::bigint AS done, COUNT(*) FILTER (WHERE status::text='IN_PROGRESS')::bigint AS \"inProgress\", COUNT(*) FILTER (WHERE status::text IN ('ASSIGNED','RETURNED'))::bigint AS pending FROM \"TaskAssignment\"",
+            )
+            .fetch_one(&state.db)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
     let users_by_role = users
         .into_iter()
         .map(|r| {
@@ -116,8 +201,6 @@ async fn overview(
             }))
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let escalations = sqlx::query("SELECT status::text AS status, COUNT(escalation_case_id)::bigint AS count FROM \"EscalationCase\" GROUP BY status ORDER BY status")
-        .fetch_all(&state.db).await?;
     let escalations_by_status = escalations
         .into_iter()
         .map(|r| {
@@ -127,39 +210,6 @@ async fn overview(
             }))
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let (batch_count, active_batch_count): (i64, i64) =
-        sqlx::query_as("SELECT COUNT(*), COUNT(*) FILTER (WHERE \"isActive\") FROM \"Batch\"")
-            .fetch_one(&state.db)
-            .await?;
-    let inspection_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM \"Inspection\"")
-        .fetch_one(&state.db)
-        .await?;
-    let unread_notifications: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"isRead\"=false")
-            .fetch_one(&state.db)
-            .await?;
-    let personal_unread_notifications: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM \"Notification\" WHERE \"userId\"=$1 AND \"isRead\"=false",
-    )
-    .bind(&auth.0.sub)
-    .fetch_one(&state.db)
-    .await?;
-    let prior_day_open_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM \"AttendanceLog\" WHERE \"timeOut\" IS NULL AND status = 'PENDING' AND \"shiftDate\"::date < (NOW() AT TIME ZONE 'Asia/Manila')::date",
-    )
-    .fetch_one(&state.db)
-    .await?;
-    let daily_activity = super::admin::daily_activity(&state.db, None).await?;
-    let inspection_outcomes = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning, COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance, COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair FROM (SELECT DISTINCT ON (ii.\"unitId\") ii.condition FROM \"InspectionItem\" ii JOIN \"Inspection\" i ON i.inspection_id=ii.\"inspectionId\" ORDER BY ii.\"unitId\",i.\"createdAt\" DESC) latest",
-    )
-    .fetch_one(&state.db)
-    .await?;
-    let task_completion = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE status::text IN ('ACCEPTED','SUBMITTED'))::bigint AS done, COUNT(*) FILTER (WHERE status::text='IN_PROGRESS')::bigint AS \"inProgress\", COUNT(*) FILTER (WHERE status::text IN ('ASSIGNED','RETURNED'))::bigint AS pending FROM \"TaskAssignment\"",
-    )
-    .fetch_one(&state.db)
-    .await?;
     Ok(Json(json!({
         "usersByRole": users_by_role,
         "batchCount": batch_count,
@@ -420,7 +470,7 @@ async fn rooms_patch(
     Ok(Json(patch_room_or_unit(&state.db, &scope, &body).await?))
 }
 
-async fn esc_list(
+pub(super) async fn esc_list(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<PageQ>,
@@ -430,13 +480,16 @@ async fn esc_list(
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"EscalationCase\" WHERE TRUE");
     let mut data_query = QueryBuilder::new("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.attendance_log_id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.task_assignment_id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.task_id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.task_assignment_id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE WHERE TRUE");
-    if let Some(status) = q
-        .status
-        .as_deref()
-        .filter(|s| ["OPEN", "APPROVED", "UPHELD", "DISMISSED"].contains(s))
-    {
-        count_query.push(" AND status::text=").push_bind(status);
-        data_query.push(" AND e.status::text=").push_bind(status);
+    match q.status.as_deref() {
+        Some("RESOLVED") => {
+            count_query.push(" AND status::text IN ('APPROVED','UPHELD','DISMISSED')");
+            data_query.push(" AND e.status::text IN ('APPROVED','UPHELD','DISMISSED')");
+        }
+        Some(status) if ["OPEN", "APPROVED", "UPHELD", "DISMISSED"].contains(&status) => {
+            count_query.push(" AND status::text=").push_bind(status);
+            data_query.push(" AND e.status::text=").push_bind(status);
+        }
+        _ => {}
     }
     if let Some(source_type) = q
         .source_type
@@ -468,8 +521,139 @@ async fn esc_list(
         .map(|r| escalation_json(r, true))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
-        json!({"data": items, "total": total, "page": page, "pageSize": ps, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
+        json!({"data": items, "total": total, "page": page, "pageSize": ps, "totalPages": super::total_pages(total, ps)}),
     ))
+}
+
+const ESCALATION_SELECT: &str = "SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.attendance_log_id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.task_assignment_id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.task_id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.task_assignment_id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE";
+
+pub(super) async fn esc_detail(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(escalation_id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    auth.scope()?.require_superadmin()?;
+    let query = format!("{ESCALATION_SELECT} WHERE e.escalation_case_id=$1");
+    let row = sqlx::query(&query)
+        .bind(&escalation_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let source_type: String = row.try_get("sourceType")?;
+    let source_id: String = row.try_get("sourceId")?;
+    let linked_record = match source_type.as_str() {
+        "ATTENDANCE" => {
+            let att = sqlx::query(
+                "SELECT a.attendance_log_id AS id,a.status::text,a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,a.\"timeOut\"::timestamptz,a.\"recordedMinutes\",a.\"creditedMinutes\",a.\"isIrregular\",a.\"irregularReason\",a.\"photoInKey\",a.\"photoOutKey\",a.\"reviewerRemarks\",s.\"fullName\" AS \"studentName\",s.\"studentIdNo\" FROM \"AttendanceLog\" a JOIN \"User\" s ON s.user_id=a.\"studentId\" WHERE a.attendance_log_id=$1",
+            )
+            .bind(&source_id)
+            .fetch_optional(&state.db)
+            .await?;
+            att.map(|a| {
+                let recorded_minutes = a.try_get::<i32, _>("recordedMinutes")?;
+                let credited_minutes = a.try_get::<i32, _>("creditedMinutes")?;
+                let recorded_hours = ((recorded_minutes as f64 / 60.0) * 100.0).round() / 100.0;
+                let credited_hours = ((credited_minutes as f64 / 60.0) * 100.0).round() / 100.0;
+                Ok::<_, sqlx::Error>(json!({
+                    "kind": "attendance",
+                    "record": {
+                        "id": a.try_get::<String, _>("id")?,
+                        "status": a.try_get::<String, _>("status")?,
+                        "shiftDate": a.try_get::<chrono::DateTime<Utc>, _>("shiftDate")?.to_rfc3339(),
+                        "timeIn": a.try_get::<chrono::DateTime<Utc>, _>("timeIn")?.to_rfc3339(),
+                        "timeOut": a.try_get::<Option<chrono::DateTime<Utc>>, _>("timeOut")?.map(|d| d.to_rfc3339()),
+                        "recordedMinutes": recorded_minutes,
+                        "creditedMinutes": credited_minutes,
+                        "recordedHours": recorded_hours,
+                        "creditedHours": credited_hours,
+                        "isIrregular": a.try_get::<bool, _>("isIrregular")?,
+                        "irregularReason": a.try_get::<Option<String>, _>("irregularReason")?,
+                        "photoInKey": a.try_get::<Option<String>, _>("photoInKey")?,
+                        "photoOutKey": a.try_get::<Option<String>, _>("photoOutKey")?,
+                        "reviewerRemarks": a.try_get::<Option<String>, _>("reviewerRemarks")?,
+                        "student": {
+                            "fullName": a.try_get::<String, _>("studentName")?,
+                            "studentIdNo": a.try_get::<Option<String>, _>("studentIdNo")?,
+                        }
+                    }
+                }))
+            })
+            .transpose()?
+        }
+        "TASK_REVIEW" => {
+            let ta = sqlx::query(
+                "SELECT ta.task_assignment_id AS id,ta.status::text,t.task_id AS \"taskId\",t.title,t.category::text,t.instructions,t.deadline::timestamptz,s.\"fullName\" AS \"studentName\",s.\"studentIdNo\" FROM \"TaskAssignment\" ta JOIN \"Task\" t ON t.task_id=ta.\"taskId\" JOIN \"User\" s ON s.user_id=ta.\"studentId\" WHERE ta.task_assignment_id=$1",
+            )
+            .bind(&source_id)
+            .fetch_optional(&state.db)
+            .await?;
+            if let Some(ta) = ta {
+                let (subs, remarks) = tokio::try_join!(
+                    sqlx::query(
+                        "SELECT summary,\"attachmentKeys\",\"submittedAt\"::timestamptz FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1 ORDER BY version DESC",
+                    )
+                    .bind(&source_id)
+                    .fetch_all(&state.db),
+                    sqlx::query(
+                        "SELECT tr.body,tr.visibility::text,tr.\"createdAt\"::timestamptz,u.\"fullName\" AS \"authorName\" FROM \"TaskRemark\" tr LEFT JOIN \"User\" u ON u.user_id=tr.\"authorId\" WHERE tr.\"assignmentId\"=$1 ORDER BY tr.\"createdAt\" DESC",
+                    )
+                    .bind(&source_id)
+                    .fetch_all(&state.db),
+                )?;
+                let submissions_json = subs
+                    .into_iter()
+                    .map(|s| {
+                        Ok::<_, sqlx::Error>(json!({
+                            "summary": s.try_get::<String, _>("summary")?,
+                            "attachmentKeys": s.try_get::<serde_json::Value, _>("attachmentKeys")?,
+                            "submittedAt": s.try_get::<chrono::DateTime<Utc>, _>("submittedAt")?.to_rfc3339(),
+                        }))
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let remarks_json = remarks
+                    .into_iter()
+                    .map(|r| {
+                        let author_name: Option<String> = r.try_get("authorName")?;
+                        Ok::<_, sqlx::Error>(json!({
+                            "body": r.try_get::<String, _>("body")?,
+                            "visibility": r.try_get::<String, _>("visibility")?,
+                            "author": author_name.map(|full_name| json!({ "fullName": full_name })),
+                            "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+                        }))
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let assignment_json = json!({
+                    "id": ta.try_get::<String, _>("id")?,
+                    "status": ta.try_get::<String, _>("status")?,
+                    "student": {
+                        "fullName": ta.try_get::<String, _>("studentName")?,
+                        "studentIdNo": ta.try_get::<Option<String>, _>("studentIdNo")?,
+                    },
+                    "submissions": submissions_json,
+                    "remarks": remarks_json,
+                });
+                Some(json!({
+                    "kind": "task",
+                    "task": {
+                        "id": ta.try_get::<String, _>("taskId")?,
+                        "title": ta.try_get::<String, _>("title")?,
+                        "category": ta.try_get::<String, _>("category")?,
+                        "instructions": ta.try_get::<String, _>("instructions")?,
+                        "deadline": ta.try_get::<chrono::DateTime<Utc>, _>("deadline")?.to_rfc3339(),
+                        "assignments": [assignment_json.clone()],
+                    },
+                    "assignment": assignment_json,
+                }))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok(Json(json!({
+        "escalation": escalation_json(&row, true)?,
+        "linkedRecord": linked_record,
+    })))
 }
 
 async fn esc_patch(
@@ -494,10 +678,9 @@ async fn esc_patch(
         .map(str::trim)
         .filter(|note| !note.is_empty() && note.chars().count() <= 2000)
         .ok_or_else(|| AppError::BadRequest("A written ruling note is required".into()))?;
-    if !["APPROVED", "UPHELD", "DISMISSED"].contains(&status) {
+    if !["APPROVED", "DISMISSED"].contains(&status) {
         return Err(AppError::BadRequest("Invalid escalation status".into()));
     }
-    let rule = crate::duty::credit_rounding_rule(&state.db).await;
     let mut tx = state.db.begin().await?;
     let escalation = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.user_id=e.\"raisedById\" WHERE e.escalation_case_id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let previous_status: String = escalation.try_get("status")?;
@@ -512,7 +695,7 @@ async fn esc_patch(
     let raised_by_id: String = escalation.try_get("raisedById")?;
     let raised_by_role: String = escalation.try_get("raisedByRole")?;
     let ruled_at = Utc::now();
-    let in_students_favour = status == "APPROVED" || status == "UPHELD";
+    let approves = status == "APPROVED";
     if source_type == "ATTENDANCE" {
         let attendance = sqlx::query(
             "SELECT \"recordedMinutes\", \"timeOut\" FROM \"AttendanceLog\" WHERE attendance_log_id=$1 FOR UPDATE",
@@ -521,7 +704,7 @@ async fn esc_patch(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(attendance) = attendance {
-            let credited: i32 = if in_students_favour {
+            let credited: i32 = if approves {
                 if attendance
                     .try_get::<Option<chrono::NaiveDateTime>, _>("timeOut")?
                     .is_none()
@@ -530,13 +713,16 @@ async fn esc_patch(
                         "Cannot approve an open shift without Time-Out.".into(),
                     ));
                 }
-                let recorded_minutes: i32 = attendance.try_get("recordedMinutes").unwrap_or(0);
-                crate::duty::apply_credit_rounding(&rule, recorded_minutes)
+                let recorded_minutes: i32 = attendance.try_get("recordedMinutes")?;
+                let policy = crate::policy::SystemPolicy::load_conn(&mut tx).await?;
+                crate::duty::apply_credit_rounding(&policy.credit_rounding_rule, recorded_minutes)
             } else {
                 0
             };
             sqlx::query("UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewedAt\"=$4,\"reviewerRemarks\"=$5,\"updatedAt\"=NOW() WHERE attendance_log_id=$6")
-                .bind(if in_students_favour { "APPROVED" } else { "REJECTED" }).bind(credited).bind(&auth.0.sub).bind(ruled_at).bind(ruling_note).bind(&source_id).execute(&mut *tx).await?;
+                .bind(if approves { "APPROVED" } else { "REJECTED" }).bind(credited).bind(&auth.0.sub).bind(ruled_at).bind(ruling_note).bind(&source_id).execute(&mut *tx).await?;
+        } else if approves {
+            return Err(AppError::BadRequest("Source record missing".into()));
         }
     } else {
         let assignment = sqlx::query(
@@ -546,7 +732,7 @@ async fn esc_patch(
         .fetch_optional(&mut *tx)
         .await?;
         if assignment.is_some() {
-            if in_students_favour {
+            if approves {
                 sqlx::query("UPDATE \"TaskAssignment\" SET status='ACCEPTED'::\"TaskAssignmentStatus\",\"acceptedAt\"=COALESCE(\"acceptedAt\", NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$1")
                     .bind(&source_id)
                     .execute(&mut *tx)
@@ -599,10 +785,19 @@ async fn esc_patch(
         sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&raised_by_id).bind(&subject).bind(raised_body).bind(escalation_notification_link(&raised_by_role)).execute(&mut *tx).await?;
     }
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "ESCALATION_RULED",
+        "EscalationCase",
+        escalation_id,
+        json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id}),
+    )
+    .await?;
+    let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&mut *tx).await?;
+    let receipt = json!({"escalation": escalation_json(&updated, false)?});
     tx.commit().await?;
-    crate::audit::write_audit_log(&state, Some(&auth.0.sub), "ESCALATION_RULED", "EscalationCase", escalation_id, json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id})).await?;
-    let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"escalation": escalation_json(&updated, false)?})))
+    Ok(Json(receipt))
 }
 
 fn escalation_json(
@@ -753,6 +948,64 @@ mod tests {
         assert_eq!(daily.len(), 7);
         assert_eq!(daily[5]["open"], 1);
         assert_eq!(daily[6]["open"], 0);
+    }
+
+    #[tokio::test]
+    async fn escalation_ruling_rolls_back_when_audit_insert_fails() {
+        use axum::Json;
+        use serde_json::json;
+
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "User" (LIKE "User" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "AttendanceLog" (LIKE "AttendanceLog" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "EscalationCase" (LIKE "EscalationCase" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "Notification" (LIKE "Notification" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING DEFAULTS, CHECK (false));
+
+               INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "updatedAt")
+               VALUES ('head', 'head@test.local', 'hash', 'Head', 'SUPERADMIN', 'ACTIVE', NOW()),
+                      ('staff', 'staff@test.local', 'hash', 'Staff', 'ADMIN', 'ACTIVE', NOW()),
+                      ('student', 'student@test.local', 'hash', 'Student', 'STUDENT', 'ACTIVE', NOW());
+               INSERT INTO "AttendanceLog" (attendance_log_id, "studentId", "batchId", "shiftDate",
+                    "timeIn", "timeOut", "photoInKey", status, "recordedMinutes", "updatedAt")
+               VALUES ('shift', 'student', 'batch', NOW(), NOW() - INTERVAL '1 hour', NOW(),
+                    'evidence', 'ESCALATED', 60, NOW());
+               INSERT INTO "EscalationCase" (escalation_case_id, "sourceType", "sourceId", "raisedById",
+                    "studentId", summary, "policyDetails")
+               VALUES ('case', 'ATTENDANCE', 'shift', 'staff', 'student', 'Escalated Duty Shift', 'Policy');"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), "head", "SUPERADMIN").await;
+        let result = super::esc_patch(
+            state,
+            auth,
+            Json(
+                json!({"id": "case", "status": "APPROVED", "rulingNote": "Approve the Duty Shift"}),
+            ),
+        )
+        .await;
+        let unchanged: (bool, bool, i64, i64) = sqlx::query_as(
+            r#"SELECT
+               (SELECT status = 'ESCALATED' AND "creditedMinutes" = 0 AND "reviewerId" IS NULL
+                AND "reviewedAt" IS NULL AND "reviewerRemarks" IS NULL FROM "AttendanceLog"),
+               (SELECT status = 'OPEN' AND "rulingNote" IS NULL AND "ruledById" IS NULL
+                AND "ruledAt" IS NULL FROM "EscalationCase"),
+               (SELECT COUNT(*) FROM "Notification"), (SELECT COUNT(*) FROM "AuditLog")"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            result,
+            Err(crate::error::AppError::Db(sqlx::Error::Database(error)))
+                if error.code().as_deref() == Some("23514")
+        ));
+        assert_eq!(unchanged, (true, true, 0, 0));
     }
 
     #[test]

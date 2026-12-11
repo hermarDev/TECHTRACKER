@@ -5,9 +5,12 @@ mod db;
 pub mod duty;
 mod error;
 mod import;
+mod lab_inspections;
 mod lab_inventory;
 mod mail;
+mod messaging;
 mod middleware;
+mod notifications;
 mod pdf;
 mod policy;
 mod routes;
@@ -150,8 +153,6 @@ async fn main() -> anyhow::Result<()> {
 
     let config = config::Config::from_env()?;
     let pool = db::create_pool(&config.database_url).await?;
-    db::upgrade_user_schema(&pool).await?;
-    db::upgrade_email_outbox_schema(&pool).await?;
     let cleanup_pool = pool.clone();
     tokio::spawn(async move {
         loop {
@@ -447,3 +448,6 @@ mod tests {
         assert!(!orphan_exists);
     }
 }
+
+#[cfg(test)]
+mod notification_trigger_tests;

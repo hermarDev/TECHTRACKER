@@ -9,9 +9,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const DUPLICATE_PHOTO_MESSAGE: &str =
-    "This photo was already used for an earlier punch. Take a fresh photo.";
-
-pub const COMPLETED_STUDENT_PREDICATE: &str = "NOT EXISTS (SELECT 1 FROM \"TaskAssignment\" ta WHERE ta.\"studentId\"=u.id AND ta.status::text<>'ACCEPTED')";
+    "This photo was already used for an earlier Duty Shift. Take a fresh photo.";
 
 /// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
@@ -690,6 +688,28 @@ pub async fn time_out(
     })
 }
 
+async fn notify_duty_shifts(
+    conn: &mut PgConnection,
+    attendance_ids: &[&str],
+    title: &str,
+    body: &str,
+) -> Result<()> {
+    sqlx::query(
+        r#"INSERT INTO "Notification" (notification_id, "userId", type, title, body, link)
+           SELECT gen_random_uuid()::text, "studentId", 'ATTENDANCE', $2, $3, '/attendance'
+           FROM "AttendanceLog" WHERE attendance_log_id = ANY($1)"#,
+    )
+    .bind(attendance_ids)
+    .bind(title)
+    .bind(body)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+const DUTY_APPROVED_TITLE: &str = "Duty Shift approved";
+const DUTY_APPROVED_BODY: &str = "Your Accredited Hours have been updated.";
+
 pub async fn review(
     db: &PgPool,
     scope: &ActorScope<'_>,
@@ -738,7 +758,7 @@ pub async fn review(
     };
 
     let updated_rows = sqlx::query(
-        "UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewerRemarks\"=$4,\"reviewedAt\"=NOW() WHERE attendance_log_id=$5 AND status='PENDING'",
+        "UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewerRemarks\"=$4,\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$5 AND status='PENDING'",
     )
     .bind(status)
     .bind(credited)
@@ -764,6 +784,15 @@ pub async fn review(
         attendance_id,
         json!({"remarks": remarks}),
     ).await?;
+    let (title, body) = if status == "APPROVED" {
+        (DUTY_APPROVED_TITLE, DUTY_APPROVED_BODY)
+    } else {
+        (
+            "Duty Shift rejected",
+            "Open Attendance to review the decision.",
+        )
+    };
+    notify_duty_shifts(&mut tx, &[attendance_id], title, body).await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -858,11 +887,19 @@ async fn approve_clean_with_chunk_size(
         }
         let updated_rows = update_query
             .push(" RETURNING a.attendance_log_id AS id")
-            .build()
+            .build_query_scalar::<String>()
             .fetch_all(&mut *tx)
             .await?;
 
         let approved_count = updated_rows.len();
+        let updated_ids: Vec<&str> = updated_rows.iter().map(String::as_str).collect();
+        notify_duty_shifts(
+            &mut tx,
+            &updated_ids,
+            DUTY_APPROVED_TITLE,
+            DUTY_APPROVED_BODY,
+        )
+        .await?;
         let operation_id = Uuid::new_v4().to_string();
         crate::audit::write_audit_log_tx(
             &mut tx,
@@ -877,6 +914,182 @@ async fn approve_clean_with_chunk_size(
         Ok((fetched_count, approved_count))
     })
     .await
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NonQualifyingShift {
+    pub id: String,
+    #[serde(rename = "studentName")]
+    pub student_name: String,
+    pub reason: String,
+}
+
+pub enum ApproveSelectedOutcome {
+    Approved {
+        approved_count: usize,
+        ids: Vec<String>,
+    },
+    Conflict {
+        non_qualifying: Vec<NonQualifyingShift>,
+    },
+}
+
+pub async fn approve_selected(
+    db: &PgPool,
+    scope: &ActorScope<'_>,
+    raw_ids: &[String],
+    remarks: Option<&std::collections::HashMap<String, String>>,
+) -> Result<ApproveSelectedOutcome> {
+    scope.require_staff()?;
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    for raw in raw_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return Err(AppError::BadRequest(
+            "Select at least one attendance record.".into(),
+        ));
+    }
+
+    let rule = credit_rounding_rule(db).await;
+    let mut tx = db.begin().await?;
+    let rows = sqlx::query(
+        "SELECT a.attendance_log_id AS id, a.status::text AS att_status, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"isIrregular\", a.\"recordedMinutes\", b.technical_staff_id, u.\"fullName\" AS student_name FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" WHERE a.attendance_log_id = ANY($1) ORDER BY a.attendance_log_id FOR UPDATE OF a",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut by_id = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        by_id.insert(id, row);
+    }
+
+    let mut non_qualifying = Vec::new();
+    let mut approved_ids = Vec::with_capacity(ids.len());
+    let mut approved_credits: Vec<i32> = Vec::with_capacity(ids.len());
+    let mut approved_remarks: Vec<String> = Vec::with_capacity(ids.len());
+
+    for id in &ids {
+        let Some(row) = by_id.get(id) else {
+            tx.rollback().await?;
+            return Err(AppError::NotFound);
+        };
+        let technical_staff_id: Option<String> = row.try_get("technical_staff_id")?;
+        if scope.can_manage_batch(technical_staff_id.as_deref()).is_err() {
+            tx.rollback().await?;
+            return Err(AppError::NotFound);
+        }
+
+        let att_status: String = row.try_get("att_status")?;
+        let time_in: DateTime<Utc> = row.try_get("timeIn")?;
+        let time_out: Option<DateTime<Utc>> = row.try_get("timeOut")?;
+        let is_irregular: bool = row.try_get("isIrregular")?;
+        let recorded_minutes: i32 = row.try_get("recordedMinutes").unwrap_or(0);
+        let student_name: String = row.try_get("student_name")?;
+
+        if att_status != "PENDING" {
+            non_qualifying.push(NonQualifyingShift {
+                id: id.clone(),
+                student_name,
+                reason: format!("Status is {} (must be PENDING)", att_status),
+            });
+            continue;
+        }
+        if time_out.is_none() {
+            non_qualifying.push(NonQualifyingShift {
+                id: id.clone(),
+                student_name,
+                reason: "Open shift (missing Time-Out)".into(),
+            });
+            continue;
+        }
+        if is_irregular {
+            non_qualifying.push(NonQualifyingShift {
+                id: id.clone(),
+                student_name,
+                reason: "Irregular shift requires individual review".into(),
+            });
+            continue;
+        }
+
+        let credited = resolve_credited_minutes(&rule, time_in, time_out, recorded_minutes, false);
+        let remark = remarks
+            .and_then(|map| map.get(id))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Batch-approved: selected shifts")
+            .to_string();
+        approved_ids.push(id.clone());
+        approved_credits.push(credited);
+        approved_remarks.push(remark);
+    }
+
+    if !non_qualifying.is_empty() {
+        tx.rollback().await?;
+        return Ok(ApproveSelectedOutcome::Conflict { non_qualifying });
+    }
+
+    let mut update_query = QueryBuilder::<sqlx::Postgres>::new(
+        "UPDATE \"AttendanceLog\" AS a SET status='APPROVED',\"creditedMinutes\"=approved.credited_minutes,\"reviewerId\"=",
+    );
+    update_query
+        .push_bind(scope.user_id)
+        .push(",\"reviewerRemarks\"=approved.remark,\"reviewedAt\"=NOW(),\"updatedAt\"=NOW() FROM UNNEST(")
+        .push_bind(&approved_ids)
+        .push("::text[],")
+        .push_bind(&approved_credits)
+        .push("::integer[],")
+        .push_bind(&approved_remarks)
+        .push("::text[]) AS approved(id, credited_minutes, remark) WHERE a.attendance_log_id=ANY(")
+        .push_bind(&approved_ids)
+        .push(") AND a.attendance_log_id=approved.id AND a.status='PENDING' AND a.\"timeOut\" IS NOT NULL AND a.\"isIrregular\"=false");
+    if let Some(technical_staff_id) = scope.technical_staff_id() {
+        update_query
+            .push(" AND EXISTS (SELECT 1 FROM \"Batch\" b WHERE b.batch_id=a.\"batchId\" AND b.technical_staff_id=")
+            .push_bind(technical_staff_id)
+            .push(")");
+    }
+    let updated_rows = update_query
+        .push(" RETURNING a.attendance_log_id AS id")
+        .build()
+        .fetch_all(&mut *tx)
+        .await?;
+    if updated_rows.len() != approved_ids.len() {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(
+            "One or more selected shifts changed state; no shifts were approved.".into(),
+        ));
+    }
+
+    let updated_ids: Vec<&str> = approved_ids.iter().map(String::as_str).collect();
+    notify_duty_shifts(
+        &mut tx,
+        &updated_ids,
+        DUTY_APPROVED_TITLE,
+        DUTY_APPROVED_BODY,
+    )
+    .await?;
+    let approved_count = updated_rows.len();
+    let operation_id = Uuid::new_v4().to_string();
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(scope.user_id),
+        "APPROVE_SELECTED_BATCH",
+        "AttendanceLogBatch",
+        &operation_id,
+        json!({"approvedCount": approved_count, "ids": approved_ids}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(ApproveSelectedOutcome::Approved {
+        approved_count,
+        ids: approved_ids,
+    })
 }
 
 pub async fn correct(
@@ -950,7 +1163,7 @@ pub async fn correct(
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -973,6 +1186,13 @@ pub async fn correct(
             "reason": reason.trim()
         }),
     ).await?;
+    notify_duty_shifts(
+        &mut tx,
+        &[attendance_id],
+        "Duty Shift corrected",
+        "Your Time-In or Time-Out was updated.",
+    )
+    .await?;
     tx.commit().await?;
     attendance_row(db, attendance_id).await
 }
@@ -1014,7 +1234,7 @@ pub async fn escalate(
         ));
     }
     let updated = sqlx::query(
-        "UPDATE \"AttendanceLog\" SET status='ESCALATED' WHERE attendance_log_id=$1 AND status='PENDING'",
+        "UPDATE \"AttendanceLog\" SET status='ESCALATED',\"updatedAt\"=NOW() WHERE attendance_log_id=$1 AND status='PENDING'",
     )
     .bind(attendance_id)
     .execute(&mut *tx)
@@ -1298,7 +1518,7 @@ pub(crate) mod tests {
             &att_review,
             t_in,
             Some(t_in + chrono::Duration::hours(5)),
-            "Fixed punch",
+            "Fixed Duty Shift",
         )
         .await
         .expect("correct should succeed");

@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { CircleAlert, ClipboardCheck, Eye, Paperclip, Search, Wrench } from "lucide-react";
-import type { Role } from "@/lib/types";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
@@ -14,7 +13,7 @@ import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { InspectionDetailSheet } from "@/components/inspections/InspectionDetailSheet";
-import { summarizeInspectionFindings } from "@/components/inspections/types";
+import { summarizeInspectionFindings, type InspectionItemCounts } from "@/components/inspections/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type RoomUnit = { id: string; unitCode: string; condition: string };
 type Room = { id: string; name: string; building: string; isAssigned?: boolean; units: RoomUnit[] };
@@ -37,11 +37,11 @@ type InspectionRow = {
   summaryNote: string | null;
   room: { name: string; building: string };
   inspector: { fullName: string };
-  items: { condition: string; remarks: string | null; photoKey: string | null }[];
+  itemCounts: InspectionItemCounts;
 };
 
 function withPhotoCount(rows: InspectionRow[]): number {
-  return rows.filter((row) => row.items.some((i) => Boolean(i.photoKey))).length;
+  return rows.filter((row) => row.itemCounts.photos > 0).length;
 }
 
 function InspectionsContent() {
@@ -49,8 +49,8 @@ function InspectionsContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const selectedInspectionId = searchParams.get("inspect");
-  const [user, setUser] = React.useState<{ id: string; fullName: string; email: string; role: Role; status?: string } | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
   const [rooms, setRooms] = React.useState<Room[]>([]);
   const [allowOpenLabInspections, setAllowOpenLabInspections] = React.useState(false);
   const [rows, setRows] = React.useState<InspectionRow[]>([]);
@@ -73,6 +73,7 @@ function InspectionsContent() {
   const [roomPage, setRoomPage] = React.useState(1);
   const [roomPageSize, setRoomPageSize] = React.useState(15);
   const [inspectionSearch, setInspectionSearch] = React.useState("");
+  const prevInspectionSearchRef = React.useRef(inspectionSearch);
   const visibleInspections = rows;
 
   const setInspectParam = React.useCallback(
@@ -128,20 +129,13 @@ function InspectionsContent() {
   const canReview = user !== null && user.role !== "STUDENT";
 
   const load = React.useCallback(async () => {
+    if (!sessionUser) return;
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return;
+    }
     setError(null);
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.status === 401) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      if (!meRes.ok) throw new Error("Your account could not be verified.");
-      const me = (await meRes.json()) as { user: { id: string; fullName: string; email: string; role: Role; status?: string } };
-      if (!isActiveAccountStatus(me.user.status)) {
-        router.replace("/login?session=inactive");
-        return;
-      }
-      setUser(me.user);
       const roomsRes = await fetch("/api/inspections/rooms");
       if (roomsRes.status === 401) {
         router.replace("/login?session=inactive");
@@ -154,19 +148,10 @@ function InspectionsContent() {
         setRooms(body.rooms ?? []);
         setAllowOpenLabInspections(body.allowOpenLabInspections === true);
       }
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort in the local prototype.
-      }
     } catch {
       setError("TechTracker could not reach the server. Check your connection and retry.");
     }
-  }, [router]);
+  }, [router, sessionUser]);
 
   const loadInspections = React.useCallback(
     async (targetPage: number, targetSize: number, status: string, search: string, flagged: string) => {
@@ -211,6 +196,12 @@ function InspectionsContent() {
 
   React.useEffect(() => {
     if (!user) return;
+    const searchChanged = prevInspectionSearchRef.current !== inspectionSearch;
+    prevInspectionSearchRef.current = inspectionSearch;
+    if (!searchChanged) {
+      void loadInspections(page, pageSize, statusFilter, inspectionSearch, flaggedFilter);
+      return;
+    }
     const timer = window.setTimeout(() => {
       void loadInspections(page, pageSize, statusFilter, inspectionSearch, flaggedFilter);
     }, 250);
@@ -238,8 +229,7 @@ function InspectionsContent() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
-      title="Lab Audit"
+      title="Lab Inspection"
       subtitle="Room-by-unit condition audits — Functioning, Needs Maintenance, Needs Repair"
     >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
@@ -385,7 +375,7 @@ function InspectionsContent() {
                     key: "units",
                     header: "Findings",
                     render: (row) => {
-                      const summary = summarizeInspectionFindings(row.items);
+                      const summary = summarizeInspectionFindings(row.itemCounts);
                       const hasNote = Boolean(row.summaryNote && row.summaryNote.trim().length > 0);
                       return (
                         <div className="space-y-1">

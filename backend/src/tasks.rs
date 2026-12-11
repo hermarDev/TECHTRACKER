@@ -1,5 +1,6 @@
 use crate::duty::{self, ACTIVE_DUTY_TODAY_SQL};
 use crate::error::{AppError, Result};
+use crate::notifications::insert_notification_tx;
 use crate::policy::SystemPolicy;
 use crate::scope::{ActorScope, Role};
 use crate::storage::{EvidenceStorage, PreparedUpload, UploadGuard};
@@ -7,7 +8,7 @@ use crate::validation::{like_pattern, normalize_pagination};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{postgres::PgRow, PgPool, QueryBuilder, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -634,7 +635,7 @@ pub async fn create_self(
     }
     if config.require_self_task_evidence && uploads.is_empty() {
         return Err(AppError::BadRequest(
-            "At least one attachment is required for this task.".into(),
+            "At least one Evidence item is required for this task.".into(),
         ));
     }
 
@@ -661,13 +662,15 @@ pub async fn create_self(
         }
     }
     let technical_staff_id: Option<String> =
-        sqlx::query_scalar("SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1")
-            .bind(batch_id)
-            .fetch_optional(db)
-            .await?
-            .ok_or(AppError::BadRequest(
-                "Student is not assigned to an active batch.".into(),
-            ))?;
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1",
+        )
+        .bind(batch_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::BadRequest(
+            "Student is not assigned to an active batch.".into(),
+        ))?;
 
     let mut tx = db.begin().await?;
     let lock_key = format!("{category}\u{1f}{}", target_lab.as_deref().unwrap_or(""));
@@ -931,7 +934,7 @@ pub async fn submittable_assignment(
 pub(crate) fn validate_attachment_count(count: usize) -> Result<()> {
     if count > MAX_TASK_ATTACHMENTS {
         return Err(AppError::BadRequest(
-            "Maximum of 5 attachments allowed per submission.".into(),
+            "Maximum of 5 Evidence items allowed per submission.".into(),
         ));
     }
     Ok(())
@@ -1146,26 +1149,6 @@ pub async fn review(
     Ok(assignment)
 }
 
-async fn insert_notification_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    user_id: &str,
-    kind: &str,
-    title: &str,
-    body: &str,
-    link: &str,
-) -> Result<()> {
-    sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,$3::\"NotificationType\",$4,$5,$6,false,NOW())")
-        .bind(Uuid::new_v4().to_string())
-        .bind(user_id)
-        .bind(kind)
-        .bind(title)
-        .bind(body)
-        .bind(link)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1179,7 +1162,7 @@ mod tests {
         assert!(matches!(
             validate_attachment_count(6),
             Err(AppError::BadRequest(message))
-                if message == "Maximum of 5 attachments allowed per submission."
+                if message == "Maximum of 5 Evidence items allowed per submission."
         ));
     }
 
@@ -2167,7 +2150,7 @@ mod tests {
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, vec![]).await,
             Err(AppError::BadRequest(message))
-                if message == "At least one attachment is required for this task."
+                if message == "At least one Evidence item is required for this task."
         ));
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, vec![pdf_attachment()]).await,
@@ -2183,7 +2166,7 @@ mod tests {
         assert!(matches!(
             f.log_self(&storage, "Repair", &teammates, (0..6).map(|_| pdf_attachment()).collect()).await,
             Err(AppError::BadRequest(message))
-                if message == "Maximum of 5 attachments allowed per submission."
+                if message == "Maximum of 5 Evidence items allowed per submission."
         ));
         let logged = f
             .log_self(&storage, "Repair", &teammates, vec![pdf_attachment()])

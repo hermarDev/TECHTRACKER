@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { InlineError } from "@/components/shell/InlineError";
 import { ACCEPTED_UPLOAD_MIMES, MAX_UPLOAD_BYTES } from "./types";
+import { stripImageExif } from "@/lib/image-exif";
 
 export interface InspectionPhotoCaptureProps {
   unitId: string;
@@ -34,44 +35,6 @@ export interface InspectionPhotoCaptureProps {
   onUploaded: (file: { key: string; name: string }) => void;
   onRemove: () => void;
   onAuthExpired?: () => void;
-}
-
-async function stripImageExif(file: File): Promise<File> {
-  if (!file.type.startsWith("image/") || typeof createImageBitmap !== "function") {
-    return file;
-  }
-  let bitmap: ImageBitmap | null = null;
-  const canvas = document.createElement("canvas");
-  try {
-    bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1920 / Math.max(1, bitmap.width));
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-
-    const targetType = file.type === "image/png" ? "image/png" : file.type === "image/webp" ? "image/webp" : "image/jpeg";
-    for (const quality of [0.85, 0.72, 0.58]) {
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, targetType, quality)
-      );
-      if (!blob) break;
-      if (blob.size <= MAX_UPLOAD_BYTES) {
-        const baseName = file.name.replace(/\.[^.]+$/, "") || "inspection-evidence";
-        const ext = targetType === "image/png" ? "png" : targetType === "image/webp" ? "webp" : "jpg";
-        return new File([blob], `${baseName}.${ext}`, { type: targetType });
-      }
-    }
-    return file;
-  } catch {
-    // Synthetic or unsupported bitmaps fall back to original file after size/MIME check.
-    return file;
-  } finally {
-    bitmap?.close();
-    canvas.width = 0;
-    canvas.height = 0;
-  }
 }
 
 export function InspectionPhotoCapture({
@@ -126,7 +89,7 @@ export function InspectionPhotoCapture({
     async (rawFile: File) => {
       if (disabled || uploading) return;
       if (!ACCEPTED_UPLOAD_MIMES.includes(rawFile.type as (typeof ACCEPTED_UPLOAD_MIMES)[number])) {
-        setError("Unsupported file type. Use JPEG, PNG, WEBP, or PDF.");
+        setError("Unsupported file type. Use JPEG, PNG, or WebP.");
         setFailedFile(null);
         return;
       }
@@ -298,7 +261,7 @@ export function InspectionPhotoCapture({
     <div className="grid gap-2.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs font-medium text-foreground">Photo evidence</span>
-        <span className="text-xs text-muted-foreground">Optional · JPEG, PNG, WEBP, PDF ≤ 5 MB</span>
+        <span className="text-xs text-muted-foreground">Optional · JPEG, PNG, WebP ≤ 5 MB</span>
       </div>
 
       {/* Side-by-side Take photo & Upload photo */}
@@ -343,7 +306,7 @@ export function InspectionPhotoCapture({
         className="sr-only"
         data-testid={`upload-input-${unitId}`}
         disabled={disabled || uploading}
-        accept="image/jpeg,image/png,image/webp,application/pdf"
+        accept="image/jpeg,image/png,image/webp"
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";

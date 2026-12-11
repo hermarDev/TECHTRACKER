@@ -18,10 +18,15 @@ git diff --no-ext-diff --no-textconv --unified=2147483647 "$@" -- 'backend/src/*
       if (cfg_test && code ~ /^(pub )?mod .*\{$/) test_module = 1
       if (code ~ /^[[:alpha:]]/) cfg_test = 0
 
-      if (added && path ~ /^backend\/src\/routes\/[^/]+\.rs$/ && code ~ /routes::/) {
+      if (added && path ~ /^backend\/src\/routes\/[^/]+\.rs$/ &&
+          (code ~ /routes::/ ||
+           (code ~ /super::[a-z_][a-z0-9_]*::/ && code !~ /super::(super|row_test_support)::/) ||
+           code ~ /use[[:space:]]+super::(admin|attendance|auth|inspections|messages|notifications|pre_ojt_records|profile|superadmin|tasks|uploads)([[:space:];,}]|$)/)) {
         violation("Cross-route imports are forbidden")
       }
-      if (added && code ~ /\.role[[:space:]]*==[[:space:]]*"(ADMIN|STUDENT|SUPERADMIN)"/ &&
+      if (added &&
+          (code ~ /\.role[[:space:]]*==[[:space:]]*"(ADMIN|STUDENT|SUPERADMIN)"/ ||
+           (code ~ /\.role\.as_str\(\)/ && code !~ /Role::parse\(/)) &&
           !(ci && (test_module || path ~ /(_tests?\.rs|\/tests\/)/))) {
         violation("Use the typed Role instead of a raw role comparison")
       }

@@ -325,7 +325,7 @@ export function InspectionDetailSheet({
                 <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
                   Reviewed by{" "}
                   <span className="font-medium text-foreground">
-                    {detail.reviewedBy?.fullName ?? "Admin"}
+                    {detail.reviewedBy?.fullName ?? "Technical Staff"}
                   </span>
                   {detail.reviewedAt ? ` · ${formatMandaueDateTime(detail.reviewedAt)}` : ""}
                 </div>

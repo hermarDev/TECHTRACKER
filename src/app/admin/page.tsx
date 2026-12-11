@@ -75,7 +75,6 @@ const INITIAL_METRICS: Metrics = {
 
 export default function AdminDashboardPage() {
   const { user, error: sessionError } = useWorkspaceSession();
-  const [unread, setUnread] = React.useState(0);
   const [metrics, setMetrics] = React.useState<Metrics>(INITIAL_METRICS);
   const [localError, setError] = React.useState<string | null>(null);
   const error = localError ?? sessionError;
@@ -90,12 +89,9 @@ export default function AdminDashboardPage() {
       setError(null);
       try {
 
-        const [overview, notifications, duty] = await Promise.allSettled([
+        const [overview, duty] = await Promise.allSettled([
           fetch("/api/admin/overview", { signal }).then(
             (res) => res.ok ? res.json() as Promise<OverviewData | null> : null,
-          ),
-          fetch("/api/notifications?page=1&pageSize=50", { signal }).then(
-            (res) => res.ok ? res.json() as Promise<{ unread?: number; data?: { isRead: boolean }[] }> : null,
           ),
           fetch("/api/admin/live-duty", { cache: "no-store", signal }).then(
             (res) => res.ok ? res.json() as Promise<LiveDutyData | null> : null,
@@ -106,11 +102,6 @@ export default function AdminDashboardPage() {
         const liveDutyData = duty.status === "fulfilled" ? duty.value : null;
         setLiveDuty(liveDutyData);
         setLiveDutyError(!liveDutyData);
-
-        if (notifications.status === "fulfilled" && notifications.value) {
-          const { unread, data } = notifications.value;
-          setUnread(unread ?? data?.filter((notification) => !notification.isRead).length ?? 0);
-        }
 
         if (overview.status === "fulfilled" && overview.value) {
           const data = overview.value;
@@ -145,7 +136,7 @@ export default function AdminDashboardPage() {
 
   if (user.role === "STUDENT") {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Technical Staff Dashboard">
+      <AppShell user={user} title="Technical Staff Dashboard">
         <Alert variant="destructive" className="border-destructive bg-destructive-fill">
           <CircleAlert />
           <AlertTitle>Technical Staff area</AlertTitle>
@@ -164,7 +155,6 @@ export default function AdminDashboardPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title="Technical Staff Dashboard"
       subtitle="100-hour duty accounting and laboratory condition oversight"
     >
@@ -243,7 +233,7 @@ export default function AdminDashboardPage() {
 
         <DashboardOverview label="Program overview" metrics={[
           { label: "Students", href: "/admin/students", value: metrics.studentsTotal, chartTitle: "Weekly accredited duty hours", chart: <MiniBarChart data={metrics.dailyActivity} metric="hours" label="Accredited hours by day" /> },
-          { label: "Account", href: "/profile", value: 1, chartTitle: "Task review workload", chart: <OutcomeProgressBar label="Tasks" segments={[
+          { label: "Tasks", href: "/admin/tasks", value: metrics.tasksTotal, chartTitle: "Task review workload", chart: <OutcomeProgressBar label="Tasks" segments={[
             { label: "Awaiting review", value: metrics.tasksPendingReview ?? 0, tone: "warning" },
             { label: "Other tasks", value: (metrics.tasksTotal ?? 0) - (metrics.tasksPendingReview ?? 0) },
           ]} /> },
@@ -276,7 +266,7 @@ export default function AdminDashboardPage() {
             )}
         </DashboardDisclosure>
 
-        <DashboardDisclosure title="Live duty" description="Current session summary and students with an open duty session." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
+        <DashboardDisclosure title="Live duty" description="Current Duty Shift summary and students with an open Duty Shift." action={<Link href="/admin/attendance" className="inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open Live Duty</Link>}>
           {liveDutyError ? <EmptyState kind="error" title="Live duty is unavailable" description="The current summary could not be loaded." /> : !liveDuty ? <EmptyState kind="loading" title="Loading live duty" /> : (
             <>
               <dl className="mb-4 grid grid-cols-3 gap-3">
@@ -293,12 +283,12 @@ export default function AdminDashboardPage() {
                     </li>
                   ))}
                 </ul>
-              ) : <p className="text-sm text-muted-foreground">No students have an open duty session.</p>}
+              ) : <p className="text-sm text-muted-foreground">No students have an open Duty Shift.</p>}
             </>
           )}
         </DashboardDisclosure>
 
-        <DashboardDisclosure title="Program snapshot" description="Counts scoped to batches you coordinate">
+        <DashboardDisclosure title="Program snapshot" description="Counts scoped to your batches">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
             <KeyValue label="Duty time recorded" value={metrics.dutyMinutes != null ? formatMinutesHm(metrics.dutyMinutes) : metrics.dutyHours === null ? "—" : formatMinutesHm(hoursToMinutes(metrics.dutyHours))} valueClassName="font-mono tabular-ledger" />
             <KeyValue label="Active tasks" value={metricValue(metrics.tasksTotal)} valueClassName="font-mono tabular-ledger" />
@@ -317,7 +307,7 @@ export default function AdminDashboardPage() {
           <Info aria-hidden="true" />
           <AlertTitle>Metrics scope</AlertTitle>
           <AlertDescription>
-            Figures cover the batches you coordinate. Operational Reports includes CSV and PDF exports.
+            Figures cover your batches. Operational Reports includes CSV and PDF exports.
           </AlertDescription>
         </Alert>
       </div>

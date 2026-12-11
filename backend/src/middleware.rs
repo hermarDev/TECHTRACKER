@@ -9,6 +9,11 @@ use axum::http::request::Parts;
 pub struct AuthUser(pub SessionPayload, bool);
 
 impl AuthUser {
+    #[cfg(test)]
+    pub fn test_user(payload: SessionPayload) -> Self {
+        Self(payload, false)
+    }
+
     pub fn must_change_password(&self) -> bool {
         self.1
     }

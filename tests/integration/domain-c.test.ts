@@ -276,7 +276,12 @@ describe("Domain C — POST /api/inspections (defect remarks required)", () => {
   const baseItems = (roomId: string, unitId: string, condition: string, remarks?: string) => ({
     roomId,
     summaryNote: "Weekly lab audit",
-    items: [{ unitId, condition, remarks, photoKey: null }],
+    items: (roomId === roomLab1Id ? roomLab1UnitIds : [unitId]).map((id) => ({
+      unitId: id,
+      condition: id === unitId ? condition : "FUNCTIONING",
+      remarks: id === unitId ? remarks : null,
+      photoKey: null,
+    })),
   });
   it("returns 400 when NEEDS_MAINTENANCE item lacks remarks", async () => {
     await authAs("ADMIN", adminId);
@@ -362,6 +367,80 @@ describe("Domain C — POST /api/inspections (defect remarks required)", () => {
   });
 });
 
+describe("Lab Inspection submission contract", () => {
+  it("lists missing, extra, and duplicate units in a single conflict", async () => {
+    await authAs("ADMIN", adminId);
+    const units = await prisma.computerUnit.findMany({ where: { roomId: roomLab1Id } });
+    const [missing, duplicate, ...remaining] = units;
+    const extra = await prisma.computerUnit.findUniqueOrThrow({ where: { id: roomLab2UnitIds } });
+    const response = await requestRust("/api/inspections", "POST", {
+      roomId: roomLab1Id,
+      items: [duplicate, duplicate, extra, ...remaining].map(({ id }) => ({
+        unitId: id, condition: "FUNCTIONING",
+      })),
+    });
+    expect(response.status).toBe(409);
+    expect((await response.json()).rosterChanges).toEqual(expect.arrayContaining([
+      { unitId: missing.id, unitCode: missing.unitCode, kind: "missing" },
+      { unitId: extra.id, unitCode: extra.unitCode, kind: "extra" },
+      { unitId: duplicate.id, unitCode: duplicate.unitCode, kind: "duplicate" },
+    ]));
+    const empty = await requestRust("/api/inspections", "POST", { roomId: roomLab1Id, items: [] });
+    expect(empty.status).toBe(409);
+    expect((await empty.json()).rosterChanges).toHaveLength(units.length);
+  });
+
+  it("returns one inspection for concurrent submissions with the same retry ID", async () => {
+    await authAs("ADMIN", adminId);
+    const body = {
+      roomId: roomLab1Id,
+      retryId: crypto.randomUUID(),
+      items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })),
+    };
+    const responses = await Promise.all([
+      requestRust("/api/inspections", "POST", body),
+      requestRust("/api/inspections", "POST", body),
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 201]);
+    const [first, second] = await Promise.all(responses.map((response) => response.json()));
+    expect(second.inspection).toEqual(first.inspection);
+    const retry = await requestRust("/api/inspections", "POST", { ...body, items: [] });
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).inspection.id).toBe(first.inspection.id);
+  });
+
+  it("only accepts existing image Evidence owned by the inspector", async () => {
+    await authAs("ADMIN", adminId);
+    async function upload(file: File) {
+      const form = new FormData();
+      form.set("file", file);
+      const res = await fetch(`${BACKEND_URL}/api/uploads`, {
+        method: "POST", headers: { cookie: sessionCookie }, body: form,
+      });
+      expect(res.ok).toBe(true);
+      return (await res.json()).file.key as string;
+    }
+
+    const pdfKey = await upload(new File(["%PDF-1.4\n%%EOF"], "document.pdf", { type: "application/pdf" }));
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const pngKey = await upload(new File([pngBytes], "evidence.png", { type: "image/png" }));
+    for (const [key, status] of [
+      [`uploads/${adminId}/missing.png`, 400], [pdfKey, 400], [pngKey, 201],
+    ] as const) {
+      const res = await requestRust("/api/inspections", "POST", {
+        roomId: roomLab1Id,
+        items: roomLab1UnitIds.map((unitId, index) => ({
+          unitId, condition: "FUNCTIONING", photoKey: index === 0 ? key : null,
+        })),
+      });
+      expect(res.status).toBe(status);
+    }
+  });
+});
+
 describe("Domain C — GET /api/inspections (pagination)", () => {
   beforeAll(async () => {
     await authAs("ADMIN", adminId);
@@ -373,7 +452,7 @@ describe("Domain C — GET /api/inspections (pagination)", () => {
         body: JSON.stringify({
           roomId: roomLab1Id,
           summaryNote: `batch seed ${i}`,
-          items: [{ unitId: roomLab1UnitIds[i % roomLab1UnitIds.length], condition: "FUNCTIONING", remarks: null, photoKey: null }],
+          items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })),
         }),
       });
       await POST(req as any);
@@ -411,7 +490,7 @@ describe("Domain C — POST /api/inspections/[id]/review (Admin marks REVIEWED)"
     const createReq = new Request("http://localhost/api/inspections", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ roomId: roomLab1Id, items: [{ unitId: roomLab1UnitIds[0], condition: "FUNCTIONING", remarks: null, photoKey: null }] }),
+      body: JSON.stringify({ roomId: roomLab1Id, items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })) }),
     });
     await create(createReq as any);
     const created = jsonBody(mockJson.mock.lastCall);
@@ -508,7 +587,7 @@ describe("Domain C — GET /api/superadmin/escalations (paginated queue)", () =>
 });
 
 describe("Domain C — PATCH /api/superadmin/escalations (ruling propagation)", () => {
-  it("lets SuperAdmin rule on an escalation (APPROVED/UPHELD/DISMISSED)", async () => {
+  it("lets the Technical Head approve an Escalation Case", async () => {
     await authAs("SUPERADMIN", superadminId);
     const PATCH = httpHandler("PATCH", "/api/superadmin/escalations");
     const req = new Request("http://localhost/api/superadmin/escalations", {
@@ -678,10 +757,34 @@ describe("Domain C — GET/PATCH /api/superadmin/admins (Admin CRUD)", () => {
     await authAs("SUPERADMIN", superadminId);
     const PATCH = httpHandler("PATCH", "/api/superadmin/admins");
 
-    const req1 = new Request("http://localhost/api/superadmin/admins", {
+    // #57: deactivating Technical Staff with active assigned Batches/Lab Rooms is blocked (409).
+    const blockedReq = new Request("http://localhost/api/superadmin/admins", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ adminId, status: "DEACTIVATED" }),
+    });
+    await PATCH(blockedReq as any);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(409);
+
+    // Unassigned Technical Staff can be deactivated and reactivated.
+    const POST = httpHandler("POST", "/api/superadmin/admins");
+    const createReq = new Request("http://localhost/api/superadmin/admins", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fullName: "Domain C Toggle Admin",
+        email: `domain-c-toggle-${Date.now()}@aclc-mandaue.edu.ph`,
+        password: "Str0ngPass!2026",
+      }),
+    });
+    await POST(createReq as any);
+    expect(lastStatus(mockJson.mock.lastCall)).toBe(201);
+    const toggleAdminId = jsonBody(mockJson.mock.lastCall)?.admin?.id as string;
+
+    const req1 = new Request("http://localhost/api/superadmin/admins", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ adminId: toggleAdminId, status: "DEACTIVATED" }),
     });
     await PATCH(req1 as any);
     expect(lastStatus(mockJson.mock.lastCall)).toBe(200);
@@ -690,15 +793,13 @@ describe("Domain C — GET/PATCH /api/superadmin/admins (Admin CRUD)", () => {
     const req2 = new Request("http://localhost/api/superadmin/admins", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ adminId, status: "ACTIVE" }),
+      body: JSON.stringify({ adminId: toggleAdminId, status: "ACTIVE" }),
     });
     await PATCH(req2 as any);
     expect(lastStatus(mockJson.mock.lastCall)).toBe(200);
     expect(jsonBody(mockJson.mock.lastCall)?.admin?.status).toBe("ACTIVE");
 
-    expect(await expectAudit("ADMIN_STATUS_CHANGED", "User", adminId)).toBe(true);
-    // Status changes bump tokenVersion; the cached session is no longer valid.
-    cookieCache.delete(emailById.get(adminId) ?? "coordinator@aclc-mandaue.edu.ph");
+    expect(await expectAudit("ADMIN_STATUS_CHANGED", "User", toggleAdminId)).toBe(true);
   });
   it("POST creates a new admin account (201) and AuditLog", async () => {
     await authAs("SUPERADMIN", superadminId);

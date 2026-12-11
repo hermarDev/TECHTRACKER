@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMinutesHm, logRecordedMinutes } from "@/lib/hours";
-import { formatMandaueDate, formatMandaueDateTime } from "@/lib/time";
+import { formatMandaueDate, formatMandaueDateTime, fromManilaDateTimeInput, toManilaDateTimeInput } from "@/lib/time";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type Item = { 
@@ -37,7 +37,14 @@ type Item = {
   isIrregular: boolean; 
   recordedMinutes?: number;
   recordedHours: number; 
-  student: { id: string; fullName: string; studentIdNo: string | null };
+  student: {
+    id: string;
+    fullName: string;
+    studentIdNo: string | null;
+    creditedMinutes?: number;
+    requiredMinutes?: number;
+    accreditationEligible?: boolean;
+  };
   photoInKey: string;
   photoOutKey?: string | undefined;
   shiftDate: string;
@@ -63,6 +70,8 @@ function AdminAttendanceContent() {
   const [isLoading, setIsLoading] = React.useState(true);
   const [reloadKey, setReloadKey] = React.useState(0);
   const [reviewItemId, setReviewItemId] = React.useState<string | null>(null);
+  const [reviewBusy, setReviewBusy] = React.useState(false);
+  const pendingAutoOpenRef = React.useRef(false);
   const [approveTargetId, setApproveTargetId] = React.useState<string | null>(null);
   const [approveTargetNext, setApproveTargetNext] = React.useState(false);
   const [approveBusy, setApproveBusy] = React.useState(false);
@@ -83,6 +92,8 @@ function AdminAttendanceContent() {
   const [escalatePolicy, setEscalatePolicy] = React.useState("");
   const [escalateErrors, setEscalateErrors] = React.useState({ summary: "", policy: "" });
 
+  const prevSearchRef = React.useRef(search);
+
   // Session resolved once via WorkspaceSessionProvider
 
   React.useEffect(() => {
@@ -102,16 +113,35 @@ function AdminAttendanceContent() {
         const data = (await response.json()) as { items: Item[]; total?: number; cleanPendingCount?: number };
         if (signal.aborted) return;
         setItems(data.items);
-        setTotal(data.total ?? data.items.length);
+        const nextTotal = data.total ?? data.items.length;
+        setTotal(nextTotal);
         setCleanPendingCount(typeof data.cleanPendingCount === "number"
           ? data.cleanPendingCount
           : data.items.filter((item) => item.status === "PENDING" && !item.isIrregular && Boolean(item.timeOut)).length);
+        if (pendingAutoOpenRef.current) {
+          const nextPending = data.items.find((item) => item.status === "PENDING");
+          if (nextPending) {
+            pendingAutoOpenRef.current = false;
+            setReviewItemId(nextPending.id);
+          } else if (page * pageSize < nextTotal) {
+            setPage((current) => current + 1);
+          } else {
+            pendingAutoOpenRef.current = false;
+            setReviewItemId(null);
+          }
+        }
       } catch {
         if (!signal.aborted) toast.error("Failed to load attendance");
       } finally {
         if (!signal.aborted) setIsLoading(false);
       }
     };
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (!searchChanged) {
+      void load();
+      return () => controller.abort();
+    }
     const timer = window.setTimeout(() => { void load(); }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [page, pageSize, search, statusFilter, reloadKey]);
@@ -129,6 +159,7 @@ function AdminAttendanceContent() {
       return;
     }
     setRemarkErrors((old) => ({ ...old, [id]: "" }));
+    setReviewBusy(true);
     try {
       const response = await fetch(`/api/attendance/${id}/review`, {
         method: "POST",
@@ -137,12 +168,30 @@ function AdminAttendanceContent() {
       });
       if (response.ok) {
         toast.success(`Attendance ${status.toLowerCase()}`);
-        const currentIndex = items.findIndex((item) => item.id === id);
-        const nextPending = advanceToNext
-          ? [...items.slice(currentIndex + 1), ...items.slice(0, Math.max(0, currentIndex))]
-              .find((item) => item.id !== id && item.status === "PENDING")
-          : undefined;
-        setReviewItemId(nextPending?.id ?? null);
+        if (advanceToNext) {
+          const currentIndex = items.findIndex((item) => item.id === id);
+          const nextAfter = items.slice(currentIndex + 1).find((item) => item.id !== id && item.status === "PENDING");
+          if (nextAfter) {
+            setReviewItemId(nextAfter.id);
+          } else if (statusFilter === "PENDING" && total > page * pageSize) {
+            pendingAutoOpenRef.current = true;
+          } else if (page * pageSize < total) {
+            pendingAutoOpenRef.current = true;
+            setPage((current) => current + 1);
+          } else {
+            const earlier = items.slice(0, Math.max(0, currentIndex)).find((item) => item.id !== id && item.status === "PENDING");
+            if (earlier) {
+              setReviewItemId(earlier.id);
+            } else if (page > 1 && statusFilter === "PENDING" && total > 1) {
+              pendingAutoOpenRef.current = true;
+              setPage(1);
+            } else {
+              setReviewItemId(null);
+            }
+          }
+        } else {
+          setReviewItemId(null);
+        }
         reload();
       } else {
         const body = await response.json();
@@ -150,6 +199,8 @@ function AdminAttendanceContent() {
       }
     } catch {
       toast.error("Network error");
+    } finally {
+      setReviewBusy(false);
     }
   };
 
@@ -171,34 +222,32 @@ function AdminAttendanceContent() {
   const approveSelected = async () => {
     if (bulkApproveIds.length === 0) return;
     setBulkApproveBusy(true);
-    let approved = 0;
-    let failure: string | null = null;
-    for (const id of bulkApproveIds) {
-      try {
-        const response = await fetch(`/api/attendance/${id}/review`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "APPROVED", remarks: remarks[id] }),
-        });
-        if (!response.ok) {
-          const body = await response.json();
-          failure = body.error || "A selected record could not be approved.";
-          break;
-        }
-        approved += 1;
-      } catch {
-        failure = "Network error while approving selected records.";
-        break;
+    try {
+      const selectedRemarks: Record<string, string> = {};
+      for (const id of bulkApproveIds) {
+        const value = remarks[id]?.trim();
+        if (value) selectedRemarks[id] = value;
       }
-    }
-    if (approved > 0) {
-      toast.success(`${approved} attendance record${approved === 1 ? "" : "s"} approved.`);
+      const response = await fetch("/api/admin/attendance/approve-selected", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: bulkApproveIds, remarks: selectedRemarks }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { approvedCount?: number; error?: string };
+      if (!response.ok) {
+        toast.error(body.error || "Selected attendance records could not be approved.");
+        return;
+      }
+      const approvedCount = typeof body.approvedCount === "number" ? body.approvedCount : bulkApproveIds.length;
+      toast.success(`${approvedCount} attendance record${approvedCount === 1 ? "" : "s"} approved.`);
       setSelectedIds((current) => current.filter((id) => !bulkApproveIds.includes(id)));
       reload();
+    } catch {
+      toast.error("Network error while approving selected records.");
+    } finally {
+      setBulkApproveBusy(false);
+      setBulkApproveIds([]);
     }
-    if (failure) toast.error(failure);
-    setBulkApproveBusy(false);
-    setBulkApproveIds([]);
   };
 
   const approveAllClean = async () => {
@@ -258,7 +307,15 @@ function AdminAttendanceContent() {
           </Button>
           {item.status === "PENDING" && (
             <>
-              <Button type="button" className="min-h-11 lg:min-h-9" onClick={() => requestApproval(item.id)}>Approve</Button>
+              <Button
+                type="button"
+                className="min-h-11 lg:min-h-9"
+                disabled={!item.timeOut}
+                title={!item.timeOut ? "Open Duty Shift cannot be approved without Time-Out" : undefined}
+                onClick={() => requestApproval(item.id)}
+              >
+                Approve
+              </Button>
               <Button type="button" variant="destructive" className="min-h-11 lg:min-h-9" onClick={() => void review(item.id, "REJECTED")}>Reject</Button>
             </>
           )}
@@ -268,14 +325,10 @@ function AdminAttendanceContent() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => {
-                const toLocalInput = (iso: string) => {
-                  const date = new Date(iso);
-                  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-                };
                 setCorrectDialogOpen(item.id);
                 setCorrectReasonError("");
-                setCorrectTimeIn(toLocalInput(item.timeIn));
-                setCorrectTimeOut(item.timeOut ? toLocalInput(item.timeOut) : "");
+                setCorrectTimeIn(toManilaDateTimeInput(item.timeIn));
+                setCorrectTimeOut(toManilaDateTimeInput(item.timeOut));
               }}>
                 <Edit className="size-4" />Correct time
               </DropdownMenuItem>
@@ -285,9 +338,24 @@ function AdminAttendanceContent() {
               }}>
                 <AlertTriangle className="size-4" />Escalate
               </DropdownMenuItem>
-              <DropdownMenuItem render={<a href={`/api/attendance/accreditation-pdf?studentId=${item.student.id}`} className="inline-flex w-full items-center gap-1.5" />}>
-                <Download className="size-4" />Accreditation PDF
-              </DropdownMenuItem>
+              {(() => {
+                const isAccreditationEligible =
+                  typeof item.student.accreditationEligible === "boolean"
+                    ? item.student.accreditationEligible
+                    : typeof item.student.creditedMinutes === "number" &&
+                      typeof item.student.requiredMinutes === "number" &&
+                      item.student.requiredMinutes > 0 &&
+                      item.student.creditedMinutes >= item.student.requiredMinutes;
+                return isAccreditationEligible ? (
+                  <DropdownMenuItem render={<a href={`/api/attendance/accreditation-pdf?studentId=${item.student.id}`} className="inline-flex w-full items-center gap-1.5" />}>
+                    <Download className="size-4" />Accreditation PDF
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem disabled title="Available after completing required accredited hours">
+                    <Download className="size-4" />Accreditation PDF (incomplete)
+                  </DropdownMenuItem>
+                );
+              })()}
             </DropdownMenuContent>
           </DropdownMenu>
           {item.status === "PENDING" && (
@@ -310,14 +378,20 @@ function AdminAttendanceContent() {
       setCorrectReasonError("Correction reason is required.");
       return;
     }
+    const parsedTimeIn = fromManilaDateTimeInput(correctTimeIn);
+    const parsedTimeOut = correctTimeOut ? fromManilaDateTimeInput(correctTimeOut) : null;
+    if (!parsedTimeIn || (correctTimeOut && !parsedTimeOut)) {
+      toast.error("Enter valid Asia/Manila date and time values.");
+      return;
+    }
     setCorrectReasonError("");
     try {
       const response = await fetch(`/api/attendance/${id}/correct`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          timeIn: new Date(correctTimeIn).toISOString(),
-          timeOut: correctTimeOut ? new Date(correctTimeOut).toISOString() : null,
+          timeIn: parsedTimeIn,
+          timeOut: parsedTimeOut,
           correctionReason: correctReason,
         }),
       });
@@ -369,9 +443,27 @@ function AdminAttendanceContent() {
   const pendingCount = pendingItems.length;
   const pendingIndex = Math.max(1, pendingItems.findIndex((item) => item.id === reviewItemId) + 1);
   const skipToNextPending = () => {
-    if (pendingItems.length < 2 || !reviewItemId) return;
-    const currentIndex = pendingItems.findIndex((item) => item.id === reviewItemId);
-    setReviewItemId(pendingItems[(currentIndex + 1) % pendingItems.length].id);
+    if (!reviewItemId) return;
+    const currentIndex = items.findIndex((item) => item.id === reviewItemId);
+    const nextAfter = items.slice(currentIndex + 1).find((item) => item.id !== reviewItemId && item.status === "PENDING");
+    if (nextAfter) {
+      setReviewItemId(nextAfter.id);
+      return;
+    }
+    if (page * pageSize < total) {
+      pendingAutoOpenRef.current = true;
+      setPage((current) => current + 1);
+      return;
+    }
+    const earlier = items.slice(0, Math.max(0, currentIndex)).find((item) => item.id !== reviewItemId && item.status === "PENDING");
+    if (earlier) {
+      setReviewItemId(earlier.id);
+      return;
+    }
+    if (page > 1) {
+      pendingAutoOpenRef.current = true;
+      setPage(1);
+    }
   };
 
   return (
@@ -490,15 +582,22 @@ function AdminAttendanceContent() {
             item={reviewItem}
             pendingIndex={pendingIndex}
             pendingCount={pendingCount}
+            hasMorePages={page * pageSize < total || page > 1}
+            busy={reviewBusy}
             remarks={remarks}
             remarkError={reviewItem ? remarkErrors[reviewItem.id] : undefined}
             onRemarksChange={(id, value) => {
               setRemarks((old) => ({ ...old, [id]: value }));
               setRemarkErrors((old) => ({ ...old, [id]: "" }));
             }}
-            onOpenChange={(open) => !open && setReviewItemId(null)}
+            onOpenChange={(open) => {
+              if (!open) {
+                pendingAutoOpenRef.current = false;
+                setReviewItemId(null);
+              }
+            }}
             onSkip={skipToNextPending}
-            onApprove={requestApproval}
+            onApprove={(id, autoAdvance) => void review(id, "APPROVED", autoAdvance)}
             onReject={(id, autoAdvance) => void review(id, "REJECTED", autoAdvance)}
           />
 
@@ -506,7 +605,7 @@ function AdminAttendanceContent() {
             <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Correct Attendance Time</DialogTitle>
-                <DialogDescription>Provide corrected time-in/out and mandatory reason</DialogDescription>
+                <DialogDescription>Provide corrected time-in/out in Asia/Manila (+08:00) and mandatory reason</DialogDescription>
               </DialogHeader>
               <div className="space-y-4">
                 {(() => {

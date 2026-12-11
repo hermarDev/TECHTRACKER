@@ -14,12 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { FloatingInput } from "@/components/shell/FloatingInput";
 import { PasswordInput } from "@/components/shell/PasswordInput";
-
-const ROLE_PATH: Record<string, string> = {
-  SUPERADMIN: "/superadmin",
-  ADMIN: "/admin",
-  STUDENT: "/student",
-};
+import { roleDashboardPath, type Role } from "@/lib/types";
 
 type Mode = "idle" | "success" | "error";
 
@@ -87,7 +82,7 @@ function LoginContent() {
       toast.success("Signed in successfully.");
       router.replace(body.user.mustChangePassword === true
         ? FORCE_PASSWORD_CHANGE_PATH
-        : (ROLE_PATH[body.user.role] ?? "/student"));
+        : roleDashboardPath(body.user.role as Role));
     } catch {
       setMode("error");
       setAlertMessage("Network error. Please check your connection and try again.");

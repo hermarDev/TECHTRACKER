@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { FloatingInput } from "@/components/shell/FloatingInput";
 import { InlineError } from "@/components/shell/InlineError";
 import { Label } from "@/components/ui/label";
@@ -50,11 +51,15 @@ const TASK_STATUS_TABS = [
 
 function AdminTasksContent() {
   const searchParams = useSearchParams();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user: sessionUser, error: authError } = useWorkspaceSession();
+  const user = sessionUser && (sessionUser.role === "ADMIN" || sessionUser.role === "SUPERADMIN")
+    ? (sessionUser as User)
+    : null;
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(15);
   const [search, setSearch] = React.useState("");
+  const prevSearchRef = React.useRef(search);
   const [statusFilter, setStatusFilter] = React.useState<string>(() => {
     const status = searchParams.get("status") ?? "";
     if (status === "RETURNED") return "IN_PROGRESS";
@@ -88,27 +93,6 @@ function AdminTasksContent() {
   const setFormData = taskDraft.setValues;
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [studentError, setStudentError] = React.useState("");
-  const [authError, setAuthError] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/auth/me", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) {
-          setAuthError("Your session expired. Please sign in again.");
-          return null;
-        }
-        return response.json();
-      })
-      .then((data) => { if (data) setUser(data.user); })
-      .catch((error) => {
-        if (error.name !== "AbortError") {
-          setAuthError("Failed to load account. Please try again.");
-          toast.error("Failed to load account");
-        }
-      });
-    return () => controller.abort();
-  }, []);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -132,7 +116,7 @@ function AdminTasksContent() {
 
   React.useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const loadTasks = async () => {
       setIsLoading(true);
       try {
         const params = new URLSearchParams({
@@ -151,7 +135,14 @@ function AdminTasksContent() {
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
-    }, 250);
+    };
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (!searchChanged) {
+      void loadTasks();
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => { void loadTasks(); }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [page, pageSize, search, statusFilter, originFilter]);
 
@@ -218,11 +209,7 @@ function AdminTasksContent() {
           ...(search && { search }),
           ...(statusFilter && { status: statusFilter }),
         });
-        const [me, result] = await Promise.all([
-          fetch("/api/auth/me"),
-          fetch(`/api/tasks?${params.toString()}`)
-        ]);
-        if (me.ok) setUser((await me.json()).user);
+        const result = await fetch(`/api/tasks?${params.toString()}`);
         if (result.ok) {
           const data = await result.json();
           setTasks(data.items);

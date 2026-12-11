@@ -29,7 +29,114 @@ async function mockRoom(page: Page, room = MOCK_ROOM) {
   await page.route("**/api/inspections/rooms", (route) =>
     route.fulfill({ json: { rooms: [room] } })
   );
+  await page.route(`**/api/inspections/rooms/${room.id}`, (route) =>
+    route.fulfill({ json: { room } })
+  );
 }
+
+test.describe("Lab Inspection submission contract", () => {
+  test.beforeEach(async ({ page }) => {
+    await mockRoom(page);
+    await login(page, STUDENT_EMAIL, /\/student$/);
+  });
+
+  test("previews eligible units and only marks them after confirmation", async ({ page }) => {
+    await page.route(`**/api/inspections/rooms/${MOCK_ROOM.id}`, (route) =>
+      route.fulfill({ json: { room: MOCK_ROOM } }),
+    );
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+    const bulk = page.getByRole("button", { name: "Mark remaining Functioning" });
+    await bulk.click();
+    const preview = page.getByRole("alertdialog", { name: "Mark remaining Functioning?" });
+    await expect(preview).toContainText("COMPLAB1-WS-01, COMPLAB1-WS-03");
+    await expect(preview).not.toContainText("COMPLAB1-WS-02");
+    await expect(preview).not.toContainText("COMPLAB1-WS-04");
+    await page.keyboard.press("2");
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+    await preview.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+    await bulk.click();
+    await preview.getByRole("button", { name: "Mark 2 Functioning" }).click();
+    await expect(page.getByText("2 of 4 reviewed")).toBeVisible();
+    const saved = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((key) => key.startsWith("techtracker-inspection-v2:"));
+      return key && JSON.parse(localStorage.getItem(key)!).items;
+    });
+    expect(saved).toEqual({
+      u1: { condition: "FUNCTIONING", remarks: "", reviewed: true, updatedAt: expect.any(Number) },
+      u3: { condition: "FUNCTIONING", remarks: "", reviewed: true, updatedAt: expect.any(Number) },
+    });
+  });
+
+  test("keeps completed entries on conflict, highlights roster changes, and reuses the retry ID", async ({ page }) => {
+    const room = { ...MOCK_ROOM, units: MOCK_ROOM.units.slice(0, 2) };
+    const newUnit = { id: "new", unitCode: "COMPLAB1-WS-05", condition: "FUNCTIONING" };
+    await mockRoom(page, room);
+    const attempts: Array<{ retryId: string; items: Array<{ unitId: string; remarks: string | null }> }> = [];
+    await page.route("**/api/inspections", async (route) => {
+      attempts.push(route.request().postDataJSON());
+      if (attempts.length === 1) {
+        await route.fulfill({ status: 409, json: {
+          error: "Room units changed. Review the affected units before submitting.",
+          rosterChanges: [
+            { unitId: newUnit.id, unitCode: newUnit.unitCode, kind: "missing" },
+            { unitId: "u2", unitCode: null, kind: "extra" },
+          ],
+          roomUnits: [room.units[0], newUnit],
+        } });
+      } else if (attempts.length === 2) {
+        await route.abort("failed");
+      } else {
+        await route.fulfill({ status: 200, json: { inspection: { id: "original" } } });
+      }
+    });
+
+    await page.goto(`/inspections/${room.id}`);
+    await page.getByRole("button", { name: "Maintenance", exact: true }).click();
+    await page.getByLabel(/Defect remarks/).fill("Keep this finding");
+    await page.getByRole("button", { name: "Save & next" }).click();
+    await page.getByRole("button", { name: "Functioning", exact: true }).click();
+    const review = page.getByRole("button", { name: "Review & submit" });
+    const submit = page.getByRole("button", { name: "Submit inspection", exact: true });
+    await review.click();
+    await submit.click();
+    await expect(page.getByText("Room roster changed", { exact: true })).toBeVisible();
+    await expect(page.getByText("COMPLAB1-WS-02 (removed)")).toBeVisible();
+    await expect(page.getByText("1 of 2 reviewed")).toBeVisible();
+    await expect(
+      page.locator('[aria-label="COMPLAB1-WS-05, Not reviewed, Roster changed"]:visible').first(),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Functioning", exact: true }).click();
+    await review.click();
+    await submit.click();
+    await expect(page.getByText(/Check your connection and retry/).first()).toBeVisible();
+    await submit.click();
+    await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
+    expect(attempts[0].retryId).toBeTruthy();
+    expect(attempts[1].retryId).toBe(attempts[0].retryId);
+    expect(attempts[2]).toEqual(attempts[1]);
+    expect(attempts[2].items).toEqual([
+      expect.objectContaining({ unitId: "u1", remarks: "Keep this finding" }),
+      expect.objectContaining({ unitId: "new", remarks: null }),
+    ]);
+  });
+
+  test("keeps the in-memory draft and reports a localStorage write failure", async ({ page }) => {
+    await page.addInitScript(() => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("techtracker-inspection-v2:")) {
+          throw new DOMException("Storage is full", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      };
+    });
+    await page.goto(`/inspections/${MOCK_ROOM.id}`);
+    await page.getByRole("button", { name: "Functioning", exact: true }).click();
+    await expect(page.getByTestId("autosave-status")).toHaveText("Draft saved on this screen only");
+    await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  });
+});
 
 test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
   test("Student: full IDs, unreviewed != functioning, one-click flow, undo, shortcuts, filters, review & submit", async ({
@@ -311,6 +418,13 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
               summaryNote: "Checked all workstations before class",
               room: { name: MOCK_ROOM.name, building: MOCK_ROOM.building },
               inspector: { fullName: "Student Inspector" },
+              itemCounts: {
+                total: 2,
+                functioning: 1,
+                maintenance: 0,
+                repair: 1,
+                photos: 0,
+              },
               items: [
                 { condition: "NEEDS_REPAIR", remarks: "PSU dead", photoKey: null },
                 { condition: "FUNCTIONING", remarks: null, photoKey: null },

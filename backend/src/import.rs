@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgArguments, query::Query, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use validator::ValidateEmail;
+use zip::ZipArchive;
 
 pub(crate) async fn queue_student_setup(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -39,7 +40,7 @@ pub(crate) async fn queue_student_setup(
         "TechTracker — Verify Your Student Account",
         "VERIFICATION",
         &format!(
-            "Hello {full_name},\n\nVerify: {app_url}/api/auth/verify?token={raw_verification_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n"
+            "Hello {full_name},\n\nVerify: {app_url}/verify?token={raw_verification_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n"
         ),
     )
     .await
@@ -48,6 +49,8 @@ pub(crate) async fn queue_student_setup(
 pub const MAX_IMPORT_BYTES: usize = 5 * 1024 * 1024;
 const MAX_IMPORT_ROWS: usize = 1_000;
 const MAX_IMPORT_HASH_WORKERS: usize = 4;
+const MAX_XLSX_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_XLSX_ENTRIES: usize = 512;
 
 fn check_import_row_limit(row_count: usize) -> Result<()> {
     if row_count >= MAX_IMPORT_ROWS {
@@ -161,8 +164,41 @@ pub fn parse_csv_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
     Ok(out)
 }
 
+fn validate_xlsx_decompression_bounds(bytes: &[u8]) -> Result<()> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|_| AppError::BadRequest("Invalid or corrupted XLSX file.".into()))?;
+    if archive.len() > MAX_XLSX_ENTRIES {
+        return Err(AppError::BadRequest(
+            "XLSX archive contains too many entries.".into(),
+        ));
+    }
+    let mut total_decompressed: u64 = 0;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| AppError::BadRequest("Invalid or corrupted XLSX file.".into()))?;
+        if total_decompressed.saturating_add(entry.size()) > MAX_XLSX_DECOMPRESSED_BYTES {
+            return Err(AppError::BadRequest(
+                "XLSX spreadsheet exceeds maximum decompressed size limit.".into(),
+            ));
+        }
+        let remaining = MAX_XLSX_DECOMPRESSED_BYTES.saturating_sub(total_decompressed);
+        let mut limited = entry.take(remaining.saturating_add(1));
+        let copied = std::io::copy(&mut limited, &mut std::io::sink())
+            .map_err(|_| AppError::BadRequest("Invalid or corrupted XLSX file.".into()))?;
+        total_decompressed = total_decompressed.saturating_add(copied);
+        if total_decompressed > MAX_XLSX_DECOMPRESSED_BYTES {
+            return Err(AppError::BadRequest(
+                "XLSX spreadsheet exceeds maximum decompressed size limit.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_xlsx_bytes(bytes: &[u8]) -> Result<Vec<ImportRow>> {
-    let cursor = Cursor::new(bytes.to_vec());
+    validate_xlsx_decompression_bounds(bytes)?;
+    let cursor = Cursor::new(bytes);
     let mut workbook =
         open_workbook_auto_from_rs(cursor).map_err(|e| AppError::BadRequest(e.to_string()))?;
     let sheet_names = workbook.sheet_names();
@@ -810,5 +846,33 @@ mod tests {
         assert!(is_privileged_account("SUPERADMIN"));
         assert!(!is_privileged_account("STUDENT"));
         assert!(!is_privileged_account("UNKNOWN"));
+    }
+
+    #[test]
+    fn parse_xlsx_bytes_rejects_oversized_decompressed_zip() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut buf);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("xl/sharedStrings.xml", options).unwrap();
+            // 17 MiB of zeros compresses to ~17 KiB, well under MAX_IMPORT_BYTES.
+            let chunk = vec![0u8; 1024 * 1024];
+            for _ in 0..17 {
+                writer.write_all(&chunk).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let zip_bytes = buf.into_inner();
+        assert!(zip_bytes.len() < MAX_IMPORT_BYTES);
+
+        let err = parse_xlsx_bytes(&zip_bytes).unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::BadRequest(ref msg) if msg.contains("decompressed size limit")
+        ));
     }
 }

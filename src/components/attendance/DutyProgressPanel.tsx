@@ -57,13 +57,13 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
               <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{progressReady ? formatMinutesHm(progress.pendingMinutes) : "—"}</p>
             </div>
             <div className="min-w-0 rounded-lg bg-muted/50 p-2.5">
-              <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Sessions"}</p>
+              <p className="text-xs text-muted-foreground">{sessionCount === undefined ? "Remaining" : "Duty Shifts"}</p>
               <p className="mt-1 truncate font-mono text-sm font-semibold tabular-ledger">{sessionCount === undefined ? progressReady ? formatMinutesHm(progress.remainingMinutes) : "—" : sessionCount}</p>
             </div>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
             <p className="text-xs text-muted-foreground" data-testid="smart-duty-lock-reason">
-              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? "Required hours and task acceptance complete." : progress.remainingMinutes > 0 ? `${formatMinutesHm(progress.remainingMinutes)} remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
+              {!progressReady ? "Accreditation status is unavailable until attendance and tasks load." : isAccreditationUnlocked ? `${progress.requiredHours} credited hours reached and assigned tasks accepted.` : progress.remainingMinutes > 0 ? `${formatMinutesHm(progress.remainingMinutes)} remain${allAssignedTasksAccepted ? "" : " · tasks need acceptance"}` : !allAssignedTasksAccepted ? "Get assigned tasks accepted." : "Finish the remaining accreditation steps."}
             </p>
             {isAccreditationUnlocked ? (
               <a href={`/api/attendance/accreditation-pdf?studentId=${encodeURIComponent(studentId)}`} className={buttonVariants({ variant: "outline", className: "min-h-11" })} data-testid="smart-duty-accreditation-link">Download log</a>
@@ -96,7 +96,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
               {!progressReady
                 ? "Status is unavailable until attendance and tasks load."
                 : isAccreditationUnlocked
-                  ? "100 credited hours reached and assigned tasks accepted."
+                  ? `${progress.requiredHours} credited hours reached and assigned tasks accepted.`
                   : lockReasons.length
                     ? lockReasons.join(" · ")
                     : "Finish all assigned tasks and meet your credited-hour requirement."}
@@ -134,7 +134,7 @@ export function DutyProgressPanel({ clock }: DutyProgressPanelProps) {
         {isLoading && records.length === 0 ? (
           <p className="py-6 text-sm text-muted-foreground" role="status">Loading attendance records…</p>
         ) : records.length === 0 ? (
-          <EmptyState kind="empty" title="No duty records yet" description="Your confirmed sessions will appear here." />
+          <EmptyState kind="empty" title="No duty records yet" description="Your confirmed Duty Shifts will appear here." />
         ) : (
           <ul className="mt-2 divide-y divide-border">
             {records.slice(0, 5).map((record) => (

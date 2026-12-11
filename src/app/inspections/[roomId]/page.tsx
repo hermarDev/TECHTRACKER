@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { Role } from "@/lib/types";
 import {
   CheckCircle2,
   CircleAlert,
@@ -23,16 +22,20 @@ import {
   type DraftItem,
   type Room,
   type RoomUnit,
+  type RosterChange,
   type UndoEntry,
   type UnitFilter,
   computeChecklistCounts,
   createEmptyDraftItem,
+  getBulkFunctioningCandidates,
+  getUnitStatusLabel,
   matchesUnitFilter,
 } from "@/components/inspections/types";
 import { useInspectionDraft } from "@/components/inspections/useInspectionDraft";
 import { WorkstationNav } from "@/components/inspections/WorkstationNav";
 import { UnitInspectorPanel } from "@/components/inspections/UnitInspectorPanel";
 import { InspectionReviewPanel } from "@/components/inspections/InspectionReviewPanel";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 
 function isTypingElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,14 +53,8 @@ export default function RoomChecklistPage() {
   const roomId = params.roomId;
 
   const router = useRouter();
-  const [user, setUser] = React.useState<{
-    id: string;
-    fullName: string;
-    email: string;
-    role: Role;
-    status?: string;
-  } | null>(null);
-  const [unread, setUnread] = React.useState(0);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? sessionUser : null;
   const [isLoading, setIsLoading] = React.useState(true);
   const [room, setRoom] = React.useState<Room | null>(null);
   const [roomError, setRoomError] = React.useState<string | null>(null);
@@ -68,6 +65,9 @@ export default function RoomChecklistPage() {
   const [submitted, setSubmitted] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
+  const [rosterChanges, setRosterChanges] = React.useState<RosterChange[]>([]);
+  const [bulkPreview, setBulkPreview] = React.useState<RoomUnit[] | null>(null);
+  const [loadingBulkPreview, setLoadingBulkPreview] = React.useState(false);
   const [undoStack, setUndoStack] = React.useState<UndoEntry[]>([]);
   const [uploadingUnits, setUploadingUnits] = React.useState<Set<string>>(
     () => new Set()
@@ -92,51 +92,29 @@ export default function RoomChecklistPage() {
   );
 
   const load = React.useCallback(async () => {
+    if (!sessionUser) return;
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return;
+    }
     setRoomError(null);
     setIsLoading(true);
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.status === 401) {
+      const roomRes = await fetch(`/api/inspections/rooms/${encodeURIComponent(roomId)}`);
+      if (roomRes.status === 401) {
         router.replace("/login?session=inactive");
         return;
       }
-      if (!meRes.ok) throw new Error("Your account could not be verified.");
-      const me = (await meRes.json()) as {
-        user: {
-          id: string;
-          fullName: string;
-          email: string;
-          role: Role;
-          status?: string;
-        };
-      };
-      if (!isActiveAccountStatus(me.user.status)) {
-        router.replace("/login?session=inactive");
+      if (roomRes.status === 404 || roomRes.status === 403) {
+        setRoom(null);
         return;
       }
-      setUser(me.user);
-
-      const roomsRes = await fetch("/api/inspections/rooms");
-      if (roomsRes.status === 401) {
-        router.replace("/login?session=inactive");
+      if (!roomRes.ok) {
+        setRoomError("Laboratory room could not be loaded. Please retry.");
         return;
       }
-      if (!roomsRes.ok) {
-        setRoomError("Laboratory rooms could not be loaded. Please retry.");
-        return;
-      }
-      const body = (await roomsRes.json()) as { rooms: Room[] };
-      setRoom(body.rooms.find((r) => r.id === roomId) ?? null);
-
-      try {
-        const notifRes = await fetch("/api/notifications?page=1&pageSize=50");
-        if (notifRes.ok) {
-          const notifBody = (await notifRes.json()) as { unread: number };
-          setUnread(notifBody.unread);
-        }
-      } catch {
-        // Notification badge is best-effort.
-      }
+      const body = (await roomRes.json()) as { room?: Room | null };
+      setRoom(body.room ?? null);
     } catch {
       setRoomError(
         "TechTracker could not reach the server. Check your connection and retry."
@@ -144,7 +122,7 @@ export default function RoomChecklistPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [roomId, router]);
+  }, [roomId, router, sessionUser]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -189,27 +167,21 @@ export default function RoomChecklistPage() {
   );
 
   const handleUndo = React.useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      updateDraft((d) => {
-        const nextItems = { ...d.items };
-        if (last.previousItem) {
-          nextItems[last.unitId] = last.previousItem;
-        } else {
-          delete nextItems[last.unitId];
-        }
-        return { ...d, items: nextItems };
-      });
-      if (last.previousSelectedUnitId) {
-        setSelectedUnitId(last.previousSelectedUnitId);
+    const last = undoStack.at(-1);
+    if (!last) return;
+    updateDraft((draft) => {
+      const nextItems = { ...draft.items };
+      if (last.previousItem) {
+        nextItems[last.unitId] = last.previousItem;
       } else {
-        setSelectedUnitId(last.unitId);
+        delete nextItems[last.unitId];
       }
-      setReviewMode(false);
-      return prev.slice(0, -1);
+      return { ...draft, items: nextItems };
     });
-  }, [updateDraft]);
+    setSelectedUnitId(last.previousSelectedUnitId ?? last.unitId);
+    setReviewMode(false);
+    setUndoStack(undoStack.slice(0, -1));
+  }, [undoStack, updateDraft]);
 
   const counts = React.useMemo(
     () => (room ? computeChecklistCounts(room.units, itemFor) : null),
@@ -289,9 +261,59 @@ export default function RoomChecklistPage() {
     advanceToNextUnit();
   }, [selectedUnit, itemFor, advanceToNextUnit]);
 
+  const openBulkPreview = async () => {
+    if (!room || loadingBulkPreview || submittingRef.current) return;
+    setLoadingBulkPreview(true);
+    setSubmitError(null);
+    try {
+      const response = await fetch(`/api/inspections/rooms/${encodeURIComponent(room.id)}`);
+      if (response.status === 401) {
+        router.replace("/login?session=inactive");
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const { room: currentRoom } = (await response.json()) as { room: Room };
+      const checklistIds = new Set(room.units.map((unit) => unit.id));
+      const candidates = getBulkFunctioningCandidates(currentRoom.units, draft.items)
+        .filter((unit) => checklistIds.has(unit.id));
+      if (candidates.length === 0) {
+        setSubmitError("No unreviewed units currently qualify. Review the remaining units individually.");
+        return;
+      }
+      setBulkPreview(candidates);
+    } catch {
+      setSubmitError("The current unit conditions could not be loaded. Try again.");
+    } finally {
+      setLoadingBulkPreview(false);
+    }
+  };
+
+  const confirmBulkFunctioning = () => {
+    if (!bulkPreview) return;
+    updateDraft((draft) => {
+      const items = { ...draft.items };
+      const updatedAt = Date.now();
+      for (const unit of getBulkFunctioningCandidates(bulkPreview, items)) {
+        items[unit.id] = {
+          ...(items[unit.id] ?? createEmptyDraftItem()),
+          condition: "FUNCTIONING",
+          reviewed: true,
+          updatedAt,
+        };
+      }
+      return { ...draft, items };
+    });
+    setBulkPreview(null);
+    setUnitFilter("ALL");
+    const next = room?.units.find((unit) =>
+      !itemFor(unit).reviewed && !bulkPreview.some((candidate) => candidate.id === unit.id)
+    );
+    if (next) setSelectedUnitId(next.id);
+  };
+
   // Optional keyboard shortcuts (disabled while typing in inputs/textareas/selects)
   React.useEffect(() => {
-    if (!room || !selectedUnit || reviewMode || submitted) return;
+    if (!room || !selectedUnit || reviewMode || submitted || bulkPreview || loadingBulkPreview || resetConfirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingElement(e.target)) return;
@@ -331,6 +353,9 @@ export default function RoomChecklistPage() {
     selectedUnitIndex,
     reviewMode,
     submitted,
+    bulkPreview,
+    loadingBulkPreview,
+    resetConfirmOpen,
     updateItem,
     handleMarkFunctioningAndNext,
   ]);
@@ -392,6 +417,7 @@ export default function RoomChecklistPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           roomId: room.id,
+          retryId: draft.sessionId,
           summaryNote: draft.summaryNote.trim() || null,
           items,
         }),
@@ -400,7 +426,23 @@ export default function RoomChecklistPage() {
         router.replace("/login?session=inactive");
         return;
       }
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as {
+        error?: string;
+        rosterChanges?: RosterChange[];
+        roomUnits?: RoomUnit[];
+      };
+      if (res.status === 409 && payload.rosterChanges && payload.roomUnits) {
+        const formerCodes = new Map(room.units.map((unit) => [unit.id, unit.unitCode]));
+        setRosterChanges(payload.rosterChanges.map((change) => ({
+          ...change,
+          unitCode: change.unitCode ?? formerCodes.get(change.unitId) ?? change.unitId,
+        })));
+        setRoom({ ...room, units: payload.roomUnits });
+        setReviewMode(false);
+        setUnitFilter("ALL");
+        setSelectedUnitId(payload.rosterChanges.find((change) => change.kind === "missing")?.unitId ?? null);
+        return;
+      }
       if (!res.ok) {
         const message = payload.error ?? "The inspection could not be submitted.";
         setSubmitError(message);
@@ -411,6 +453,7 @@ export default function RoomChecklistPage() {
         "Inspection submitted — condition records kept for Technical Staff review."
       );
       clearDraft();
+      setRosterChanges([]);
       setUndoStack([]);
       setReviewMode(false);
       setSelectedUnitId(null);
@@ -454,7 +497,7 @@ export default function RoomChecklistPage() {
 
   if (roomError) {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Lab Audit">
+      <AppShell user={user} title="Lab Inspection">
         <Alert variant="destructive" className="border-destructive/40 bg-destructive/10">
           <CircleAlert />
           <AlertTitle>Checklist unavailable</AlertTitle>
@@ -466,7 +509,7 @@ export default function RoomChecklistPage() {
 
   if (!room || !counts) {
     return (
-      <AppShell user={user} unreadNotifications={unread} title="Lab Audit">
+      <AppShell user={user} title="Lab Inspection">
         <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <p className="font-medium">Room not available</p>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -507,18 +550,19 @@ export default function RoomChecklistPage() {
   return (
     <AppShell
       user={user}
-      unreadNotifications={unread}
       title={room.name}
       subtitle={room.building}
       actions={
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {saveStatus !== "idle" && !submitted && (
             <span
               role="status"
               data-testid="autosave-status"
-              className="text-xs font-medium text-success"
+              className={`text-xs font-medium ${saveStatus === "screen-only" ? "text-warning" : "text-success"}`}
             >
-              {saveStatus === "restored" ? "Draft restored" : "Draft saved"}
+              {saveStatus === "screen-only"
+                ? "Draft saved on this screen only"
+                : saveStatus === "restored" ? "Draft restored" : "Draft saved"}
             </span>
           )}
           <Link
@@ -610,6 +654,17 @@ export default function RoomChecklistPage() {
                   </button>
                 </div>
               </div>
+              {!reviewMode && counts.unreviewed > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 w-fit lg:min-h-9"
+                  disabled={loadingBulkPreview || submitting || uploadingUnits.size > 0}
+                  onClick={() => void openBulkPreview()}
+                >
+                  {loadingBulkPreview ? "Loading preview…" : "Mark remaining Functioning"}
+                </Button>
+              )}
               <div
                 className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
                 role="progressbar"
@@ -624,6 +679,34 @@ export default function RoomChecklistPage() {
                 />
               </div>
             </section>
+
+            {rosterChanges.length > 0 && (
+              <Alert role="alert" className="border-warning bg-warning-surface text-warning">
+                <CircleAlert />
+                <AlertTitle>Room roster changed</AlertTitle>
+                <AlertDescription className="min-w-0 wrap-anywhere">
+                  Your completed entries are kept in this draft. Review the affected units.
+                  <ul className="mt-1 list-disc pl-4">
+                    {rosterChanges.map(({ unitId, unitCode, kind }) => {
+                      const removedItem = kind === "extra" ? draft.items[unitId] : undefined;
+                      return (
+                        <li key={`${unitId}-${kind}`}>
+                          <span>
+                            {unitCode} ({kind === "missing" ? "added" : kind === "extra" ? "removed" : "duplicate"})
+                          </span>
+                          {removedItem?.reviewed && (
+                            <span className="block">
+                              {[getUnitStatusLabel(removedItem), removedItem.remarks, removedItem.photoName]
+                                .filter(Boolean).join(" · ")}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {reviewMode ? (
               <InspectionReviewPanel
@@ -660,6 +743,7 @@ export default function RoomChecklistPage() {
                   filter={unitFilter}
                   counts={counts}
                   itemFor={itemFor}
+                  changedUnitIds={new Set(rosterChanges.map((change) => change.unitId))}
                   onFilterChange={setUnitFilter}
                   onSelectUnit={(id) => {
                     setSubmitError(null);
@@ -676,7 +760,7 @@ export default function RoomChecklistPage() {
                     hasPrevUnit={selectedUnitIndex > 0}
                     hasNextUnit={selectedUnitIndex < room.units.length - 1}
                     canUndo={undoStack.length > 0}
-                    submitting={submitting}
+                    submitting={submitting || loadingBulkPreview}
                     uploading={uploadingUnits.has(selectedUnit.id)}
                     conditionButtonRef={(el) => {
                       conditionRefs.current[selectedUnit.id] = el;
@@ -760,16 +844,17 @@ export default function RoomChecklistPage() {
                     type="button"
                     variant="outline"
                     className="min-h-11 lg:min-h-9"
-                    disabled={submitting || uploadingUnits.size > 0}
+                    disabled={loadingBulkPreview || submitting || uploadingUnits.size > 0}
                     onClick={() => setResetConfirmOpen(true)}
                   >
                     <RotateCcw className="size-4" aria-hidden="true" />
-                    Reset session
+                    Reset inspection
                   </Button>
                   <Button
                     type="button"
                     className="min-h-11 lg:min-h-9"
                     disabled={
+                      loadingBulkPreview ||
                       submitting ||
                       uploadingUnits.size > 0 ||
                       room.units.length === 0
@@ -790,6 +875,25 @@ export default function RoomChecklistPage() {
       </div>
 
       <ConfirmDialog
+        open={bulkPreview !== null}
+        onOpenChange={(open) => { if (!open) setBulkPreview(null); }}
+        title="Mark remaining Functioning?"
+        description={
+          <>
+            <span className="block">
+              Mark {bulkPreview?.length ?? 0} unreviewed units currently listed as Functioning.
+              Units needing maintenance or repair still require individual review.
+            </span>
+            <span className="mt-2 block max-h-40 overflow-y-auto wrap-anywhere">
+              {bulkPreview?.map((unit) => unit.unitCode).join(", ")}
+            </span>
+          </>
+        }
+        confirmLabel={`Mark ${bulkPreview?.length ?? 0} Functioning`}
+        onConfirm={confirmBulkFunctioning}
+      />
+
+      <ConfirmDialog
         open={resetConfirmOpen}
         onOpenChange={setResetConfirmOpen}
         title="Discard checklist draft?"
@@ -799,6 +903,7 @@ export default function RoomChecklistPage() {
         variant="destructive"
         onConfirm={() => {
           clearDraft();
+          setRosterChanges([]);
           setUndoStack([]);
           setReviewMode(false);
           setSubmitError(null);

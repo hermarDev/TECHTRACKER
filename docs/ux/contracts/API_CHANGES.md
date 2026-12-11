@@ -130,6 +130,21 @@ of the current page or filters, and supports the review queue's batch action.
 `GET` and `PATCH /api/superadmin/config` add `autoApproveCleanAttendance`, a
 boolean that defaults to `false`.
 
+## Implemented: `POST /api/admin/attendance/approve-selected`
+
+Admin and SuperAdmin endpoint for atomic all-or-nothing bulk approval of
+selected Duty Shift IDs (`{ "ids": string[], "remarks"?: Record<string, string> }`).
+Only `PENDING`, closed (`timeOut != null`), non-Irregular (`isIrregular = false`)
+Duty Shifts within the caller's scope qualify. If any requested shift is
+non-qualifying, no shifts are approved and the endpoint returns `409 Conflict`
+with `{ "error": string, "nonQualifying": [{ "id", "studentName", "reason" }] }`.
+On success, it credits hours using `SystemConfig.creditRoundingRule`, writes an
+`APPROVE_SELECTED_BATCH` audit entry, and returns `{ "approvedCount": number, "ids": string[] }`.
+
+`GET /api/attendance` also includes `creditedMinutes`, `requiredMinutes`, and
+`accreditationEligible` (`creditedMinutes >= ROUND(requiredHours * 60)`) on each
+item's `student` object so Accreditation PDF links are gated by completion.
+
 ## Implemented: `GET /api/admin/live-duty`
 
 Returns currently open attendance shifts for Admin and SuperAdmin users.
@@ -294,3 +309,47 @@ additive integer `*Minutes` fields:
   add `dutyMinutes`, `creditedMinutes`, and `pendingMinutes`.
 - Pre-OJT records (`GET /api/pre-ojt-records/daily-time-record`, `/certificate`):
   add `recordedMinutes`, `creditedMinutes`, and `requiredMinutes`.
+
+## Escalation Case rulings and Lab Inspection reviews
+
+- `PATCH /api/superadmin/escalations` accepts `APPROVED` and `DISMISSED` with a non-empty ruling note. Historical `UPHELD` cases remain available through `GET /api/superadmin/escalations?status=UPHELD`.
+- Approval of a case with a missing source Duty Shift returns `400` with `{"error":"Source record missing"}`. A documented rejection closes the case and notifies the Student.
+- Escalation Case ruling and Lab Inspection review receipts confirm committed writes, including their respective audit entries.
+
+## Lab Inspection submission (`POST /api/inspections`)
+
+- Submit each current room unit exactly once. A mismatch returns `409` with
+  `error`, `rosterChanges` (entries with `unitId`, nullable `unitCode`, and
+  `kind` of `missing`, `extra`, or `duplicate`), and `roomUnits` (the current
+  roster, with `id`, `unitCode`, and `condition`). Deleted, unknown, and
+  out-of-scope unit IDs return a null code.
+- The optional client-generated `retryId` is scoped to the inspector and room.
+  Keep it stable for a draft. The initial committed submission returns `201`.
+  A replay returns `200` with the existing `inspection` and performs no writes.
+- A supplied `photoKey` must refer to existing JPEG, PNG, or WebP Evidence
+  uploaded by the inspector. The API rejects missing or invalid Evidence with
+  `400`. Image type is verified from the stored bytes.
+
+## Performance & Bounded Payloads (Issue #51)
+
+- `GET /api/notifications`: accepts `category` (`ALL`, `ATTENDANCE`, `TASKS`, `INSPECTIONS`, `ESCALATION`, `SYSTEM`) filtered in SQL, accepts `pageSize=5`, and returns exact integer `totalPages`.
+- `GET /api/superadmin/escalations`: accepts `status=RESOLVED` (`APPROVED`, `UPHELD`, `DISMISSED`). `GET /api/superadmin/escalations/:id` returns `{ escalation, linkedRecord }` for the Technical Head.
+- `GET /api/messages`: inbox list returns the latest message (`rn = 1`) per conversation; `GET /api/messages?studentId=...` returns `{ conversation }` for direct conversation lookup.
+- `GET /api/inspections`: list rows return `itemCounts` (`{ total, functioning, maintenance, repair, photos }`) instead of full `items` arrays (`GET /api/inspections/:id` continues returning full `items`).
+- `GET /api/files/*key`: streams Evidence via `ReaderStream` with `ETag`, `Cache-Control: private, max-age=300`, and `304 Not Modified` support for `If-None-Match`.
+
+## Technical Staff deactivation
+
+`PATCH /api/superadmin/admins` returns HTTP `409` when a deactivation would
+leave active Batches or Lab Rooms assigned to the account. The response includes
+`error`, `activeAssignedBatchCount`, and `activeAssignedLabRoomCount`. A rejected
+request leaves the account and its credentials unchanged.
+
+## Institutional notifications
+
+`GET /api/notifications` now includes `ATTENDANCE` for approved, rejected, and
+corrected Duty Shifts, and `INSPECTION` for every submitted Lab Inspection with
+assigned Technical Staff. The inspection notification gives the flagged unit
+count. `MESSAGE` is sent to each other conversation member if they have no
+unread message notification for that conversation. `SYSTEM_ALERT` is sent to
+each active Technical Head when an account reaches the sign-in lockout threshold.

@@ -66,7 +66,7 @@ async fn duplicate_photo_error_is_a_400_with_the_required_message() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         json["error"],
-        "This photo was already used for an earlier punch. Take a fresh photo."
+        "This photo was already used for an earlier Duty Shift. Take a fresh photo."
     );
 }
 

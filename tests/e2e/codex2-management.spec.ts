@@ -219,6 +219,29 @@ test("SmartDutyClock prevents duplicate punches during a rapid double click", as
   expect(submitted).toEqual(["TIME_IN"]);
 });
 
+test("SmartDutyClock clears stale photoFile when an invalid replacement photo fails validation", async ({ page }) => {
+  const submitted = await installStudentClock(page);
+  await page.goto("/attendance");
+
+  const clock = page.getByTestId("smart-duty-clock");
+  await expect(clock.getByTestId("smart-duty-state")).toHaveText("Ready");
+
+  await attachDutyPhoto(page);
+  await expect(clock.getByText(/Photo ready/i)).toBeVisible();
+  await expect(clock.getByTestId("smart-duty-primary")).toBeEnabled();
+
+  await clock.locator("#smart-duty-photo").setInputFiles({
+    name: "not-an-image.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("plain text"),
+  });
+
+  await expect(clock.getByText("Choose a JPEG, PNG, or WebP photo.")).toBeVisible();
+  await expect(clock.getByTestId("smart-duty-photo-ready")).toHaveCount(0);
+  await expect(clock.getByTestId("smart-duty-primary")).toContainText("Time In");
+  expect(submitted).toEqual([]);
+});
+
 test("Admin approval sends an optional remark after confirmation", async ({ page }) => {
   const item = {
     id: "qa-approval",
@@ -247,11 +270,6 @@ test("Admin approval sends an optional remark after confirmation", async ({ page
   await evidence.getByRole("button", { name: /Add review note/ }).click();
   await evidence.getByLabel("Review remarks").fill("Photo and shift details are verified.");
   await evidence.getByRole("button", { name: "Approve", exact: true }).click();
-  const confirm = page.getByTestId("confirm-dialog");
-  await expect(confirm).toBeVisible();
-  expect(review).toBeNull();
-
-  await confirm.getByTestId("confirm-dialog-confirm").click();
   await expect.poll(() => review).toEqual({ status: "APPROVED", remarks: "Photo and shift details are verified." });
 });
 
@@ -391,7 +409,7 @@ test("Admin and SuperAdmin management views fit 320px and 430px and save screens
       await page.waitForLoadState("networkidle");
       await assertNoHorizontalOverflow(page, route);
       if (tab === "admins" && testInfo.project.name === "desktop") {
-        await page.getByLabel("Search admins").fill(ADMIN_EMAIL);
+        await page.getByLabel("Search Technical Staff by name or email").fill(ADMIN_EMAIL);
         await expect(
           page.locator('[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible')
             .getByText(ADMIN_EMAIL, { exact: true }),

@@ -59,10 +59,7 @@ export default function AttendancePage() {
 
   const requestPage = React.useCallback(async (): Promise<AttendancePageData | null> => {
       if (!sessionUser) return null;
-      const [attendanceResponse, profileResponse] = await Promise.all([
-        fetch("/api/attendance?page=" + page + "&pageSize=" + pageSize),
-        fetch("/api/profile"),
-      ]);
+      const attendanceResponse = await fetch("/api/attendance?page=" + page + "&pageSize=" + pageSize);
       if (attendanceResponse.status === 401) {
         router.replace("/login");
         return null;
@@ -70,13 +67,10 @@ export default function AttendancePage() {
       if (!attendanceResponse.ok) throw new Error("Attendance could not be loaded.");
 
       const attendance = (await attendanceResponse.json()) as { items?: Attendance[]; total?: number };
-      const profile = profileResponse.ok
-        ? (await profileResponse.json()) as { user?: { requiredHours?: number } }
-        : null;
       return {
         user: {
           ...(sessionUser as User),
-          requiredHours: profile?.user?.requiredHours ?? sessionUser.requiredHours ?? 100,
+          requiredHours: sessionUser.requiredHours ?? 100,
         },
         items: attendance.items ?? [],
         total: attendance.total ?? attendance.items?.length ?? 0,
@@ -141,7 +135,7 @@ export default function AttendancePage() {
     <AppShell
       user={{ id: user.id, fullName: user.fullName, email: user.email, role: user.role, studentIdNo: user.studentIdNo, section: user.section }}
       title="Attendance"
-      subtitle="Record duty and review previous sessions."
+      subtitle="Record duty and review previous Duty Shifts."
     >
       <div className="grid min-w-0 gap-6">
         <SmartDutyClock

@@ -8,10 +8,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   Bell,
+  Building2,
   CalendarClock,
   CheckCheck,
   ChevronDown,
   ClipboardCheck,
+  Clock,
   FileBarChart2,
   Gavel,
   Home,
@@ -68,16 +70,16 @@ function getNavForRole(role: Role): NavItem[] {
     return [
       { href: "/superadmin", label: "Overview", group: "Workspace", icon: Shield },
       { href: "/superadmin?tab=live-duty", label: "Live Duty", shortLabel: "Live", group: "Workspace", icon: CalendarClock },
-      { href: "/admin/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
+      { href: "/admin/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: Clock },
       { href: "/admin/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
-      { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
+      { href: "/inspections", label: "Lab Inspection", group: "Workspace", icon: Laptop },
       { href: "/superadmin?tab=admins", label: "Technical Staff", group: "Management", icon: UserCog },
       { href: "/admin/students", label: "Student Directory", group: "Management", icon: Users },
       { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
-      { href: "/superadmin?tab=rooms", label: "Lab Rooms", group: "Management", icon: Laptop },
+      { href: "/superadmin?tab=rooms", label: "Lab Rooms", group: "Management", icon: Building2 },
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
       { href: "/superadmin?tab=escalations", label: "Escalations", group: "Governance", icon: Gavel },
-      { href: "/superadmin?tab=config", label: "Policies & Rules", group: "Governance", icon: SlidersHorizontal },
+      { href: "/superadmin?tab=config", label: "System Policy", group: "Governance", icon: SlidersHorizontal },
       { href: "/superadmin?tab=audit", label: "Audit Trail", group: "Governance", icon: ScrollText },
       { href: "/messages", label: "Messages", group: "Communication", icon: MessageSquare },
       { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
@@ -89,7 +91,7 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/admin", label: "Dashboard", group: "Workspace", icon: Home },
       { href: "/admin/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
       { href: "/admin/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
-      { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
+      { href: "/inspections", label: "Lab Inspection", group: "Workspace", icon: Laptop },
       { href: "/admin/batches", label: "Batches", group: "Management", icon: Layers },
       { href: "/admin/students", label: "Student Directory", group: "Management", icon: Users },
       { href: "/admin/reports", label: "Reports", group: "Management", icon: FileBarChart2 },
@@ -99,13 +101,13 @@ function getNavForRole(role: Role): NavItem[] {
       { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
     ];
   }
-  // STUDENT (04W Student Nav: Home, Attendance, Tasks, Lab Audit, Chat, Account settings)
+  // STUDENT (04W Student Nav: Home, Attendance, Tasks, Lab Inspection, Chat, Account settings)
   return [
     { href: "/student", label: "Home", group: "Workspace", icon: Home },
     { href: "/attendance", label: "Attendance", shortLabel: "Duty", group: "Workspace", icon: CalendarClock },
     { href: "/tasks", label: "Tasks", group: "Workspace", icon: ClipboardCheck },
     { href: "/messages", label: "Messages", shortLabel: "Chat", group: "Communication", icon: MessageSquare },
-    { href: "/inspections", label: "Lab Audit", group: "Workspace", icon: Laptop },
+    { href: "/inspections", label: "Lab Inspection", group: "Workspace", icon: Laptop },
     { href: "/notifications", label: "Notifications", group: "Communication", icon: Bell },
     { href: "/profile", label: "Account Settings", group: "Account", icon: UserCircle },
   ];
@@ -284,10 +286,10 @@ export function AppShell({
 
   const roleLabel =
     user.role === "SUPERADMIN"
-      ? "SuperAdmin"
+      ? "Technical Head"
       : user.role === "ADMIN"
-        ? "Admin"
-        : "BSIT Trainee";
+        ? "Technical Staff"
+        : "Student";
 
   return (
     <div className="relative flex min-h-screen w-full bg-background text-foreground">

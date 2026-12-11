@@ -91,7 +91,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   const [quickAssignOpen, setQuickAssignOpen] = React.useState(false);
   const [bulkAssignOpen, setBulkAssignOpen] = React.useState(false);
   const [selectedStudents, setSelectedStudents] = React.useState<Record<string, LiveDutyItem["student"]>>({});
-  const [bulkResult, setBulkResult] = React.useState<{ assigned: number; total: number; failures: Array<{ name: string; reason: string }> } | null>(null);
+  const [bulkError, setBulkError] = React.useState<string | null>(null);
   const [quickAssignStudent, setQuickAssignStudent] = React.useState<LiveDutyItem["student"] | null>(null);
   const [taskCategories, setTaskCategories] = React.useState<string[]>([]);
   const [taskTemplates, setTaskTemplates] = React.useState<TaskTemplate[]>([]);
@@ -157,11 +157,44 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
   }, [refresh]);
 
   React.useEffect(() => {
-    const initialLoad = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(() => void refresh(), 30_000);
+    let interval: number | null = null;
+    const startPolling = () => {
+      if (interval !== null) return;
+      interval = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          void refresh();
+        }
+      }, 30_000);
+    };
+    const stopPolling = () => {
+      if (interval !== null) {
+        window.clearInterval(interval);
+        interval = null;
+      }
+    };
+    const initialLoad = window.setTimeout(() => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+      }
+    }, 0);
+    if (document.visibilityState === "visible") {
+      startPolling();
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+        startPolling();
+      } else {
+        stopPolling();
+        requestRef.current?.abort();
+        requestRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.clearTimeout(initialLoad);
-      window.clearInterval(interval);
+      stopPolling();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       requestRef.current?.abort();
       requestRef.current = null;
     };
@@ -254,8 +287,8 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
       return;
     }
     setTaskSubmitting(true);
-    setBulkResult(null);
-    const results = await Promise.allSettled(students.map(async (student) => {
+    setBulkError(null);
+    try {
       const response = await fetch("/api/tasks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -265,20 +298,31 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
           instructions: taskForm.instructions.trim(),
           targetLab: taskForm.targetLab.trim() || null,
           deadline: deadline.toISOString(),
-          studentIds: [student.id],
+          studentIds: students.map((student) => student.id),
         }),
       });
       const result = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Task could not be assigned.");
-      return student;
-    }));
-    const failures = results.flatMap((result, index) => result.status === "rejected"
-      ? [{ name: students[index].fullName, reason: result.reason instanceof Error ? result.reason.message : "Check your connection and retry." }]
-      : []);
-    const assigned = results.length - failures.length;
-    setBulkResult({ assigned, total: students.length, failures });
-    setTaskSubmitting(false);
-    if (assigned > 0) await refresh();
+      if (!response.ok) {
+        const message = result.error ?? "Task could not be assigned.";
+        setBulkError(message);
+        toast.error(message);
+        return;
+      }
+      setBulkAssignOpen(false);
+      setSelectedStudents({});
+      toast.success(
+        students.length === 1
+          ? "Task assigned successfully."
+          : `Task assigned to ${students.length} students.`,
+      );
+      await refresh();
+    } catch {
+      const message = "Task could not be assigned. Check your connection and retry.";
+      setBulkError(message);
+      toast.error(message);
+    } finally {
+      setTaskSubmitting(false);
+    }
   };
 
   const openBulkAssign = () => {
@@ -287,7 +331,7 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
     setTaskTemplates([]);
     setTaskOptionsError(null);
     setTaskOptionsLoading(true);
-    setBulkResult(null);
+    setBulkError(null);
     setBulkAssignOpen(true);
   };
 
@@ -654,12 +698,9 @@ export function LiveDutyPanel({ role }: { role: LiveDutyRole }) {
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Assign task to selected students</DialogTitle>
-            <DialogDescription>Assigning to {Object.keys(selectedStudents).length} students. Each student receives an independent assignment.</DialogDescription>
+            <DialogDescription>Assigning to {Object.keys(selectedStudents).length} students in one task.</DialogDescription>
           </DialogHeader>
-          {bulkResult && <div role={bulkResult.failures.length ? "alert" : "status"} className="grid gap-2 rounded-lg border border-border bg-muted p-3 text-sm">
-            <p className="font-medium">Assigned to {bulkResult.assigned} of {bulkResult.total} students</p>
-            {bulkResult.failures.map((failure) => <p key={failure.name}>{failure.name}: {failure.reason}</p>)}
-          </div>}
+          {bulkError && <p role="alert" className="rounded-lg border border-destructive bg-destructive-fill p-3 text-sm text-destructive">{bulkError}</p>}
           <form className="grid gap-4" onSubmit={submitBulkAssign}>
             {taskTemplates.length > 0 && <div className="grid gap-2"><p className="text-sm font-medium">Task templates</p><div role="group" aria-label="Task templates" className="flex flex-wrap gap-2">{taskTemplates.map((template, index) => <Button key={`${template.title}-${index}`} type="button" variant="outline" className="min-h-11" onClick={() => setTaskForm((current) => ({ ...current, title: template.title, category: taskCategories.includes(template.category) ? template.category : taskCategories[0] ?? "", instructions: template.instructions }))}>{template.title}</Button>)}</div></div>}
             <div className="grid gap-2"><Label htmlFor="live-duty-bulk-title">Title</Label><Input id="live-duty-bulk-title" value={taskForm.title} onChange={(event) => setTaskForm((current) => ({ ...current, title: event.target.value }))} required maxLength={160} className="min-h-11" /></div>

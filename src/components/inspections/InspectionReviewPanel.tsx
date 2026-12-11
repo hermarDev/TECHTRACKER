@@ -270,7 +270,7 @@ export function InspectionReviewPanel({
         </Label>
         <Textarea
           id="review-summary-note"
-          placeholder="Overall observations for this lab audit session…"
+          placeholder="Overall observations for this lab inspection…"
           value={summaryNote}
           disabled={submitting}
           onChange={(e) => onChangeSummaryNote(e.target.value)}

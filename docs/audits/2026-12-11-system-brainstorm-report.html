@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TechTracker System-Wide Multi-Agent Brainstorm Report (2026-12-11)</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #1d4ed8;
+      --primary-bg: #dbeafe;
+      --primary-text: #1e3a8a;
+      --p0-bg: #fee2e2;
+      --p0-text: #991b1b;
+      --p0-border: #fca5a5;
+      --p1-bg: #ffedd5;
+      --p1-text: #9a3412;
+      --p1-border: #fdba74;
+      --p2-bg: #fef9c3;
+      --p2-text: #854d0e;
+      --p2-border: #fde047;
+      --p3-bg: #e0f2fe;
+      --p3-text: #075985;
+      --p3-border: #7dd3fc;
+      --ok-bg: #dcfce7;
+      --ok-text: #166534;
+      --ok-border: #86efac;
+      --radius: 8px;
+      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 24px 20px 64px;
+    }
+
+    header.report-header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--primary);
+      border-radius: var(--radius);
+      padding: 24px;
+      margin-bottom: 24px;
+    }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--primary);
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      line-height: 1.25;
+      font-weight: 700;
+    }
+
+    h2 {
+      margin: 32px 0 12px;
+      font-size: 20px;
+      line-height: 1.3;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      line-height: 1.35;
+    }
+
+    p { margin: 0 0 10px; }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .meta-box {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+
+    .meta-label {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .meta-val {
+      font-weight: 600;
+      font-size: 14px;
+      margin-top: 2px;
+    }
+
+    .verdict-banner {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--primary);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      margin-bottom: 24px;
+    }
+
+    .verdict-banner strong.headline {
+      display: block;
+      font-size: 17px;
+      margin-bottom: 8px;
+      color: var(--primary-text);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-muted);
+      font-weight: 600;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    .badge {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .badge-p0 { background: var(--p0-bg); color: var(--p0-text); border-color: var(--p0-border); }
+    .badge-p1 { background: var(--p1-bg); color: var(--p1-text); border-color: var(--p1-border); }
+    .badge-p2 { background: var(--p2-bg); color: var(--p2-text); border-color: var(--p2-border); }
+    .badge-p3 { background: var(--p3-bg); color: var(--p3-text); border-color: var(--p3-border); }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-border); }
+    .badge-primary { background: var(--primary-bg); color: var(--primary-text); border-color: #93c5fd; }
+    .badge-muted { background: var(--surface-muted); color: var(--text-muted); border-color: var(--border); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--surface-muted);
+      border: 1px solid #e2e8f0;
+      padding: 1px 5px;
+      border-radius: 4px;
+      word-break: break-word;
+    }
+
+    .controls {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    button.filter-btn {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      min-height: 38px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button.filter-btn:hover { background: var(--surface-muted); }
+    button.filter-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+      border-color: var(--primary);
+    }
+
+    input.search-input, select.prio-select {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      min-height: 38px;
+      padding: 6px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    input.search-input { min-width: 240px; flex: 1 1 240px; }
+
+    .item-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 12px;
+    }
+
+    .item-header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .item-title {
+      font-weight: 700;
+      font-size: 15.5px;
+    }
+
+    .evidence-list {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+
+    .evidence-list li { margin-bottom: 4px; }
+
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      margin-bottom: 10px;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 15px;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    summary::-webkit-details-marker { display: none; }
+
+    .seat-body {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+    }
+
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+
+    .hidden { display: none !important; }
+
+    @media print {
+      .controls { display: none; }
+      details { open: true; }
+      body { background: #ffffff; }
+      .container { padding: 0; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div class="eyebrow">Herdr Multi-Agent Brainstorm · Divergent Protocol (R0 → R1 → R2)</div>
+      <h1>TechTracker System-Wide Audit, Verdict &amp; Improvement Blueprint</h1>
+      <p>Comprehensive, evidence-backed audit across Next.js 16, Rust/Axum, PostgreSQL 19, UX/UI, Security, and <code>GLOSSARY.md</code> naming conventions — conducted strictly read-only within the 15 GiB RAM envelope.</p>
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="meta-label">Date &amp; Baseline</div>
+          <div class="meta-val">2026-12-11 · Git <code>d987b85</code></div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Voting Fleet (4 Seats + Self)</div>
+          <div class="meta-val">codex1/3 (Astra 6.2 Med) · agy1/2 (Neon High)</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Rounds &amp; Relay Fidelity</div>
+          <div class="meta-val">R0 + R1 (4/4 ok) + R2 Borda (4/4 voted)</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Peak Host Memory</div>
+          <div class="meta-val">~6.2 GiB used / ~8.9 GiB free (15 GiB total)</div>
+        </div>
+      </div>
+    </header>
+
+    <section class="verdict-banner">
+      <strong class="headline">Orchestrator Verdict: Combine All 4 Seats — AGY Won Breadth &amp; Live Bugs; Codex Won Atomicity &amp; Invariants</strong>
+      <p><strong>Which seat was best?</strong> <strong><code>bs-agy1</code> and <code>bs-agy2</code> (Gemini 4 Neon High)</strong> produced the highest-volume live bug and performance discoveries — uncovering the campus-wide Docker <code>TRUSTED_PROXIES</code> login lockout, nullable <code>Batch.technical_staff_id</code> 500 crash, silent <code>PATCH /api/admin/batches/:id</code> schedule drop, broken <code>Manage Student</code> batch dropdown, hardcoded <code>Account: 1</code> KPI card, 15+ missing PostgreSQL indexes, 10× redundant <code>/api/auth/me</code> + 9× <code>/api/notifications</code> waterfalls, and all 4 unwired <code>NotificationType</code> triggers.</p>
+      <p><strong>Why Codex was indispensable:</strong> <strong><code>bs-codex1</code> and <code>bs-codex3</code> (GPT-6.2-Astra Medium)</strong> caught critical transactional &amp; state-integrity flaws that both AGY seats missed in R0 — non-atomic Technical Head escalation rulings (missing source skipped + audit written after commit), non-atomic Lab Inspection review audit writes, server not enforcing full-room workstation coverage or verifying inspection Evidence object existence, shared-workstation <code>localStorage</code> Batch draft leaks, stale attendance photo submission after failed replacement, and <code>LiveDutyPanel</code> firing N separate Task POSTs instead of one transactional multi-assignee POST.</p>
+      <p><strong>Final Decision:</strong> Do <strong>not</strong> pick one seat. Execute the <strong>combined 4-wave plan</strong> below (P0 Ship-Blockers → Speed &amp; Indexes → Few-Clicks UX → Glossary Naming &amp; Guardrails), while rejecting over-engineered churn (RSC page rewrites, Caddy topology changes before defense, physical DB/JSON renames, and deleting <code>cn</code> / <code>@prisma/client</code>).</p>
+    </section>
+
+    <h2>1. Round 2 Borda Leaderboard &amp; Pillar Winners</h2>
+    <p>Four external voting seats cast 24 Borda points (#1 = 3 pts, #2 = 2 pts, #3 = 1 pt). The orchestrator participated in R0/R1 and did not vote.</p>
+    <div class="grid-2">
+      <div>
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Item</th>
+              <th>Title</th>
+              <th>Pts</th>
+              <th>Votes (Seats)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge badge-p0">#1</span></td>
+              <td><code>I3</code></td>
+              <td>Fix verified Batch &amp; Student backend/UI bugs (NULL crash, dropped schedule, empty dropdown, Account:1, Manila TZ)</td>
+              <td><strong>9</strong></td>
+              <td>#1 (agy1, agy2), #2 (codex3), #3 (codex1)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p0">#2</span></td>
+              <td><code>I2</code></td>
+              <td>Make Technical Head escalation rulings &amp; Lab Inspection reviews strictly atomic</td>
+              <td><strong>6</strong></td>
+              <td>#1 (codex1, codex3)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p0">#3</span></td>
+              <td><code>I1</code></td>
+              <td>Configure <code>TRUSTED_PROXIES</code> in <code>compose.yaml</code> + verify campus login rate-limit isolation</td>
+              <td><strong>4</strong></td>
+              <td>#2 (agy1, agy2)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p1">#4</span></td>
+              <td><code>I4</code></td>
+              <td>Harden Lab Inspection coverage, Evidence existence, stale attendance photo &amp; draft isolation</td>
+              <td><strong>3</strong></td>
+              <td>#2 (codex1), #3 (codex3)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p1">#5</span></td>
+              <td><code>I6</code></td>
+              <td>Add 15+ missing PostgreSQL indexes + SELECT-first <code>SystemPolicy::load_conn</code></td>
+              <td><strong>2</strong></td>
+              <td>#3 (agy1, agy2)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <table>
+          <thead>
+            <tr>
+              <th>Pillar</th>
+              <th>Winner(s)</th>
+              <th>Split</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. Fixes</strong></td>
+              <td><code>I3</code> (agy1, agy2) · <code>I2</code> (codex1, codex3)</td>
+              <td>2 – 2</td>
+            </tr>
+            <tr>
+              <td><strong>2. Performance &amp; Speed</strong></td>
+              <td><code>I6</code> (agy1, agy2) · <code>I8</code> (codex1, codex3)</td>
+              <td>2 – 2</td>
+            </tr>
+            <tr>
+              <td><strong>3. Ease-of-Use &amp; Fewer Clicks</strong></td>
+              <td><code>I9</code> (agy1, agy2) · <code>I10</code> (codex1, codex3)</td>
+              <td>2 – 2</td>
+            </tr>
+            <tr>
+              <td><strong>4. Naming Conventions</strong></td>
+              <td><code>I12</code> (UI-first <code>GLOSSARY.md</code> alignment)</td>
+              <td><span class="badge badge-ok">4 – 0 Unanimous</span></td>
+            </tr>
+            <tr>
+              <td><strong>5. What to Remove</strong></td>
+              <td><code>I13</code> (53 MB bloat + dead code/DDL, keep <code>cn</code>)</td>
+              <td><span class="badge badge-ok">4 – 0 Unanimous</span></td>
+            </tr>
+            <tr>
+              <td><strong>6. What to Add</strong></td>
+              <td><code>I14</code> (agy1, agy2) · <code>I15</code> (codex1, codex3)</td>
+              <td>2 – 2</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2>2. Seat-by-Seat Outputs &amp; Scorecard (R0 → R1 → R2)</h2>
+    <p>Click any seat to inspect its thesis, Round 1 shift, top risks, contrarian take, and Round 2 ballot.</p>
+
+    <details open>
+      <summary>
+        <span><code>bs-agy1</code> — Gemini 4 Neon (High) <span class="badge badge-ok">Best Overall Breadth &amp; Live Bug Discovery</span></span>
+        <span class="badge badge-primary">R2: 1. I3 · 2. I1 · 3. I6</span>
+      </summary>
+      <div class="seat-body">
+        <p><strong>R0 Thesis:</strong> Eliminate client-side request waterfalls, unindexed evidence/policy DB bottlenecks, and live production-blocking bugs before adding any new surface area.</p>
+        <p><strong>Key Exclusive Finds:</strong> Uncovered <code>compose.yaml</code> missing <code>TRUSTED_PROXIES</code> (campus-wide 20/min login lockout), <code>admin.rs:716,740</code> NULL <code>technical_staff_id</code> 500 crash, <code>admin/students/page.tsx:211-220</code> blocked Manage Student batch dropdown, <code>admin/page.tsx:246-249</code> hardcoded <code>Account: 1</code> KPI card, browser-TZ time correction bug, <code>SystemPolicy::load_conn</code> per-read <code>INSERT ON CONFLICT</code>, 15+ unindexed Evidence/FK columns, 9× redundant <code>/api/auth/me</code> + 9× <code>/api/notifications</code> fetches, and all 4 unused <code>NotificationType</code> triggers.</p>
+        <p><strong>R1 Shift (<code>CHANGED: yes</code>):</strong> Adopted <code>bs-codex1</code>/<code>bs-codex3</code>'s escalation &amp; inspection review atomicity, stale attendance photo fix, and <code>batches_patch</code> silent schedule drop; dropped its own R0 in-memory <code>SystemPolicy</code> cache in favor of SELECT-first.</p>
+        <p><strong>Contrarian Take:</strong> Deploying Docker Compose without <code>I1</code> (<code>TRUSTED_PROXIES</code>) locks out an entire 40-student lab before staff ever reach the screens fixed by <code>I3</code>.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><code>bs-agy2</code> — Gemini 4 Neon (High) <span class="badge badge-ok">Best Deep Backend &amp; Schema Audit</span></span>
+        <span class="badge badge-primary">R2: 1. I3 · 2. I1 · 3. I6</span>
+      </summary>
+      <div class="seat-body">
+        <p><strong>R0 Thesis:</strong> Harden backend data integrity and RBAC/audit correctness, close 15-table PostgreSQL indexing + frontend waterfall gaps, and strip legacy naming/UI friction.</p>
+        <p><strong>Key Exclusive Finds:</strong> Found silent schedule drop in <code>PATCH /api/admin/batches/:id</code> (<code>admin.rs:1405-1503</code>), missing <code>AuditLog</code> + <code>PENDING_VERIFICATION</code> guard in <code>PATCH /api/admin/students</code>, unassigned-student 0-contact bug (<code>messages.rs:90</code> vs <code>scope.rs:366</code>), <code>SystemPolicy::audit_snapshot</code> omitting 6 of 11 fields (<code>policy.rs:59-67</code>), <code>EmailOutbox</code> missing partial index for 5s mailer poll, <code>normalize_pagination</code> silently overriding <code>pageSize=5</code> to <code>15</code>, 250ms mount delays, and <code>dotenv</code> misplaced in runtime <code>dependencies</code>.</p>
+        <p><strong>R1 Shift (<code>CHANGED: yes</code>):</strong> Adopted <code>TRUSTED_PROXIES</code>, Manage Student dropdown fix, <code>Account: 1</code> fix, escalation/inspection atomicity, and rebutted stale claims about already-implemented Rust guards and <code>cn</code> removal.</p>
+        <p><strong>Contrarian Take:</strong> Bundling 6 fixes under <code>I3</code> risks slower review than shipping <code>I1</code> (2-line <code>TRUSTED_PROXIES</code> fix) and <code>I2</code> (governance atomicity) as standalone hotfixes.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><code>bs-codex1</code> — GPT-6.2-Astra (Medium) <span class="badge badge-primary">Best Lab Inspection &amp; Shared-Workstation Invariants</span></span>
+        <span class="badge badge-primary">R2: 1. I2 · 2. I4 · 3. I3</span>
+      </summary>
+      <div class="seat-body">
+        <p><strong>R0 Thesis:</strong> Make Axum enforce the same completion, authorization, and audit rules that TechTracker promises on screen, starting with Lab Inspections.</p>
+        <p><strong>Key Exclusive Finds:</strong> Found non-atomic <code>inspections::review</code> audit write (<code>inspections.rs:785,808</code>), server accepting partial room unit lists while UI requires full room review (<code>inspections.rs:267-303</code>), unverified inspection Evidence keys (<code>storage.rs:196</code> checks prefix only, not existence/image type), shared-workstation Batch draft leak in <code>localStorage</code> (<code>admin/batches/page.tsx:64,150</code>), truthful <code>useInspectionDraft</code> storage-error feedback, and <code>LiveDutyPanel</code> firing 1 Task POST per student instead of multi-assignee POST.</p>
+        <p><strong>R1 Shift (<code>CHANGED: yes</code>):</strong> Elevated Technical Head escalation atomicity (<code>superadmin.rs:516-603</code>) to top priority alongside inspection atomicity.</p>
+        <p><strong>Contrarian Take:</strong> If escalations are rare during pilot, fixing stale attendance Evidence and the Manage Student Batch selector benefits more daily users immediately.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><code>bs-codex3</code> — GPT-6.2-Astra (Medium) <span class="badge badge-primary">Best Transactional Atomicity &amp; Race-Condition Discipline</span></span>
+        <span class="badge badge-primary">R2: 1. I2 · 2. I3 · 3. I4</span>
+      </summary>
+      <div class="seat-body">
+        <p><strong>R0 Thesis:</strong> Make each Rust decision endpoint commit the authorized source change, audit entry, and notification together so a confirmed receipt reliably means the institutional record is complete.</p>
+        <p><strong>Key Exclusive Finds:</strong> Found <code>superadmin::esc_patch</code> closing escalation cases when linked Duty Shift / Task is missing and writing <code>ESCALATION_RULED</code> audit after <code>tx.commit()</code> (<code>superadmin.rs:523-603</code>), stale attendance photo remaining submittable after invalid replacement (<code>useSmartDutyClock.ts:396-411</code>), missing <code>RETURNED</code> ("Needs revision") state in primary Student Task workflow tabs (<code>tasks/page.tsx:345,529</code>), hidden-tab 30s polling in <code>LiveDutyPanel</code>, and single-worker SMTP assumption without DB lease.</p>
+        <p><strong>R1 Shift (<code>CHANGED: yes</code>):</strong> Broadened #1 priority from audit atomicity to truthful success responses after verifying <code>batches_patch</code> silent schedule drop.</p>
+        <p><strong>Contrarian Take:</strong> If deployment verification confirms independent campus clients share a login rate-limit bucket, <code>I1</code> takes operational priority to restore access.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>
+        <span><code>Orchestrator (Self)</code> — Non-Voting Participant <span class="badge badge-muted">R0 + R1 Synthesis</span></span>
+        <span class="badge badge-muted">Did Not Vote in R2</span>
+      </summary>
+      <div class="seat-body">
+        <p><strong>R0 Thesis:</strong> Close remaining Rust/Axum gaps while shifting Next.js from client waterfalls to server-fetched initial data, batch-first admin triage, and strict <code>GLOSSARY.md</code> naming.</p>
+        <p><strong>R1 Self-Correction:</strong> Three of our R0 Rust claims (ADMIN/ACTIVE batch check, Time-Out <code>FOR UPDATE</code> + <code>PENDING</code> guard, and server-side EXIF stripping) were already implemented in live code (<code>admin.rs:1485</code>, <code>duty.rs:559-633</code>, <code>storage.rs:226</code>) — caught and pruned during R1. Also dropped RSC session rewrite &amp; Caddy topology overhaul for pre-defense stability.</p>
+      </div>
+    </details>
+
+    <h2>3. Combined Master Catalog (<code>I1–I16</code>) Across All 6 Pillars</h2>
+    <div class="controls">
+      <div class="btn-group" id="pillar-filters" role="group" aria-label="Filter by Pillar">
+        <button class="filter-btn active" data-pillar="all">All (16)</button>
+        <button class="filter-btn" data-pillar="fixes">1. Fixes</button>
+        <button class="filter-btn" data-pillar="speed">2. Performance &amp; Speed</button>
+        <button class="filter-btn" data-pillar="ux">3. Ease-of-Use</button>
+        <button class="filter-btn" data-pillar="naming">4. Naming</button>
+        <button class="filter-btn" data-pillar="remove">5. Remove</button>
+        <button class="filter-btn" data-pillar="add">6. Add</button>
+      </div>
+      <div style="display:flex; gap:8px; flex:1 1 300px; justify-content:flex-end;">
+        <select id="prio-filter" class="prio-select" aria-label="Filter by Priority">
+          <option value="all">All Priorities</option>
+          <option value="P0">P0 — Ship Blocker</option>
+          <option value="P1">P1 — High Impact</option>
+          <option value="P2">P2 — Medium</option>
+          <option value="P3">P3 — Polish / Guardrail</option>
+        </select>
+        <input id="search-box" class="search-input" type="search" placeholder="Search file, symbol, or keyword..." />
+      </div>
+    </div>
+
+    <div id="catalog-list">
+      <!-- PILLAR 1: FIXES -->
+      <article class="item-card" data-pillar="fixes" data-prio="P0">
+        <div class="item-header">
+          <span class="item-title"><code>I1</code> · Configure <code>TRUSTED_PROXIES</code> for Campus-Wide Login Rate-Limit Isolation</span>
+          <div><span class="badge badge-p0">P0</span> <span class="badge badge-primary">Borda #3 (4 pts)</span> <span class="badge badge-muted">agy1 · agy2</span></div>
+        </div>
+        <p>In Docker Compose, <code>web</code> proxies <code>/api/*</code> to <code>http://backend:8080</code> without setting <code>TRUSTED_PROXIES</code>. Without it, <code>source_ip</code> collapses all 40 students in a lab onto the web container's bridge IP, tripping the 20/min <code>login:src:*</code> bucket campus-wide.</p>
+        <ul class="evidence-list">
+          <li><code>compose.yaml:21-61</code>, <code>backend/src/auth.rs:102-117</code>, <code>backend/src/routes/auth.rs:37-54,201-222</code></li>
+          <li><strong>Action:</strong> Configure <code>TRUSTED_PROXIES</code> in <code>compose.yaml</code> / <code>.env.example</code> and verify with two independent clients behind the real ingress.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="fixes" data-prio="P0">
+        <div class="item-header">
+          <span class="item-title"><code>I2</code> · Make Technical Head Escalation Rulings &amp; Lab Inspection Reviews Strictly Atomic</span>
+          <div><span class="badge badge-p0">P0</span> <span class="badge badge-primary">Borda #2 (6 pts)</span> <span class="badge badge-muted">codex1 · codex3</span></div>
+        </div>
+        <p><code>superadmin::esc_patch</code> closes an escalation and notifies the Student even if the linked Duty Shift or Task Assignment is missing, and writes <code>ESCALATION_RULED</code> after <code>tx.commit()</code>. Similarly, <code>inspections::review</code> updates the DB outside a transaction and logs audit best-effort afterward.</p>
+        <ul class="evidence-list">
+          <li><code>backend/src/routes/superadmin.rs:516-603</code>, <code>backend/src/routes/inspections.rs:784-819</code></li>
+          <li><strong>Action:</strong> Require <code>rows_affected == 1</code> on the linked source record, move <code>write_audit_log_tx</code> inside the transaction, and return the receipt only after commit.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="fixes" data-prio="P0">
+        <div class="item-header">
+          <span class="item-title"><code>I3</code> · Fix Six Verified Live Batch, Student, Dashboard &amp; Timezone Bugs</span>
+          <div><span class="badge badge-p0">P0</span> <span class="badge badge-primary">Borda #1 (9 pts)</span> <span class="badge badge-muted">agy1 · agy2 · codex1 · codex3</span></div>
+        </div>
+        <p>High-frequency operational defects across core Technical Staff workflows:</p>
+        <ul class="evidence-list">
+          <li><strong>NULL 500 Crash:</strong> <code>backend/src/routes/admin.rs:716,740</code> decodes nullable <code>Batch.technical_staff_id</code> (<code>prisma/schema.prisma:143</code>) via <code>fetch_optional</code> as <code>String</code> instead of <code>Option&lt;String&gt;</code>.</li>
+          <li><strong>Silent Schedule Drop:</strong> <code>backend/src/routes/admin.rs:1405-1426,1503</code> parses &amp; validates <code>b.schedule</code> in <code>PATCH /api/admin/batches/:id</code> then commits without updating <code>"Schedule"</code>.</li>
+          <li><strong>Empty Batch Dropdown:</strong> <code>src/app/admin/students/page.tsx:211-220</code> returns early on <code>if (!wizardOpen) return;</code>, starving the <code>Manage Student</code> modal.</li>
+          <li><strong>Broken KPI Card:</strong> <code>src/app/admin/page.tsx:246-249</code> hardcodes <code>{ label: "Account", href: "/profile", value: 1 }</code> above "Task review workload".</li>
+          <li><strong>Browser-TZ Shift Bug:</strong> <code>src/app/admin/attendance/page.tsx:271-274,319-320</code> uses browser <code>getTimezoneOffset()</code> instead of <code>Asia/Manila</code> (+08:00).</li>
+          <li><strong>Missing Student Audit &amp; Guard:</strong> <code>backend/src/routes/admin.rs:691-815</code> lacks <code>AuditLog</code> on Student suspension/transfer and lacks <code>WHERE status = 'PENDING_VERIFICATION'</code> on quick-verify; <code>admin.rs:1116,1162</code> contradicts on <code>technicalStaffId: null</code>.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="fixes" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I4</code> · Harden Lab Inspection Coverage, Evidence Existence, Stale Photos &amp; Draft Isolation</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-primary">Borda #4 (3 pts)</span> <span class="badge badge-muted">codex1 · codex3</span></div>
+        </div>
+        <p>Closes four integrity gaps in Evidence and draft state:</p>
+        <ul class="evidence-list">
+          <li><strong>Stale Attendance Photo:</strong> <code>src/components/attendance/useSmartDutyClock.ts:396-411</code> returns early on invalid replacement without clearing <code>photoFile</code>, allowing submission of the old photo.</li>
+          <li><strong>Unverified Inspection Evidence:</strong> <code>backend/src/storage.rs:196</code> &amp; <code>backend/src/routes/inspections.rs:280</code> check key prefix only, not object existence or image media type.</li>
+          <li><strong>Partial Inspection Contract:</strong> <code>src/app/inspections/[roomId]/page.tsx:359</code> requires every unit, while <code>inspections.rs:267-303</code> checks only membership (see Dissent section for full-block vs explicit partial-coverage choice).</li>
+          <li><strong>Shared-PC Draft Leak:</strong> <code>src/app/admin/batches/page.tsx:64,150</code> &amp; <code>src/hooks/useDraftForm.ts:26</code> store selected Student IDs under a single non-user-scoped <code>localStorage</code> key.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="fixes" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I5</code> · Harden Auth Verify, Messaging Scope, Metadata Stripping, Reports &amp; Policy Audit</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">agy1 · agy2</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li><strong>GET Verify Prefetch Risk:</strong> Move account activation off <code>GET /api/auth/verify</code> (<code>backend/src/routes/auth.rs:136-159</code>) to a confirmation page submitting <code>POST /api/auth/verify</code>, and rate-limit verify/reset-password.</li>
+          <li><strong>Messaging Bugs:</strong> Fix unassigned Students seeing 0 Technical Staff (<code>backend/src/routes/messages.rs:90</code> vs <code>scope.rs:366</code>), trim/cap bodies (<code>:375,499</code>), dedupe <code>BATCH</code> threads &amp; include assigned Technical Staff (<code>:421-440</code>), and verify attachment existence/size (<code>:542-546</code>).</li>
+          <li><strong>Full Metadata Stripping &amp; XLSX Bounds:</strong> Extend <code>backend/src/storage.rs:308,338,369</code> beyond JPEG APP1 / PNG eXIf to JPEG IPTC/COM, PNG tEXt/iTXt/zTXt, WebP XMP; bound XLSX decompression in <code>backend/src/import.rs:165,271</code>; strip EXIF client-side on message/task images.</li>
+          <li><strong>Charter &amp; Policy Completeness:</strong> Expose <code>creditedMinutes</code> alongside <code>recordedMinutes</code> in reports (<code>admin.rs:362-422</code>); include all 11 fields in <code>SystemPolicy::audit_snapshot</code> (<code>policy.rs:59-67</code>); fix <code>notifications.rs:89</code> float <code>totalPages</code> &amp; <code>duty.rs:1017</code> missing <code>updatedAt</code>.</li>
+        </ul>
+      </article>
+
+      <!-- PILLAR 2: SPEED -->
+      <article class="item-card" data-pillar="speed" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I6</code> · Add 15+ Missing PostgreSQL Indexes &amp; Eliminate Per-Read Policy Writes</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-primary">Borda #5 (2 pts)</span> <span class="badge badge-muted">agy1 · agy2 · codex1 · codex3</span></div>
+        </div>
+        <p>Every <code>/api/files/*</code> request runs unindexed full-table scans in <code>can_read_evidence_conn</code> (<code>backend/src/scope.rs:401-456</code>), and every <code>SystemPolicy::load_conn</code> executes <code>INSERT INTO "SystemConfig" ... ON CONFLICT DO NOTHING</code> before reading.</p>
+        <ul class="evidence-list">
+          <li><code>prisma/schema.prisma:171-444</code>: Add partial B-tree indexes on <code>AttendanceLog(photoInKey)</code>, <code>AttendanceLog(photoOutKey)</code>, <code>InspectionItem(photoKey)</code>, <code>Message(attachmentKey)</code>; GIN index on <code>TaskSubmission(attachmentKeys)</code>; partial index on <code>EmailOutbox(createdAt) WHERE "sentAt" IS NULL</code> (5s mailer poll); partial index on <code>Notification(userId) WHERE "isRead" = false</code>; FK indexes on <code>Schedule(batchId)</code>, <code>Task(batchId, createdById)</code>, <code>Inspection(roomId, createdAt)</code>, <code>InspectionItem(inspectionId, unitId)</code>, <code>ConversationMember(userId)</code>, <code>EscalationCase(status, createdAt)</code>.</li>
+          <li><code>backend/src/policy.rs:74-84</code>: Switch to <code>SELECT</code>-first (inserting only on missing singleton row).</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="speed" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I7</code> · Eliminate Frontend Request Waterfalls &amp; Unnecessary Polling</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">agy1 · agy2 · codex1 · codex3</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li><strong>Dedup Auth &amp; Notifications:</strong> 10 pages/hooks re-fetch <code>/api/auth/me</code> and 9 pages re-fetch <code>/api/notifications?pageSize=50</code> alongside <code>WorkspaceSessionProvider</code> and <code>AppShell.tsx:198</code>. Consolidate onto <code>useWorkspaceSession()</code> and return <code>studentIdNo/section/requiredHours</code> in <code>/api/auth/me</code> (<code>auth.rs:371-398</code>) to drop <code>/student</code>'s extra <code>/api/profile</code> trip.</li>
+          <li><strong>Clock &amp; Polling Fixes:</strong> Stop unconditional 1s <code>setInterval</code> when off-duty in <code>useSmartDutyClock.ts:268-271</code>; skip <code>/api/attendance?pageSize=15</code> when <code>showRecentAttendance={false}</code> (<code>student/page.tsx:163</code>); hydrate directly from <code>POST /api/attendance</code>'s <code>currentDuty</code>; pause 30s <code>LiveDutyPanel.tsx:159</code> polling when tab is hidden; remove 250ms mount delays in <code>admin/attendance</code> &amp; <code>tasks</code>.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="speed" data-prio="P2">
+        <div class="item-header">
+          <span class="item-title"><code>I8</code> · Optimize Heavy Rust List/Detail Endpoints &amp; Evidence File Caching</span>
+          <div><span class="badge badge-p2">P2</span> <span class="badge badge-muted">codex1 · codex3 · agy1 · agy2</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li><strong>Bounded SQL Paging:</strong> Filter notification categories in SQL (<code>notifications.rs:54-77</code>), allow <code>pageSize=5</code> in <code>validation.rs:64-66</code>, drop duplicate unread count, and add a scoped escalation detail endpoint (replacing client archive loops in <code>EscalationsPanel.tsx:74-125</code>).</li>
+          <li><strong>Lean Payloads:</strong> Return <code>rn = 1</code> latest message preview on inbox list (<code>messages.rs:174</code>) + <code>?studentId=</code> lookup; append sent messages client-side (<code>useMessages.ts:361</code>); use <code>/api/inspections/rooms/:roomId</code> instead of all rooms; return counts instead of 1,000 <code>InspectionItem</code> rows on list; parallelize <code>superadmin::overview</code> (<code>superadmin.rs:103-185</code>) and read <code>ComputerUnit.condition</code> directly; batch <code>batches_create</code> 500-student loop with <code>UNNEST</code>.</li>
+          <li><strong>Evidence Streaming:</strong> Replace <code>max-age=0</code> + double <code>canonicalize</code> + full <code>fs::read</code> (<code>files.rs:30</code>, <code>storage.rs:180-189</code>) with cached canonical root, <code>ETag</code>/<code>private, max-age=300</code>, and <code>ReaderStream</code>.</li>
+        </ul>
+      </article>
+
+      <!-- PILLAR 3: EASE OF USE -->
+      <article class="item-card" data-pillar="ux" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I9</code> · Streamline Technical Staff Attendance Triage (Cut 90 Clicks to ~30)</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">agy1 · agy2 · codex1 · self</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li>Remove the redundant second <code>ConfirmDialog</code> inside <code>AttendanceReviewModal</code> (<code>src/app/admin/attendance/page.tsx:156,624-648</code>) — keep confirmation only for quick table-row approve without opening photos.</li>
+          <li>Add <code>A</code> (Approve &amp; Next), <code>R</code> (Focus Return Remarks), <code>S</code> (Skip) shortcuts + cross-page auto-advance; disable Approve on open shifts (<code>timeOut == null</code>).</li>
+          <li>Add atomic <code>POST /api/admin/attendance/approve-selected</code> (replacing sequential loop at <code>admin/attendance/page.tsx:176-193</code>) and gate Accreditation PDF links by completion (<code>:288</code>).</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="ux" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I10</code> · Streamline Student &amp; Technical Staff Daily Workflows</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">codex1 · codex3 · agy2</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li><strong>Student "Needs revision" Tab:</strong> Add explicit <code>RETURNED</code> workflow tab in <code>src/app/tasks/page.tsx:336-340,529</code>; show actual configured <code>requiredHours</code> instead of hardcoded <code>"100 credited hours"</code> (<code>DutyProgressPanel.tsx:99</code>).</li>
+          <li><strong>Atomic Shared Live Duty Tasks:</strong> Submit selected students together via 1 transactional multi-assignee <code>POST /api/tasks</code> (<code>LiveDutyPanel.tsx:258</code>, <code>backend/src/tasks.rs:395</code>).</li>
+          <li><strong>1-Click Student Onboarding &amp; Batch Schedule UI:</strong> Add multi-select Verify / Assign to Batch + <code>Pending Verification</code> / <code>Unassigned</code> filter chips in <code>admin/students/page.tsx</code>; add inline Batch schedule editor in <code>admin/batches/page.tsx</code>; disable <code>Record &amp; Next Open Case</code> in <code>EscalationsPanel.tsx:200</code> when source is missing.</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="ux" data-prio="P2">
+        <div class="item-header">
+          <span class="item-title"><code>I11</code> · Improve 40-Unit Lab Inspection Ergonomics (Preserving Defect Remarks)</span>
+          <div><span class="badge badge-p2">P2</span> <span class="badge badge-muted">agy1 · agy2 · codex1 · codex3</span></div>
+        </div>
+        <p>Audit a 40-PC room without forcing 40 individual taps while preserving institutional accountability: offer a guarded "Mark remaining unflagged units Functioning" confirmation preview (or "Next unreviewed" jump) and preserve completed entries when a roster conflict occurs (<code>src/app/inspections/[roomId]/page.tsx:349-404</code>).</p>
+      </article>
+
+      <!-- PILLAR 4: NAMING -->
+      <article class="item-card" data-pillar="naming" data-prio="P2">
+        <div class="item-header">
+          <span class="item-title"><code>I12</code> · UI-First <code>GLOSSARY.md</code> Alignment (4–0 Unanimous)</span>
+          <div><span class="badge badge-p2">P2</span> <span class="badge badge-ok">Unanimous 4–0</span></div>
+        </div>
+        <p>Align all rendered UI, error strings, and docs with <code>GLOSSARY.md</code> while keeping persisted DB columns, route URLs, and existing JSON keys backwards-compatible per ADR-0002:</p>
+        <ul class="evidence-list">
+          <li><code>src/components/shell/AppShell.tsx:285-290</code> &amp; <code>NewConversationDialog.tsx:15</code>: <code>SuperAdmin</code> → <code>Technical Head</code>; <code>Admin</code> → <code>Technical Staff</code>; <code>BSIT Trainee</code> → <code>Student</code>.</li>
+          <li><code>AppShell.tsx:67-111</code> &amp; <code>superadmin/page.tsx:38</code>: <code>Policies &amp; Rules</code> → <code>System Policy</code>; <code>Lab Audit</code> → <code>Lab Inspection</code>; de-duplicate sidebar icons.</li>
+          <li><code>useSmartDutyClock.ts:473,505</code>, <code>AttendanceReviewModal.tsx:55</code>, <code>superadmin/page.tsx:166,261</code>: <code>punch</code> / <code>session</code> → <code>Duty Shift</code>; 58 UI <code>Attachment</code> hits → <code>Evidence</code>; <code>auth.rs:267</code> &amp; <code>inspections.rs:746</code> <code>Admin</code> → <code>Technical Staff</code>.</li>
+          <li><code>PRODUCT.md:17</code> vs <code>:37</code>: Reconcile Technical Head messaging contradiction with <code>GLOSSARY.md:15</code> &amp; <code>UX_GUIDELINES.md:12</code>.</li>
+        </ul>
+      </article>
+
+      <!-- PILLAR 5: REMOVE -->
+      <article class="item-card" data-pillar="remove" data-prio="P2">
+        <div class="item-header">
+          <span class="item-title"><code>I13</code> · Remove ~53 MB Bloat, Dead Code &amp; Redundant DDL (4–0 Unanimous)</span>
+          <div><span class="badge badge-p2">P2</span> <span class="badge badge-ok">Unanimous 4–0</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li><strong>Repo Bloat (~53 MB):</strong> Remove <code>TechTracker_System_Wide_UI_UX_Modernization.pdf</code> (3 MB), <code>docs/ux/screenshots/</code> (49 MB), <code>docs/archive/rust-port/</code> (680 KB), <code>docs/audits/evidence/</code> PNGs, and stale root migration/audit snapshots (<code>MIGRATION_TO_RUST.md</code>, <code>IMPLEMENTATION_CONTRACT.md</code>, <code>IMPLEMENTATION_PLAN.md</code>, <code>UI_UX_AUDIT.md</code>, <code>SECURITY_AUDIT.md</code>).</li>
+          <li><strong>Dead Code &amp; Docker Bloat:</strong> Remove <code>COMPLETED_STUDENT_PREDICATE</code> (<code>backend/src/duty.rs:14</code>), <code>EmailOutboxEntry</code> (<code>src/lib/types.ts:32-39</code>), duplicate <code>ROLE_PATH</code> (<code>login/page.tsx:18</code>), dead <code>allow_open_lab_inspections</code> param (<code>scope.rs:117</code>), startup DDL (<code>db.rs:20-38</code>), duplicate <code>RateLimitHit</code> DDL (<code>apply-post-push-sql.ts:20-31</code>), unused <code>npx prisma generate</code> (<code>Dockerfile:10</code>) &amp; <code>libssl3</code> (<code>backend/Dockerfile:14</code>); move <code>dotenv</code> to <code>devDependencies</code>. <strong>Keep <code>cn</code> and <code>@prisma/client</code>.</strong></li>
+        </ul>
+      </article>
+
+      <!-- PILLAR 6: ADD -->
+      <article class="item-card" data-pillar="add" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I14</code> · Wire 4 Unused <code>NotificationType</code> Triggers &amp; Staff Deactivation Safety Check</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">agy1 · agy2</span></div>
+        </div>
+        <p>Only <code>ASSIGNMENT/TASK_REVIEW</code> and <code>ESCALATION</code> currently create notifications. Wire the remaining 4 enum variants (<code>prisma/schema.prisma:59-67</code>): <code>ATTENDANCE</code> (duty approval/rejection/correction), <code>INSPECTION</code> (flagged-unit audit notice to assigned Technical Staff, no repair ticketing), <code>MESSAGE</code> (new Direct/Batch chat), and <code>SYSTEM_ALERT</code> (5-attempt account lockout). Also return active assigned Batch/LabRoom counts before deactivating Technical Staff (<code>superadmin.rs:1059-1071</code>).</p>
+      </article>
+
+      <article class="item-card" data-pillar="add" data-prio="P1">
+        <div class="item-header">
+          <span class="item-title"><code>I15</code> · Add Atomicity/Evidence Regression Tests, Retry IDs &amp; Truthful Draft Banner</span>
+          <div><span class="badge badge-p1">P1</span> <span class="badge badge-muted">codex1 · codex3</span></div>
+        </div>
+        <ul class="evidence-list">
+          <li>Regression tests for missing escalation source, audit insertion failure, inspection roster conflict, missing/non-image Evidence, and stale attendance photo replacement.</li>
+          <li>Idempotent inspection submission retry ID so lost network receipts return the original inspection instead of creating duplicates (<code>inspections.rs:302,363</code>).</li>
+          <li>Truthful <code>useInspectionDraft.ts:74-85</code> banner ("saved on this screen only") when <code>localStorage.setItem</code> throws instead of falsely showing "saved".</li>
+        </ul>
+      </article>
+
+      <article class="item-card" data-pillar="add" data-prio="P3">
+        <div class="item-header">
+          <span class="item-title"><code>I16</code> · Add Container Hardening, Healthcheck &amp; CI/Pre-Commit Guardrails</span>
+          <div><span class="badge badge-p3">P3</span> <span class="badge badge-muted">agy1 · agy2 · self</span></div>
+        </div>
+        <p>Add non-root <code>USER</code> to <code>Dockerfile</code> &amp; <code>backend/Dockerfile</code>, backend <code>GET /api/health</code> check in <code>compose.yaml</code>, tighten <code>scripts/check-rust-standards.sh</code> for <code>super::</code> sibling route imports and <code>.role.as_str()</code>, and add ESLint rules forbidding opacity modifiers, direct <code>fetch("/api/auth/me")</code>, and banned <code>GLOSSARY.md</code> UI strings.</p>
+      </article>
+    </div>
+
+    <h2>4. R1 Cross-Critique Outcomes &amp; Open Dissent</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Rejected / Overturned in R1 (Saved From Regressions)</h3>
+        <ul class="evidence-list">
+          <li><strong>Do NOT delete <code>cn</code> or <code>@prisma/client</code>:</strong> <code>cn</code> is imported across 31–33 <code>src/components/ui/</code> &amp; <code>shell/</code> files; <code>@prisma/client</code> is used by <code>scripts/apply-post-push-sql.ts:2</code> &amp; <code>prisma/seed.ts:5</code>.</li>
+          <li><strong>Do NOT re-implement existing Rust guards:</strong> <code>ADMIN</code>+<code>ACTIVE</code> batch validation (<code>admin.rs:1485</code>), <code>FOR UPDATE</code> + <code>PENDING</code> + global duplicate photo hash (<code>duty.rs:419,554-574</code>), server-side base EXIF stripping (<code>storage.rs:226</code>), and fail-closed <code>JWT_SECRET</code> / <code>Secure</code> cookies (<code>config.rs:116-137</code>) are already live.</li>
+          <li><strong>Defer RSC Rewrite &amp; Caddy Topology Overhaul:</strong> Rewriting 23 client pages or adding a new reverse-proxy layer right before capstone defense risks breaking the passing 113-test suite for marginal gain at single-campus scale.</li>
+          <li><strong>Drop In-Memory <code>SystemPolicy</code> Cache:</strong> Replaced with a simple <code>SELECT</code>-first query (zero cross-replica staleness risk).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Open Dissent (Requires Product / Charter Decision)</h3>
+        <ul class="evidence-list">
+          <li><strong>Partial Lab Inspections (<code>bs-codex1/3</code> vs. <code>bs-agy1/2</code>):</strong> Codex seats argue Axum must hard-enforce full-room workstation coverage on <code>POST /api/inspections</code> to match the UI contract. AGY seats dissent: campus labs routinely have occupied exam rows or units pulled for repair, so hard-blocking partial submissions breaks real lab audits; instead, record <code>inspectedUnitCount / roomUnitCount</code> explicitly and pair with a guarded "Mark remaining unflagged units Functioning" preview.</li>
+          <li><strong><code>I1</code> Deployment Order:</strong> Codex seats note checked-in <code>compose.yaml</code> loads <code>.env</code>, so live ingress attribution should be verified with two clients before changing trust settings. AGY seats counter that leaving <code>TRUSTED_PROXIES</code> unset in <code>compose.yaml</code> defaults to a Day-1 campus lockout.</li>
+          <li><strong>Single-Worker SMTP vs. DB Lease:</strong> <code>bs-codex3</code> flagged <code>mail.rs:88-117</code> lacking a DB claim lease for horizontal replicas; <code>bs-agy2</code> recommends keeping the single-worker <code>shortcut:</code> until multi-replica scaling is needed.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>5. Phased 4-Wave Execution Roadmap</h2>
+    <div class="roadmap-grid">
+      <div class="card">
+        <span class="badge badge-p0">Wave 1 · Days 1–2</span>
+        <h3 style="margin-top:8px;">P0 Ship-Blockers</h3>
+        <p><strong>Items:</strong> <code>I1</code>, <code>I2</code>, <code>I3</code></p>
+        <p>Set <code>TRUSTED_PROXIES</code>, make escalation rulings &amp; inspection reviews atomic, fix NULL <code>technical_staff_id</code> 500, fix <code>batches_patch</code> schedule drop, fix Manage Student dropdown, fix <code>Account: 1</code> KPI card, and fix Manila TZ correction.</p>
+      </div>
+      <div class="card">
+        <span class="badge badge-p1">Wave 2 · Days 3–4</span>
+        <h3 style="margin-top:8px;">Speed &amp; DB Indexes</h3>
+        <p><strong>Items:</strong> <code>I6</code>, <code>I7</code>, <code>I8</code></p>
+        <p>Add 15+ PostgreSQL indexes, switch <code>SystemPolicy::load_conn</code> to SELECT-first, dedupe 10× <code>/api/auth/me</code> + 9× <code>/api/notifications</code> fetches, fix <code>SmartDutyClock</code> 1s tick, and bound notification/message/inspection payloads.</p>
+      </div>
+      <div class="card">
+        <span class="badge badge-p1">Wave 3 · Days 5–6</span>
+        <h3 style="margin-top:8px;">Fewer-Clicks UX &amp; Alerts</h3>
+        <p><strong>Items:</strong> <code>I9</code>, <code>I10</code>, <code>I11</code>, <code>I14</code></p>
+        <p>Remove double-confirm in attendance review, add <code>A/R/S</code> shortcuts &amp; atomic bulk-approve, add <code>Needs revision</code> Task tab, transactional multi-assignee Live Duty Tasks, bulk Student onboarding, and wire 4 <code>NotificationType</code> triggers.</p>
+      </div>
+      <div class="card">
+        <span class="badge badge-p2">Wave 4 · Days 7–8</span>
+        <h3 style="margin-top:8px;">Integrity, Naming &amp; Cleanup</h3>
+        <p><strong>Items:</strong> <code>I4</code>, <code>I5</code>, <code>I12</code>, <code>I13</code>, <code>I15</code>, <code>I16</code></p>
+        <p>Enforce <code>GLOSSARY.md</code> UI copy, reconcile <code>PRODUCT.md</code>, clean ~53 MB repo bloat &amp; dead code, harden Evidence/Verify/Metadata bounds, and add atomicity regression tests + CI guardrails.</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const pillarBtns = document.querySelectorAll('#pillar-filters .filter-btn');
+      const prioSelect = document.getElementById('prio-filter');
+      const searchBox = document.getElementById('search-box');
+      const cards = document.querySelectorAll('#catalog-list .item-card');
+      let activePillar = 'all';
+
+      function applyFilters() {
+        const prio = prioSelect.value;
+        const q = searchBox.value.trim().toLowerCase();
+        cards.forEach((card) => {
+          const matchPillar = activePillar === 'all' || card.dataset.pillar === activePillar;
+          const matchPrio = prio === 'all' || card.dataset.prio === prio;
+          const matchText = !q || card.textContent.toLowerCase().includes(q);
+          card.classList.toggle('hidden', !(matchPillar && matchPrio && matchText));
+        });
+      }
+
+      pillarBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          pillarBtns.forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          activePillar = btn.dataset.pillar;
+          applyFilters();
+        });
+      });
+
+      prioSelect.addEventListener('change', applyFilters);
+      searchBox.addEventListener('input', applyFilters);
+    })();
+  </script>
+</body>
+</html>

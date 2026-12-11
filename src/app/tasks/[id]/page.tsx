@@ -9,8 +9,10 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
+import { stripImageExif } from "@/lib/image-exif";
 import { canSubmitTaskStatus, isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
+import { useWorkspaceSession } from "@/lib/workspace-session";
 import { toast } from "sonner";
 import { Loader2, File, Image as ImageIcon, X, Upload, CheckCircle2, CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -40,7 +42,8 @@ type Task = { title: string; instructions: string; category: string; deadline: s
 export default function TaskDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const [user, setUser] = React.useState<User | null>(null);
+  const { user: sessionUser } = useWorkspaceSession();
+  const user = sessionUser && isActiveAccountStatus(sessionUser.status) ? (sessionUser as User) : null;
   const [task, setTask] = React.useState<Task | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -56,20 +59,13 @@ export default function TaskDetailPage() {
   const draft = useDraftForm(`techtracker-task-detail-${user?.id ?? "anonymous"}-${params.id}`, { summary: "" });
 
   const load = React.useCallback((signal?: AbortSignal) => {
-    return fetch("/api/auth/me", { signal })
-      .then(async (meResponse) => {
-        if (meResponse.status === 401) {
-          router.replace("/login?session=inactive");
-          return null;
-        }
-        if (!meResponse.ok) throw new Error("Your account could not be verified.");
-        const meBody = (await meResponse.json()) as { user: User };
-        if (!isActiveAccountStatus(meBody.user.status)) {
-          router.replace("/login?session=inactive");
-          return null;
-        }
-
-        const result = await fetch(`/api/tasks/${params.id}`, { signal });
+    if (!sessionUser) return Promise.resolve();
+    if (!isActiveAccountStatus(sessionUser.status)) {
+      router.replace("/login?session=inactive");
+      return Promise.resolve();
+    }
+    return fetch(`/api/tasks/${params.id}`, { signal })
+      .then(async (result) => {
         if (result.status === 401) {
           router.replace("/login?session=inactive");
           return null;
@@ -78,13 +74,12 @@ export default function TaskDetailPage() {
         if (!result.ok) throw new Error("Task details could not be loaded. Please retry.");
         const taskBody = (await result.json()) as { task?: Task };
         if (!taskBody.task) throw new Error("Task details could not be loaded. Please retry.");
-        return { user: meBody.user, task: taskBody.task };
+        return taskBody.task;
       })
-      .then((result) => {
-        if (!result) return;
+      .then((loadedTask) => {
+        if (!loadedTask) return;
         setLoadError(null);
-        setUser(result.user);
-        setTask(result.task);
+        setTask(loadedTask);
       })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === "AbortError") return;
@@ -93,7 +88,7 @@ export default function TaskDetailPage() {
       .finally(() => {
         if (!signal?.aborted) setIsLoading(false);
       });
-  }, [params.id, router]);
+  }, [params.id, router, sessionUser]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -160,7 +155,10 @@ export default function TaskDetailPage() {
     try {
       const body = new FormData();
       body.set("summary", draft.values.summary);
-      if (attachment) body.set("attachments", attachment);
+      if (attachment) {
+        const safeAttachment = await stripImageExif(attachment);
+        body.set("attachments", safeAttachment, safeAttachment.name);
+      }
       const response = await fetch(`/api/tasks/${params.id}/submit`, { method: "POST", body });
       const data = await response.json();
       if (response.ok) {
@@ -257,7 +255,7 @@ export default function TaskDetailPage() {
 
           <SectionCard
             title="Completion Report"
-            description="Submit your work summary and optional attachment (≤5MB)"
+            description="Submit your work summary and optional evidence (≤5MB)"
             contentClassName="space-y-4"
           >
               <div className="space-y-2">
@@ -273,7 +271,7 @@ export default function TaskDetailPage() {
               </div>
 
               <div className="space-y-2">
-                <Label>Attachment (optional, ≤5MB)</Label>
+                <Label>Evidence (optional, ≤5MB)</Label>
                 <div className="flex flex-col gap-2">
                   <div className="flex gap-2">
                     <Button variant="outline" className="min-h-11" onClick={() => document.getElementById("task-attachment")?.click()}>
@@ -299,7 +297,7 @@ export default function TaskDetailPage() {
                         <p className="truncate font-medium">{attachment?.name}</p>
                         <p className="text-sm text-muted-foreground">{((attachment?.size ?? 0) / 1024 / 1024).toFixed(2)} MB</p>
                       </div>
-                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Remove attachment" onClick={removeAttachment}>
+                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="Remove evidence" onClick={removeAttachment}>
                         <X className="size-4" aria-hidden="true" />
                       </Button>
                     </div>
@@ -401,10 +399,10 @@ export default function TaskDetailPage() {
         <Dialog open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
           <DialogContent className="max-w-2xl max-h-[90dvh]">
             <DialogHeader>
-              <DialogTitle>Attachment Preview</DialogTitle>
+              <DialogTitle>Evidence Preview</DialogTitle>
             </DialogHeader>
             <div className="p-2">
-              <EvidencePreview fileKey={previewImage} alt="Submission attachment preview" />
+              <EvidencePreview fileKey={previewImage} alt="Submission evidence preview" />
             </div>
             <DialogFooter>
               <Button variant="outline" className="min-h-11" onClick={() => setIsPreviewOpen(false)}>Close</Button>

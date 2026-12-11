@@ -307,7 +307,7 @@ export default function ProfilePage() {
             <CardDescription>
               {isStudent
                 ? "Update your name, phone number and class details. Email and student ID are managed by your Technical Staff contact."
-                : "Update your name and phone number. Your email address is managed by the system administrator."}
+                : "Update your name and phone number. Your email address is managed by the Technical Head."}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -351,7 +351,7 @@ export default function ProfilePage() {
                 <div className="space-y-2">
                   <Label htmlFor="email">Email</Label>
                   <Input id="email" name="email" autoComplete="email" className="min-h-11 bg-muted/60" value={user.email} readOnly aria-describedby="email-managed" />
-                  <p id="email-managed" className="text-xs text-muted-foreground">Read only · Managed by {isStudent ? "school" : "the system administrator"}.</p>
+                  <p id="email-managed" className="text-xs text-muted-foreground">Read only · Managed by {isStudent ? "school" : "the Technical Head"}.</p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="phone">Phone number</Label>

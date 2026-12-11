@@ -227,7 +227,6 @@ Tech_Tracker/
 │   ├── e2e/                # Playwright suites
 │   └── integration/        # Vitest suites
 ├── docs/                   # STUDENT_UI_AUDIT.md, archive/
-├── MIGRATION_TO_RUST.md    # Migration status & run instructions
 ├── next.config.ts          # rewrites /api/* → Rust backend
 └── playwright.config.ts
 ```
@@ -251,4 +250,3 @@ Tech_Tracker/
 - The frontend and backend must both be running for the E2E suite and for normal development. `docker compose up --build` starts Next, Rust and Postgres together.
 - `DB_MAX_CONNECTIONS` controls the Rust pool (default 25). `RUST_BACKEND_URL` is required in production; `APP_URL` or `NEXT_PUBLIC_APP_URL` is required too.
 - `backend/target/`, `.next/`, `.storage/`, and `.env*` (except `.env.example`) are gitignored.
-- See `MIGRATION_TO_RUST.md` for the completed migration.

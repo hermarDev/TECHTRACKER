@@ -23,6 +23,14 @@ impl Role {
 
 pub(crate) const CONVERSATION_ACCESS_PREDICATE: &str = "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=u.user_id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))";
 
+pub(crate) const CONVERSATION_MEMBER_CANDIDATES: &str = r#"
+    SELECT stored."userId" FROM "ConversationMember" stored
+    WHERE stored."conversationId" = c.conversation_id
+    UNION
+    SELECT student.user_id FROM "User" student
+    WHERE c.type = 'BATCH' AND student."batchId" = c."batchId" AND student.role = 'STUDENT'
+"#;
+
 /// Deep authorization and Technical Staff Scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.
 #[derive(Clone, Debug)]
@@ -114,15 +122,12 @@ impl<'a> ActorScope<'a> {
         inspector_id: &str,
         assigned_admin_id: Option<&str>,
         assigned_student_id: Option<&str>,
-        allow_open_lab_inspections: bool,
     ) -> bool {
         match self.role {
             Role::SuperAdmin => true,
             Role::Admin => assigned_admin_id == Some(self.user_id),
             Role::Student => {
-                inspector_id == self.user_id
-                    || assigned_student_id == Some(self.user_id)
-                    || allow_open_lab_inspections
+                inspector_id == self.user_id || assigned_student_id == Some(self.user_id)
             }
         }
     }
@@ -508,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn inspection_visibility_respects_role_and_open_policy() {
+    fn inspection_visibility_respects_role_and_assignment() {
         let adm_sess = session("adm-1", "ADMIN", None);
         let stu_sess = session("stu-1", "STUDENT", None);
         let sa_sess = session("sa-1", "SUPERADMIN", None);
@@ -516,14 +521,13 @@ mod tests {
         let stu = ActorScope::from_session(&stu_sess).unwrap();
         let sa = ActorScope::from_session(&sa_sess).unwrap();
 
-        assert!(sa.can_view_inspection("other", None, None, false));
-        assert!(adm.can_view_inspection("other", Some("adm-1"), None, false));
-        assert!(!adm.can_view_inspection("other", Some("adm-2"), None, true));
+        assert!(sa.can_view_inspection("other", None, None));
+        assert!(adm.can_view_inspection("other", Some("adm-1"), None));
+        assert!(!adm.can_view_inspection("other", Some("adm-2"), None));
 
-        assert!(stu.can_view_inspection("stu-1", None, None, false));
-        assert!(stu.can_view_inspection("other", None, Some("stu-1"), false));
-        assert!(!stu.can_view_inspection("other", None, None, false));
-        assert!(stu.can_view_inspection("other", None, None, true));
+        assert!(stu.can_view_inspection("stu-1", None, None));
+        assert!(stu.can_view_inspection("other", None, Some("stu-1")));
+        assert!(!stu.can_view_inspection("other", None, None));
     }
 
     #[test]

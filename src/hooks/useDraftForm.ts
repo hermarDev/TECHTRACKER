@@ -3,7 +3,7 @@
 import * as React from "react";
 
 export function useDraftForm<T extends Record<string, unknown>>(
-  storageKey: string,
+  storageKey: string | null,
   initialValue: T
 ) {
   const [values, setValues] = React.useState<T>(initialValue);
@@ -21,7 +21,7 @@ export function useDraftForm<T extends Record<string, unknown>>(
     setIsDirty(false);
     setRestoredDraft(false);
     const timer = window.setTimeout(() => {
-      if (!active) return;
+      if (!active || !storageKey) return;
       try {
         const raw = window.localStorage.getItem(storageKey);
         if (raw) {
@@ -45,10 +45,12 @@ export function useDraftForm<T extends Record<string, unknown>>(
       setValues((prev) => {
         const next =
           typeof updater === "function" ? updater(prev) : { ...prev, ...updater };
-        try {
-          window.localStorage.setItem(storageKey, JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
+        if (storageKey) {
+          try {
+            window.localStorage.setItem(storageKey, JSON.stringify(next));
+          } catch {
+            // Ignore quota errors
+          }
         }
         return next;
       });
@@ -58,10 +60,12 @@ export function useDraftForm<T extends Record<string, unknown>>(
   );
 
   const clearDraft = React.useCallback(() => {
-    try {
-      window.localStorage.removeItem(storageKey);
-    } catch {
-      // Ignore
+    if (storageKey) {
+      try {
+        window.localStorage.removeItem(storageKey);
+      } catch {
+        // Ignore
+      }
     }
     setIsDirty(false);
     setRestoredDraft(false);
