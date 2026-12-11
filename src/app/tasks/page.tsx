@@ -44,7 +44,7 @@ type Task = {
 };
 
 type TaskOriginFilter = "ALL" | "ASSIGNED" | "UNASSIGNED";
-type WorkflowTab = "ALL" | "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "COMPLETED";
+type WorkflowTab = "ALL" | "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "RETURNED" | "COMPLETED";
 const OTHER_ROOM = "__other_room__";
 const SELF_TASK_UPLOAD_LIMIT = 5 * 1024 * 1024;
 const SELF_TASK_UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
@@ -324,7 +324,19 @@ export default function TasksPage() {
   const setWorkflow = (tab: WorkflowTab) => {
     setPage(1);
     setWorkflowTab(tab);
-    setStatusFilter(tab === "TODO" ? "ASSIGNED" : tab === "IN_PROGRESS" ? "IN_PROGRESS" : tab === "IN_REVIEW" ? "SUBMITTED" : tab === "COMPLETED" ? "ACCEPTED" : "");
+    setStatusFilter(
+      tab === "TODO"
+        ? "ASSIGNED"
+        : tab === "IN_PROGRESS"
+          ? "IN_PROGRESS"
+          : tab === "IN_REVIEW"
+            ? "SUBMITTED"
+            : tab === "RETURNED"
+              ? "RETURNED"
+              : tab === "COMPLETED"
+                ? "ACCEPTED"
+                : "",
+    );
   };
 
   const taskStatus = (task: Task) =>
@@ -517,6 +529,7 @@ export default function TasksPage() {
               ["TODO", "To do"],
               ["IN_PROGRESS", "In progress"],
               ["IN_REVIEW", "In review"],
+              ["RETURNED", "Returned for Revision"],
               ["COMPLETED", "Completed"],
             ] as const).map(([tab, label]) => (
               <button key={tab} type="button" aria-pressed={workflowTab === tab} className={`min-h-11 rounded-t-md border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${workflowTab === tab ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`} onClick={() => setWorkflow(tab)}>{label}</button>
@@ -538,7 +551,19 @@ export default function TasksPage() {
                     const next = value === "ALL" ? "" : value ?? "";
                     setPage(1);
                     setStatusFilter(next);
-                    setWorkflowTab(next === "ASSIGNED" ? "TODO" : next === "IN_PROGRESS" ? "IN_PROGRESS" : next === "SUBMITTED" ? "IN_REVIEW" : next === "ACCEPTED" ? "COMPLETED" : "ALL");
+                    setWorkflowTab(
+                      next === "ASSIGNED"
+                        ? "TODO"
+                        : next === "IN_PROGRESS"
+                          ? "IN_PROGRESS"
+                          : next === "SUBMITTED"
+                            ? "IN_REVIEW"
+                            : next === "RETURNED"
+                              ? "RETURNED"
+                              : next === "ACCEPTED"
+                                ? "COMPLETED"
+                                : "ALL",
+                    );
                   }}
                 >
                   <SelectTrigger size="sm" className="min-h-11 w-40" aria-label="Filter by status">
