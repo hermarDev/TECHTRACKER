@@ -12,9 +12,9 @@ delegated + Charter-specified: Next.js 16 (App Router, TypeScript, React 19) fro
 
 ## Users
 
-- **Incoming Fourth-Year BSIT Students (ACLC College of Mandaue):** Self-register, submit photo-assisted Time In / Time Out attendance (no GPS), track pending vs. approved credited hours toward the 100-hour Pre-OJT requirement, start/document/resubmit assigned technical tasks, perform assigned computer laboratory unit inspections, and message Pre-OJT coordinators.
-- **Admin (Pre-OJT Coordinator / Technical Staff):** Verify student accounts, build/schedule batches, review and correct attendance with audit justification, accept or return task completion reports with mandatory student-visible remarks and private internal staff notes, inspect lab rooms/units, message students individually or by batch, import student directories (CSV/XLSX), and export CSV/PDF operational reports.
-- **SuperAdmin (System Owner):** Executive oversight across all batches, 100-hour completion rules, Admin account CRUD, flagged attendance photo review, escalation rulings, full audit trail search/export, lab/unit master configuration, system alerts, and full direct and batch messaging access.
+- **Incoming Fourth-Year BSIT Students (ACLC College of Mandaue):** Self-register, submit photo-assisted Time In / Time Out attendance (no GPS), track pending vs. approved credited hours toward the 100-hour Pre-OJT requirement, start/document/resubmit assigned technical tasks, perform assigned computer laboratory unit inspections, and message their Technical Staff.
+- **Technical Staff (`ADMIN`):** Verify student accounts, build/schedule batches, review and correct attendance with audit justification, accept or return task completion reports with mandatory student-visible remarks and private internal staff notes, inspect lab rooms/units, message students individually or by batch, import student directories (CSV/XLSX), and export CSV/PDF operational reports.
+- **Technical Head (`SUPERADMIN`):** Executive oversight across all batches, 100-hour completion rules, Admin account CRUD, flagged attendance photo review, escalation rulings, full audit trail search/export, lab/unit master configuration, system alerts, and full direct and batch messaging access.
 
 ## Product Purpose
 
@@ -34,7 +34,7 @@ Used on campus workstations, laptops, and mobile browsers (Chrome/Android web) i
 - **Mandatory Charter Delimitations:**
   - Attendance photos are supporting evidence only — NO geolocation, GPS, geofence, facial recognition, or liveness detection.
   - Lab equipment inspection records condition (`Functioning`, `Needs Maintenance`, `Needs Repair`), mandatory defect remarks, and photo proof — NO urgent repair alert dispatch, repair work-orders, or technician ticketing.
-  - SuperAdmin receives system alerts and escalated cases — NO chat access.
+  - Technical Head receives system alerts and escalated cases in addition to full direct and batch messaging access.
   - Task report reviews enforce mandatory student-visible return remarks and keep internal staff notes hidden from students.
   - All administrative tables enforce server-side pagination (`15 / 25 / 50`), search/filters, A–Z reference list sorting, and newest-first operational queue sorting.
   - Forms preserve in-progress entries in client storage (`localStorage`) and warn on unsaved navigation.
