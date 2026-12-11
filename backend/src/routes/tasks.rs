@@ -1,5 +1,6 @@
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
+use crate::scope::ActorScope;
 use crate::state::AppState;
 use crate::storage::{
     read_field_capped, AllowedMedia, EvidenceStorage, PreparedUpload, MAX_UPLOAD_BYTES,
@@ -74,9 +75,7 @@ async fn options_get(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
-    if !["STUDENT", "ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    ActorScope::from_session(&auth.0)?;
     let policy = crate::policy::SystemPolicy::load(&state.db).await?;
     Ok(Json(json!({
         "taskCategories": policy.task_categories,
@@ -94,9 +93,7 @@ async fn options_patch(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>> {
-    if !["ADMIN", "SUPERADMIN"].contains(&auth.0.role.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    ActorScope::from_session(&auth.0)?.require_staff()?;
     let categories = body
         .get("taskCategories")
         .map(|value| {

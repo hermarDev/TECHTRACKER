@@ -148,40 +148,12 @@ async fn overview(
     let unfiltered = ReportsQuery::default();
     let (mut summary, daily_activity, batch_progress): (serde_json::Value, _, _) = tokio::try_join!(
         summary.fetch_one(&state.db),
-        daily_activity(&state.db, staff_scope),
+        super::daily_activity(&state.db, staff_scope),
         batch_duty_progress(&state.db, staff_scope, &unfiltered, None, None),
     )?;
     summary["dailyActivity"] = json!(daily_activity);
     summary["batchDutyProgress"] = json!(batch_progress);
     Ok(Json(summary))
-}
-
-pub(crate) async fn daily_activity(
-    db: &sqlx::PgPool,
-    staff_scope: Option<&str>,
-) -> std::result::Result<Vec<serde_json::Value>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"WITH days AS (
-            SELECT (NOW() AT TIME ZONE 'Asia/Manila')::date - offset_days AS day
-            FROM generate_series(0, 6) AS offset_days
-        )
-        SELECT jsonb_build_object(
-            'date', to_char(days.day, 'YYYY-MM-DD'),
-            'completed', COUNT(a.attendance_log_id) FILTER (WHERE a.status='APPROVED'),
-            'open', COUNT(a.attendance_log_id) FILTER (WHERE a."timeOut" IS NULL AND a.status = 'PENDING'),
-            'hours', ROUND((COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'),0)::numeric / 60.0), 2)::float8,
-            'creditedMinutes', COALESCE(SUM(a."creditedMinutes") FILTER (WHERE a.status='APPROVED'), 0)::bigint
-        )
-        FROM days LEFT JOIN "AttendanceLog" a
-            ON a."shiftDate" >= days.day AND a."shiftDate" < days.day + 1
-            AND ($1::text IS NULL OR EXISTS (
-                SELECT 1 FROM "Batch" b WHERE b.batch_id=a."batchId" AND b.technical_staff_id=$1
-            ))
-        GROUP BY days.day ORDER BY days.day"#,
-    )
-    .bind(staff_scope)
-    .fetch_all(db)
-    .await
 }
 
 async fn batch_duty_progress(
@@ -549,7 +521,7 @@ async fn reports(
     if kind.as_deref() == Some("duty-hours") && !is_export {
         let staff_scope = admin_scope.then_some(auth.0.sub.as_str());
         let (daily_activity, batch_duty_progress) = tokio::try_join!(
-            daily_activity(&state.db, staff_scope),
+            super::daily_activity(&state.db, staff_scope),
             batch_duty_progress(&state.db, staff_scope, &q, date_from, date_to),
         )?;
         response["dailyActivity"] = json!(daily_activity);
