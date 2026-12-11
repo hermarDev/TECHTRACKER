@@ -315,3 +315,11 @@ additive integer `*Minutes` fields:
 - `PATCH /api/superadmin/escalations` accepts `APPROVED` and `DISMISSED` with a non-empty ruling note. Historical `UPHELD` cases remain available through `GET /api/superadmin/escalations?status=UPHELD`.
 - Approval of a case with a missing source Duty Shift returns `400` with `{"error":"Source record missing"}`. A documented rejection closes the case and notifies the Student.
 - Escalation Case ruling and Lab Inspection review receipts confirm committed writes, including their respective audit entries.
+
+## Performance & Bounded Payloads (Issue #51)
+
+- `GET /api/notifications`: accepts `category` (`ALL`, `ATTENDANCE`, `TASKS`, `INSPECTIONS`, `ESCALATION`, `SYSTEM`) filtered in SQL, accepts `pageSize=5`, and returns exact integer `totalPages`.
+- `GET /api/superadmin/escalations`: accepts `status=RESOLVED` (`APPROVED`, `UPHELD`, `DISMISSED`). `GET /api/superadmin/escalations/:id` returns `{ escalation, linkedRecord }` for the Technical Head.
+- `GET /api/messages`: inbox list returns the latest message (`rn = 1`) per conversation; `GET /api/messages?studentId=...` returns `{ conversation }` for direct conversation lookup.
+- `GET /api/inspections`: list rows return `itemCounts` (`{ total, functioning, maintenance, repair, photos }`) instead of full `items` arrays (`GET /api/inspections/:id` continues returning full `items`).
+- `GET /api/files/*key`: streams Evidence via `ReaderStream` with `ETag`, `Cache-Control: private, max-age=300`, and `304 Not Modified` support for `If-None-Match`.

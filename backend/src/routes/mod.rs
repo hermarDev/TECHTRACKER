@@ -15,10 +15,12 @@ mod uploads;
 mod attendance_duty_tests;
 #[cfg(test)]
 mod attendance_integrity_tests;
+#[cfg(test)]
+mod perf_streaming_tests;
 
 use crate::error::AppError;
 use crate::state::AppState;
-pub(crate) use crate::validation::{like_pattern, normalize_pagination};
+pub(crate) use crate::validation::{like_pattern, normalize_pagination, total_pages};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, StatusCode};

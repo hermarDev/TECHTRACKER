@@ -15,15 +15,15 @@ use sqlx::{QueryBuilder, Row};
 use uuid::Uuid;
 
 #[derive(Deserialize, Default)]
-struct InspQuery {
-    page: Option<i64>,
+pub(super) struct InspQuery {
+    pub(super) page: Option<i64>,
     #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
+    pub(super) page_size: Option<i64>,
     #[serde(rename = "roomId")]
-    room_id: Option<String>,
-    status: Option<String>,
-    flagged: Option<bool>,
-    search: Option<String>,
+    pub(super) room_id: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) flagged: Option<bool>,
+    pub(super) search: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -60,7 +60,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/inspections/:id/review", post(review))
 }
 
-async fn list(
+pub(super) async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<InspQuery>,
@@ -141,16 +141,26 @@ async fn list(
         .map(|r| r.try_get::<String, _>("inspectorId"))
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    let mut items_by_inspection: std::collections::HashMap<String, Vec<serde_json::Value>> =
+    let mut counts_by_inspection: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
-    for it in sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) ORDER BY inspection_item_id ASC")
-        .bind(&inspection_ids).fetch_all(&state.db).await?
+    for it in sqlx::query(
+        "SELECT \"inspectionId\",COUNT(*)::bigint AS total,COUNT(*) FILTER (WHERE condition::text='FUNCTIONING')::bigint AS functioning,COUNT(*) FILTER (WHERE condition::text='NEEDS_MAINTENANCE')::bigint AS maintenance,COUNT(*) FILTER (WHERE condition::text='NEEDS_REPAIR')::bigint AS repair,COUNT(*) FILTER (WHERE \"photoKey\" IS NOT NULL AND \"photoKey\"<>'')::bigint AS photos FROM \"InspectionItem\" WHERE \"inspectionId\" = ANY($1) GROUP BY \"inspectionId\"",
+    )
+    .bind(&inspection_ids)
+    .fetch_all(&state.db)
+    .await?
     {
         let inspection_id: String = it.try_get("inspectionId")?;
-        items_by_inspection
-            .entry(inspection_id)
-            .or_default()
-            .push(inspection_item_json(&it)?);
+        counts_by_inspection.insert(
+            inspection_id,
+            json!({
+                "total": it.try_get::<i64, _>("total")?,
+                "functioning": it.try_get::<i64, _>("functioning")?,
+                "maintenance": it.try_get::<i64, _>("maintenance")?,
+                "repair": it.try_get::<i64, _>("repair")?,
+                "photos": it.try_get::<i64, _>("photos")?,
+            }),
+        );
     }
     let mut rooms_by_id: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
@@ -196,7 +206,15 @@ async fn list(
         let iid: String = r.try_get("id")?;
         let room_id: String = r.try_get("roomId")?;
         let inspector_id: String = r.try_get("inspectorId")?;
-        let items_json = items_by_inspection.get(&iid).cloned().unwrap_or_default();
+        let item_counts = counts_by_inspection.get(&iid).cloned().unwrap_or_else(|| {
+            json!({
+                "total": 0,
+                "functioning": 0,
+                "maintenance": 0,
+                "repair": 0,
+                "photos": 0,
+            })
+        });
         let room_json = rooms_by_id.get(&room_id).cloned();
         let inspector_json = inspectors_by_id.get(&inspector_id).cloned();
         items.push(json!({
@@ -210,11 +228,11 @@ async fn list(
             "reviewedById": r.try_get::<Option<String>, _>("reviewedById")?,
             "reviewedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("reviewedAt")?.map(|d| d.to_rfc3339()),
             "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
-            "items": items_json,
+            "itemCounts": item_counts,
         }));
     }
     Ok(Json(
-        json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil() as i64}),
+        json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": super::total_pages(total, ps)}),
     ))
 }
 

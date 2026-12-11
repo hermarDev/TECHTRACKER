@@ -10,12 +10,28 @@ use serde_json::{json, Value};
 use sqlx::{QueryBuilder, Row};
 
 #[derive(Deserialize, Default)]
-struct NotifQuery {
-    page: Option<i64>,
+pub(super) struct NotifQuery {
+    pub(super) page: Option<i64>,
     #[serde(rename = "pageSize")]
-    page_size: Option<i64>,
+    pub(super) page_size: Option<i64>,
     #[serde(rename = "unreadOnly")]
-    unread_only: Option<bool>,
+    pub(super) unread_only: Option<bool>,
+    pub(super) category: Option<String>,
+}
+
+fn notification_category_types(category: Option<&str>) -> Result<Option<&'static [&'static str]>> {
+    match category.map(str::trim).filter(|c| !c.is_empty()) {
+        None => Ok(None),
+        Some(c) => match c.to_ascii_uppercase().as_str() {
+            "ALL" => Ok(None),
+            "ATTENDANCE" => Ok(Some(&["ATTENDANCE"])),
+            "TASKS" => Ok(Some(&["ASSIGNMENT", "TASK_REVIEW"])),
+            "INSPECTIONS" => Ok(Some(&["INSPECTION"])),
+            "ESCALATION" => Ok(Some(&["ESCALATION"])),
+            "SYSTEM" => Ok(Some(&["SYSTEM_ALERT"])),
+            _ => Err(AppError::BadRequest("Invalid notification category".into())),
+        },
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -43,50 +59,66 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/api/notifications", get(list).patch(mark_read))
 }
 
-async fn list(
+pub(super) async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<NotifQuery>,
 ) -> Result<Json<serde_json::Value>> {
     let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
     let unread_only = q.unread_only.unwrap_or(false);
+    let category_types = notification_category_types(q.category.as_deref())?;
+
     let mut rows_query = QueryBuilder::new(
         "SELECT notification_id AS id,\"userId\",type::text,title,body,link,\"isRead\",\"createdAt\"::timestamptz FROM \"Notification\" WHERE \"userId\"=",
     );
     rows_query.push_bind(&auth.0.sub);
-    let mut count_query =
-        QueryBuilder::new("SELECT COUNT(*) as c FROM \"Notification\" WHERE \"userId\"=");
-    count_query.push_bind(&auth.0.sub);
     if unread_only {
         rows_query.push(" AND \"isRead\"=false");
-        count_query.push(" AND \"isRead\"=false");
     }
-    let rows = rows_query
+    if let Some(types) = category_types {
+        let type_list: Vec<&str> = types.to_vec();
+        rows_query.push(" AND type::text = ANY(").push_bind(type_list).push(")");
+    }
+    rows_query
         .push(" ORDER BY \"createdAt\" DESC LIMIT ")
         .push_bind(ps)
         .push(" OFFSET ")
-        .push_bind(skip)
-        .build()
-        .fetch_all(&state.db)
-        .await?;
-    let total: i64 = count_query
-        .build()
-        .fetch_one(&state.db)
-        .await?
-        .try_get("c")?;
-    let unread: i64 = sqlx::query(
-        "SELECT COUNT(*) as c FROM \"Notification\" WHERE \"userId\"=$1 AND \"isRead\"=false",
-    )
-    .bind(&auth.0.sub)
-    .fetch_one(&state.db)
-    .await?
-    .try_get("c")?;
+        .push_bind(skip);
+
+    let mut counts_query = QueryBuilder::new("SELECT ");
+    if unread_only && category_types.is_none() {
+        counts_query.push("COUNT(*) AS total, COUNT(*) AS unread FROM \"Notification\" WHERE \"userId\"=");
+        counts_query.push_bind(&auth.0.sub);
+        counts_query.push(" AND \"isRead\"=false");
+    } else {
+        counts_query.push("COUNT(*) FILTER (WHERE TRUE");
+        if unread_only {
+            counts_query.push(" AND \"isRead\"=false");
+        }
+        if let Some(types) = category_types {
+            let type_list: Vec<&str> = types.to_vec();
+            counts_query
+                .push(" AND type::text = ANY(")
+                .push_bind(type_list)
+                .push(")");
+        }
+        counts_query.push(") AS total, COUNT(*) FILTER (WHERE \"isRead\"=false) AS unread FROM \"Notification\" WHERE \"userId\"=");
+        counts_query.push_bind(&auth.0.sub);
+    }
+
+    let (rows, counts_row) = tokio::try_join!(
+        rows_query.build().fetch_all(&state.db),
+        counts_query.build().fetch_one(&state.db),
+    )?;
+    let total: i64 = counts_row.try_get("total")?;
+    let unread: i64 = counts_row.try_get("unread")?;
+    let total_pages = super::total_pages(total, ps);
     let items = rows
         .iter()
         .map(notification_row_json)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Json(
-        json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": (total as f64 / ps as f64).ceil(), "unread": unread}),
+        json!({"data": items, "page": page, "pageSize": ps, "total": total, "totalPages": total_pages, "unread": unread}),
     ))
 }
 

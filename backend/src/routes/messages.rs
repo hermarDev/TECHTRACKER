@@ -50,13 +50,15 @@ struct MessageInput {
 }
 
 #[derive(Deserialize, Default)]
-struct MsgQuery {
-    page: Option<String>,
+pub(super) struct MsgQuery {
+    pub(super) page: Option<String>,
     #[serde(rename = "pageSize")]
-    page_size: Option<String>,
+    pub(super) page_size: Option<String>,
     #[serde(rename = "conversationId")]
-    conversation_id: Option<String>,
-    before: Option<String>,
+    pub(super) conversation_id: Option<String>,
+    #[serde(rename = "studentId")]
+    pub(super) student_id: Option<String>,
+    pub(super) before: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -108,7 +110,7 @@ async fn contacts(
     Ok(Json(json!({ "contacts": contacts })))
 }
 
-async fn list(
+pub(super) async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<MsgQuery>,
@@ -116,6 +118,24 @@ async fn list(
     let _scope = auth.scope()?;
     if let Some(conversation_id) = q.conversation_id.as_deref() {
         return list_history(&state, &auth.0.sub, conversation_id, &q).await;
+    }
+    if let Some(student_id) = q.student_id.as_deref().map(str::trim) {
+        if student_id.is_empty() {
+            return Err(AppError::BadRequest("Invalid studentId".into()));
+        }
+        let query = format!(
+            "SELECT c.conversation_id AS id FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$1 WHERE c.type::text='DIRECT' AND {CONVERSATION_ACCESS_PREDICATE} AND EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=$2) AND (SELECT COUNT(*) FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id)=2 ORDER BY c.\"updatedAt\" DESC, c.conversation_id ASC LIMIT 1"
+        );
+        let conv_id: Option<String> = sqlx::query_scalar(&query)
+            .bind(&auth.0.sub)
+            .bind(student_id)
+            .fetch_optional(&state.db)
+            .await?;
+        let conversation = match conv_id {
+            Some(cid) => Some(conversation_with_members(&state, &cid, true, true).await?),
+            None => None,
+        };
+        return Ok(Json(json!({ "conversation": conversation })));
     }
     let page = q
         .page
@@ -171,7 +191,7 @@ async fn list(
     }
     let mut messages_by_conv: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for m in sqlx::query("SELECT message_id AS id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn <= 50 ORDER BY \"conversationId\", \"createdAt\" DESC")
+    for m in sqlx::query("SELECT message_id AS id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\"::timestamptz FROM (SELECT message_id,\"conversationId\",\"senderId\",body,\"attachmentKey\",\"attachmentName\",\"attachmentMime\",\"attachmentSize\",\"createdAt\", ROW_NUMBER() OVER (PARTITION BY \"conversationId\" ORDER BY \"createdAt\" DESC) AS rn FROM \"Message\" WHERE \"conversationId\" = ANY($1)) ranked WHERE rn = 1 ORDER BY \"conversationId\", \"createdAt\" DESC")
         .bind(&conv_ids).fetch_all(&state.db).await?
     {
         let cid: String = m.try_get("conversationId")?;

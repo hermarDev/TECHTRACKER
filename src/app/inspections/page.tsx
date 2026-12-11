@@ -13,7 +13,7 @@ import { formatMandaueDateTime } from "@/lib/time";
 import { DataTablePagination } from "@/components/shell/DataTablePagination";
 import { ResponsiveTable, type ResponsiveTableColumn } from "@/components/shell/ResponsiveTable";
 import { InspectionDetailSheet } from "@/components/inspections/InspectionDetailSheet";
-import { summarizeInspectionFindings } from "@/components/inspections/types";
+import { summarizeInspectionFindings, type InspectionItemCounts } from "@/components/inspections/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,11 +37,11 @@ type InspectionRow = {
   summaryNote: string | null;
   room: { name: string; building: string };
   inspector: { fullName: string };
-  items: { condition: string; remarks: string | null; photoKey: string | null }[];
+  itemCounts: InspectionItemCounts;
 };
 
 function withPhotoCount(rows: InspectionRow[]): number {
-  return rows.filter((row) => row.items.some((i) => Boolean(i.photoKey))).length;
+  return rows.filter((row) => row.itemCounts.photos > 0).length;
 }
 
 function InspectionsContent() {
@@ -375,7 +375,7 @@ function InspectionsContent() {
                     key: "units",
                     header: "Findings",
                     render: (row) => {
-                      const summary = summarizeInspectionFindings(row.items);
+                      const summary = summarizeInspectionFindings(row.itemCounts);
                       const hasNote = Boolean(row.summaryNote && row.summaryNote.trim().length > 0);
                       return (
                         <div className="space-y-1">

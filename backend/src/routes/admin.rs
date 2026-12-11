@@ -1427,14 +1427,20 @@ async fn batches_create(
             .bind(&batch_id).bind(name).bind(section).bind(academic_year).bind(is_active).bind(technical_staff_id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO \"Schedule\" (schedule_id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\",\"isActive\",\"createdAt\") VALUES ($1,$2,$3,$4,$5,$6,true,NOW())")
             .bind(uuid::Uuid::new_v4().to_string()).bind(&batch_id).bind(label).bind(start_time).bind(end_time).bind(grace_minutes).execute(&mut *tx).await?;
-        if let Some(students) = students {
-            let required_hours: f64 = if students.is_empty() {
-                100.0
-            } else {
-                crate::policy::SystemPolicy::load_conn(&mut tx)
-                    .await?
-                    .required_pre_ojt_hours
-            };
+        if let Some(students) = students.filter(|s| !s.is_empty()) {
+            struct ValidatedBatchStudent<'a> {
+                email: String,
+                student_id_no: &'a str,
+                full_name: &'a str,
+                program: Option<&'a str>,
+                section: Option<&'a str>,
+            }
+            let required_hours = crate::policy::SystemPolicy::load_conn(&mut tx)
+                .await?
+                .required_pre_ojt_hours;
+            let mut validated = Vec::with_capacity(students.len());
+            let mut seen_emails = std::collections::HashSet::with_capacity(students.len());
+            let mut seen_student_ids = std::collections::HashSet::with_capacity(students.len());
             for student in students {
                 let email = student
                     .get("email")
@@ -1462,66 +1468,165 @@ async fn batches_create(
                         return Err(AppError::BadRequest("Invalid student.".into()));
                     }
                 }
-                let existing = sqlx::query(
-                    "SELECT u.user_id AS id, u.role::text AS role, b.technical_staff_id AS staff_id FROM \"User\" u LEFT JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.email=$1",
-                )
-                .bind(&email)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let existing_id = if let Some(existing) = existing.as_ref() {
-                    let id: String = existing.try_get("id")?;
-                    let role: String = existing.try_get("role")?;
-                    let staff_id: Option<String> = existing.try_get("staff_id")?;
+                if !seen_emails.insert(email.clone()) {
+                    return Err(AppError::Conflict(
+                        "Duplicate email in batch students.".into(),
+                    ));
+                }
+                if !seen_student_ids.insert(student_id_no.to_string()) {
+                    return Err(AppError::Conflict(
+                        "This student ID number is already registered.".into(),
+                    ));
+                }
+                validated.push(ValidatedBatchStudent {
+                    email,
+                    student_id_no,
+                    full_name: full_name.trim(),
+                    program: student.get("program").and_then(serde_json::Value::as_str),
+                    section: student.get("section").and_then(serde_json::Value::as_str),
+                });
+            }
+
+            let emails: Vec<String> = validated.iter().map(|s| s.email.clone()).collect();
+            let student_id_nos: Vec<&str> = validated.iter().map(|s| s.student_id_no).collect();
+
+            let mut existing_by_email: std::collections::HashMap<
+                String,
+                (String, String, Option<String>),
+            > = std::collections::HashMap::new();
+            for row in sqlx::query(
+                "SELECT u.email, u.user_id AS id, u.role::text AS role, b.technical_staff_id AS staff_id FROM \"User\" u LEFT JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.email = ANY($1)",
+            )
+            .bind(&emails)
+            .fetch_all(&mut *tx)
+            .await?
+            {
+                let email: String = row.try_get("email")?;
+                existing_by_email.insert(
+                    email,
+                    (
+                        row.try_get("id")?,
+                        row.try_get("role")?,
+                        row.try_get("staff_id")?,
+                    ),
+                );
+            }
+
+            let mut owner_by_student_id: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for row in sqlx::query(
+                "SELECT user_id AS id, \"studentIdNo\" FROM \"User\" WHERE \"studentIdNo\" = ANY($1)",
+            )
+            .bind(&student_id_nos)
+            .fetch_all(&mut *tx)
+            .await?
+            {
+                let id: String = row.try_get("id")?;
+                let sid: String = row.try_get("studentIdNo")?;
+                owner_by_student_id.insert(sid, id);
+            }
+
+            let mut existing_ids = Vec::new();
+            let mut new_ids = Vec::new();
+            let mut new_emails = Vec::new();
+            let mut new_names = Vec::new();
+            let mut new_student_id_nos = Vec::new();
+            let mut new_programs: Vec<Option<&str>> = Vec::new();
+            let mut new_sections: Vec<Option<&str>> = Vec::new();
+            let mut new_verify_hashes = Vec::new();
+            let mut prt_ids = Vec::new();
+            let mut prt_hashes = Vec::new();
+            let mut outbox_ids = Vec::new();
+            let mut outbox_bodies = Vec::new();
+            let app_url = state.config.app_url.trim_end_matches('/');
+
+            for s in validated {
+                let existing_id = if let Some((id, role, staff_id)) = existing_by_email.get(&s.email)
+                {
                     if role != "STUDENT" {
                         return Err(AppError::Forbidden);
                     }
-                    if auth.0.role == "ADMIN"
+                    if scope.role == crate::scope::Role::Admin
                         && staff_id.is_some()
-                        && staff_id.as_deref() != Some(auth.0.sub.as_str())
+                        && staff_id.as_deref() != Some(scope.user_id)
                     {
                         return Err(AppError::Forbidden);
                     }
-                    Some(id)
+                    Some(id.clone())
                 } else {
                     None
                 };
-                let student_id_owner: Option<String> = sqlx::query_scalar(
-                    "SELECT user_id AS id FROM \"User\" WHERE \"studentIdNo\"=$1",
-                )
-                .bind(student_id_no)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if student_id_owner
-                    .as_deref()
-                    .is_some_and(|owner_id| existing_id.as_deref() != Some(owner_id))
+                if owner_by_student_id
+                    .get(s.student_id_no)
+                    .is_some_and(|owner_id| existing_id.as_deref() != Some(owner_id.as_str()))
                 {
                     return Err(AppError::Conflict(
                         "This student ID number is already registered.".into(),
                     ));
                 }
                 if let Some(id) = existing_id {
-                    sqlx::query(
-                        "UPDATE \"User\" SET \"batchId\"=$1,\"updatedAt\"=NOW() WHERE user_id=$2",
-                    )
-                    .bind(&batch_id)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                    existing_ids.push(id);
                 } else {
                     let (raw_token, hash_token) = crate::auth::create_opaque_token();
+                    let (raw_reset, reset_hash) = crate::auth::create_opaque_token();
                     let student_id = uuid::Uuid::new_v4().to_string();
-                    sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"verificationToken\",\"verificationSentAt\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,'',$3,'STUDENT','PENDING_VERIFICATION',$4,$5,$6,$7,$8,$9,NOW(),NOW(),NOW())")
-                        .bind(&student_id).bind(&email).bind(full_name.trim()).bind(student_id_no).bind(student.get("program").and_then(serde_json::Value::as_str)).bind(student.get("section").and_then(serde_json::Value::as_str)).bind(&batch_id).bind(required_hours).bind(hash_token).execute(&mut *tx).await?;
-                    crate::import::queue_student_setup(
-                        &mut tx,
-                        &state.config.app_url,
-                        &student_id,
-                        &email,
-                        full_name.trim(),
-                        &raw_token,
-                    )
-                    .await?;
+                    new_ids.push(student_id);
+                    new_emails.push(s.email.clone());
+                    new_names.push(s.full_name.to_string());
+                    new_student_id_nos.push(s.student_id_no.to_string());
+                    new_programs.push(s.program);
+                    new_sections.push(s.section);
+                    new_verify_hashes.push(hash_token);
+                    prt_ids.push(uuid::Uuid::new_v4().to_string());
+                    prt_hashes.push(reset_hash);
+                    outbox_ids.push(uuid::Uuid::new_v4().to_string());
+                    outbox_bodies.push(format!(
+                        "Hello {},\n\nVerify: {app_url}/api/auth/verify?token={raw_token}\n\nSet your password within 24 hours: {app_url}/reset-password?token={raw_reset}\n",
+                        s.full_name
+                    ));
                 }
+            }
+
+            if !existing_ids.is_empty() {
+                sqlx::query(
+                    "UPDATE \"User\" SET \"batchId\"=$1,\"updatedAt\"=NOW() WHERE user_id = ANY($2)",
+                )
+                .bind(&batch_id)
+                .bind(&existing_ids)
+                .execute(&mut *tx)
+                .await?;
+            }
+            if !new_ids.is_empty() {
+                sqlx::query(
+                    "INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"studentIdNo\",program,section,\"batchId\",\"requiredHours\",\"verificationToken\",\"verificationSentAt\",\"createdAt\",\"updatedAt\") SELECT id,email,'',full_name,'STUDENT','PENDING_VERIFICATION',student_id_no,program,section,$1,$2,verify_hash,NOW(),NOW(),NOW() FROM UNNEST($3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::text[]) AS t(id,email,full_name,student_id_no,program,section,verify_hash)",
+                )
+                .bind(&batch_id)
+                .bind(required_hours)
+                .bind(&new_ids)
+                .bind(&new_emails)
+                .bind(&new_names)
+                .bind(&new_student_id_nos)
+                .bind(&new_programs)
+                .bind(&new_sections)
+                .bind(&new_verify_hashes)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO \"PasswordResetToken\" (prt_id,\"userId\",\"tokenHash\",\"expiresAt\", \"createdAt\") SELECT prt_id,user_id,token_hash,NOW() + interval '24 hours',NOW() FROM UNNEST($1::text[],$2::text[],$3::text[]) AS t(prt_id,user_id,token_hash)",
+                )
+                .bind(&prt_ids)
+                .bind(&new_ids)
+                .bind(&prt_hashes)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO \"EmailOutbox\" (email_outbox_id,\"toEmail\",subject,body,category,\"createdAt\") SELECT outbox_id,to_email,'TechTracker — Verify Your Student Account',body,'VERIFICATION',NOW() FROM UNNEST($1::text[],$2::text[],$3::text[]) AS t(outbox_id,to_email,body)",
+                )
+                .bind(&outbox_ids)
+                .bind(&new_emails)
+                .bind(&outbox_bodies)
+                .execute(&mut *tx)
+                .await?;
             }
         }
         tx.commit().await?;

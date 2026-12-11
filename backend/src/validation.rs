@@ -61,9 +61,17 @@ pub(crate) fn like_pattern(value: &str) -> String {
 pub(crate) fn normalize_pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let mut ps = page_size.unwrap_or(15);
-    if ![15, 25, 50].contains(&ps) {
+    if ![5, 15, 25, 50].contains(&ps) {
         ps = 15;
     }
     let skip = (page - 1) * ps;
     (page, ps, skip)
+}
+
+pub(crate) fn total_pages(total: i64, page_size: i64) -> i64 {
+    if total <= 0 || page_size <= 0 {
+        0
+    } else {
+        (total + page_size - 1) / page_size
+    }
 }
