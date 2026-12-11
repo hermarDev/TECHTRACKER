@@ -474,7 +474,7 @@ describe("A12 inspection unit scope", () => {
       data: { name: `A12-A ${RUN}`, building: "A12", assignedStudentId: student.id },
     });
     const roomB = await prisma.labRoom.create({
-      data: { name: `A12-B ${RUN}`, building: "A12", assignedStudentId: student.id },
+      data: { name: `A12-B ${RUN}`, building: "A12", isActive: false },
     });
     const unitB = await prisma.computerUnit.create({
       data: { roomId: roomB.id, unitCode: `A12-${RUN}` },
@@ -491,7 +491,10 @@ describe("A12 inspection unit scope", () => {
       },
       cookie
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(409);
+    expect(await jsonOf(res)).toMatchObject({
+      rosterChanges: [{ unitId: unitB.id, unitCode: null, kind: "extra" }],
+    });
   });
 });
 

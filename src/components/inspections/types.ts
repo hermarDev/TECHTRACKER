@@ -35,6 +35,16 @@ export type InspectionDraft = {
   updatedAt?: number;
 };
 
+export type RosterChange = {
+  unitId: string;
+  unitCode: string | null;
+  kind: "missing" | "extra" | "duplicate";
+};
+
+export function getBulkFunctioningCandidates(units: RoomUnit[], items: InspectionDraft["items"]) {
+  return units.filter((unit) => unit.condition === "FUNCTIONING" && !items[unit.id]?.reviewed);
+}
+
 export type UnitFilter = "ALL" | "UNREVIEWED" | "FLAGGED" | "INCOMPLETE";
 
 export type UndoEntry = {
@@ -48,7 +58,6 @@ export const ACCEPTED_UPLOAD_MIMES = [
   "image/jpeg",
   "image/png",
   "image/webp",
-  "application/pdf",
 ] as const;
 
 export const COMMON_DEFECT_REMARKS = [

@@ -276,7 +276,12 @@ describe("Domain C — POST /api/inspections (defect remarks required)", () => {
   const baseItems = (roomId: string, unitId: string, condition: string, remarks?: string) => ({
     roomId,
     summaryNote: "Weekly lab audit",
-    items: [{ unitId, condition, remarks, photoKey: null }],
+    items: (roomId === roomLab1Id ? roomLab1UnitIds : [unitId]).map((id) => ({
+      unitId: id,
+      condition: id === unitId ? condition : "FUNCTIONING",
+      remarks: id === unitId ? remarks : null,
+      photoKey: null,
+    })),
   });
   it("returns 400 when NEEDS_MAINTENANCE item lacks remarks", async () => {
     await authAs("ADMIN", adminId);
@@ -362,6 +367,80 @@ describe("Domain C — POST /api/inspections (defect remarks required)", () => {
   });
 });
 
+describe("Lab Inspection submission contract", () => {
+  it("lists missing, extra, and duplicate units in a single conflict", async () => {
+    await authAs("ADMIN", adminId);
+    const units = await prisma.computerUnit.findMany({ where: { roomId: roomLab1Id } });
+    const [missing, duplicate, ...remaining] = units;
+    const extra = await prisma.computerUnit.findUniqueOrThrow({ where: { id: roomLab2UnitIds } });
+    const response = await requestRust("/api/inspections", "POST", {
+      roomId: roomLab1Id,
+      items: [duplicate, duplicate, extra, ...remaining].map(({ id }) => ({
+        unitId: id, condition: "FUNCTIONING",
+      })),
+    });
+    expect(response.status).toBe(409);
+    expect((await response.json()).rosterChanges).toEqual(expect.arrayContaining([
+      { unitId: missing.id, unitCode: missing.unitCode, kind: "missing" },
+      { unitId: extra.id, unitCode: extra.unitCode, kind: "extra" },
+      { unitId: duplicate.id, unitCode: duplicate.unitCode, kind: "duplicate" },
+    ]));
+    const empty = await requestRust("/api/inspections", "POST", { roomId: roomLab1Id, items: [] });
+    expect(empty.status).toBe(409);
+    expect((await empty.json()).rosterChanges).toHaveLength(units.length);
+  });
+
+  it("returns one inspection for concurrent submissions with the same retry ID", async () => {
+    await authAs("ADMIN", adminId);
+    const body = {
+      roomId: roomLab1Id,
+      retryId: crypto.randomUUID(),
+      items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })),
+    };
+    const responses = await Promise.all([
+      requestRust("/api/inspections", "POST", body),
+      requestRust("/api/inspections", "POST", body),
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 201]);
+    const [first, second] = await Promise.all(responses.map((response) => response.json()));
+    expect(second.inspection).toEqual(first.inspection);
+    const retry = await requestRust("/api/inspections", "POST", { ...body, items: [] });
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).inspection.id).toBe(first.inspection.id);
+  });
+
+  it("only accepts existing image Evidence owned by the inspector", async () => {
+    await authAs("ADMIN", adminId);
+    async function upload(file: File) {
+      const form = new FormData();
+      form.set("file", file);
+      const res = await fetch(`${BACKEND_URL}/api/uploads`, {
+        method: "POST", headers: { cookie: sessionCookie }, body: form,
+      });
+      expect(res.ok).toBe(true);
+      return (await res.json()).file.key as string;
+    }
+
+    const pdfKey = await upload(new File(["%PDF-1.4\n%%EOF"], "document.pdf", { type: "application/pdf" }));
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const pngKey = await upload(new File([pngBytes], "evidence.png", { type: "image/png" }));
+    for (const [key, status] of [
+      [`uploads/${adminId}/missing.png`, 400], [pdfKey, 400], [pngKey, 201],
+    ] as const) {
+      const res = await requestRust("/api/inspections", "POST", {
+        roomId: roomLab1Id,
+        items: roomLab1UnitIds.map((unitId, index) => ({
+          unitId, condition: "FUNCTIONING", photoKey: index === 0 ? key : null,
+        })),
+      });
+      expect(res.status).toBe(status);
+    }
+  });
+});
+
 describe("Domain C — GET /api/inspections (pagination)", () => {
   beforeAll(async () => {
     await authAs("ADMIN", adminId);
@@ -373,7 +452,7 @@ describe("Domain C — GET /api/inspections (pagination)", () => {
         body: JSON.stringify({
           roomId: roomLab1Id,
           summaryNote: `batch seed ${i}`,
-          items: [{ unitId: roomLab1UnitIds[i % roomLab1UnitIds.length], condition: "FUNCTIONING", remarks: null, photoKey: null }],
+          items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })),
         }),
       });
       await POST(req as any);
@@ -411,7 +490,7 @@ describe("Domain C — POST /api/inspections/[id]/review (Admin marks REVIEWED)"
     const createReq = new Request("http://localhost/api/inspections", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ roomId: roomLab1Id, items: [{ unitId: roomLab1UnitIds[0], condition: "FUNCTIONING", remarks: null, photoKey: null }] }),
+      body: JSON.stringify({ roomId: roomLab1Id, items: roomLab1UnitIds.map((unitId) => ({ unitId, condition: "FUNCTIONING" })) }),
     });
     await create(createReq as any);
     const created = jsonBody(mockJson.mock.lastCall);

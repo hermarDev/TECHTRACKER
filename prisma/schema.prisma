@@ -307,7 +307,10 @@ model Inspection {
   reviewedAt   DateTime?
   createdAt    DateTime         @default(now())
 
+  retryId      String?
   items        InspectionItem[]
+
+  @@unique([roomId, inspectorId, retryId])
 }
 
 model InspectionItem {

@@ -4,6 +4,7 @@ import {
   type RoomUnit,
   computeChecklistCounts,
   createEmptyDraftItem,
+  getBulkFunctioningCandidates,
   getDraftStorageKey,
   getUnitStatusLabel,
   isUnitFlagged,
@@ -20,6 +21,12 @@ describe("Lab Audit workflow helpers", () => {
     { id: "u3", unitCode: "LAB1-WS-03", condition: "FUNCTIONING" },
     { id: "u4", unitCode: "LAB1-WS-04", condition: "NEEDS_REPAIR" },
   ];
+
+  it("previews only unreviewed units whose current condition is Functioning", () => {
+    const reviewed = { condition: "NEEDS_REPAIR", remarks: "Dead monitor", reviewed: true } as const;
+    expect(getBulkFunctioningCandidates(units, { u1: reviewed }).map((unit) => unit.id))
+      .toEqual(["u3"]);
+  });
 
   it("never treats unreviewed units as confirmed functioning", () => {
     const empty = createEmptyDraftItem();

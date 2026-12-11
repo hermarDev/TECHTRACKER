@@ -1,5 +1,6 @@
 use crate::audit::write_audit_log;
 use crate::error::{AppError, Result};
+use crate::lab_inspections::{self, CreateInput, Submission};
 use crate::middleware::AuthUser;
 use crate::state::AppState;
 use axum::body::Body;
@@ -12,7 +13,6 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{QueryBuilder, Row};
-use uuid::Uuid;
 
 #[derive(Deserialize, Default)]
 struct InspQuery {
@@ -29,25 +29,6 @@ struct InspQuery {
 #[derive(Deserialize, Default)]
 struct ExportQuery {
     format: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ItemInput {
-    #[serde(rename = "unitId")]
-    unit_id: String,
-    condition: String,
-    remarks: Option<String>,
-    #[serde(rename = "photoKey")]
-    photo_key: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct InspCreateInput {
-    #[serde(rename = "roomId")]
-    room_id: String,
-    #[serde(rename = "summaryNote")]
-    summary_note: Option<String>,
-    items: Vec<ItemInput>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -223,160 +204,46 @@ async fn create(
     auth: AuthUser,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response> {
-    let input: InspCreateInput =
+    let input: CreateInput =
         serde_json::from_value(body).map_err(|_| AppError::BadRequest("Invalid input".into()))?;
-    if input.items.is_empty() {
-        return Err(AppError::BadRequest(
-            "At least one unit item is required".into(),
-        ));
+    match lab_inspections::submit(&state.db, &state.storage, &auth.scope()?, input).await? {
+        Submission::Created(id) => inspection_receipt(&state.db, &id, StatusCode::CREATED).await,
+        Submission::Replayed(id) => inspection_receipt(&state.db, &id, StatusCode::OK).await,
+        Submission::RosterChanged {
+            changes,
+            room_units,
+        } => Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Room units changed. Review the affected units before submitting.",
+                "rosterChanges": changes,
+                "roomUnits": room_units,
+            })),
+        )
+            .into_response()),
     }
-    for item in &input.items {
-        if !["FUNCTIONING", "NEEDS_MAINTENANCE", "NEEDS_REPAIR"].contains(&item.condition.as_str())
-        {
-            return Err(AppError::BadRequest("Invalid unit condition".into()));
-        }
-    }
-    // room
-    let room = sqlx::query(
-        "SELECT lab_room_id AS id,\"assignedAdminId\",\"assignedStudentId\",\"isActive\" FROM \"LabRoom\" WHERE lab_room_id=$1",
-    )
-    .bind(&input.room_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound)?;
-    let scope = auth.scope()?;
-    let assigned_admin: Option<String> = room.try_get("assignedAdminId")?;
-    let assigned_student: Option<String> = room.try_get("assignedStudentId")?;
-    let is_active: bool = room.try_get("isActive")?;
-    let allow_open = if scope.role == crate::scope::Role::Student {
-        crate::policy::SystemPolicy::load(&state.db)
-            .await?
-            .allow_open_lab_inspections
-    } else {
-        true
-    };
-    if !scope.can_inspect_room(
-        assigned_admin.as_deref(),
-        assigned_student.as_deref(),
-        is_active,
-        allow_open,
-    ) {
-        return Err(AppError::Forbidden);
-    }
-    // Every unit must belong to the room being inspected.
-    let unit_ids: Vec<String> = input.items.iter().map(|it| it.unit_id.clone()).collect();
-    let matched_units =
-        sqlx::query("SELECT computer_unit_id AS id FROM \"ComputerUnit\" WHERE \"roomId\"=$1 AND computer_unit_id = ANY($2)")
-            .bind(&input.room_id)
-            .bind(&unit_ids)
-            .fetch_all(&state.db)
-            .await?;
-    if matched_units.len() != unit_ids.len() {
-        return Err(AppError::BadRequest(
-            "Unit does not belong to this room".into(),
-        ));
-    }
-    // A photo key must be an upload owned by the caller, not another user's file.
-    for it in &input.items {
-        if let Some(key) = &it.photo_key {
-            if !crate::storage::EvidenceStorage::owns_user_upload(&auth.0.sub, key) {
-                return Err(AppError::BadRequest("Photo key is not yours.".into()));
-            }
-        }
-    }
-    // mandatory remarks check
-    for it in &input.items {
-        if (it.condition == "NEEDS_MAINTENANCE" || it.condition == "NEEDS_REPAIR")
-            && it
-                .remarks
-                .as_ref()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true)
-        {
-            return Err(AppError::BadRequest(
-                "Defect remarks are required for units flagged NEEDS_MAINTENANCE or NEEDS_REPAIR"
-                    .into(),
-            ));
-        }
-    }
-    let iid = Uuid::new_v4().to_string();
-    let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO \"Inspection\" (inspection_id,\"roomId\",\"inspectorId\",status,\"summaryNote\",\"createdAt\") VALUES ($1,$2,$3,'SUBMITTED',$4,NOW())")
-        .bind(&iid).bind(&input.room_id).bind(&auth.0.sub).bind(input.summary_note.as_deref()).execute(&mut *tx).await?;
-    let item_ids: Vec<String> = input
-        .items
-        .iter()
-        .map(|_| Uuid::new_v4().to_string())
-        .collect();
-    let conditions: Vec<String> = input
-        .items
-        .iter()
-        .map(|item| item.condition.clone())
-        .collect();
-    let remarks: Vec<Option<String>> = input
-        .items
-        .iter()
-        .map(|item| item.remarks.clone())
-        .collect();
-    let photo_keys: Vec<Option<String>> = input
-        .items
-        .iter()
-        .map(|item| item.photo_key.clone())
-        .collect();
-    sqlx::query(
-        "INSERT INTO \"InspectionItem\" (inspection_item_id,\"inspectionId\",\"unitId\",condition,remarks,\"photoKey\") \
-         SELECT new_items.id,$6,new_items.unit_id,new_items.condition::\"UnitCondition\",new_items.remarks,new_items.photo_key \
-         FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) \
-         AS new_items(id,unit_id,condition,remarks,photo_key)",
-    )
-    .bind(&item_ids)
-    .bind(&unit_ids)
-    .bind(&conditions)
-    .bind(&remarks)
-    .bind(&photo_keys)
-    .bind(&iid)
-    .execute(&mut *tx)
-    .await?;
-    let updated_units = sqlx::query(
-        "UPDATE \"ComputerUnit\" AS u SET condition=unit_updates.condition::\"UnitCondition\", \"lastInspectedAt\"=NOW() \
-         FROM UNNEST($1::text[],$2::text[]) AS unit_updates(id,condition) \
-         WHERE u.computer_unit_id=unit_updates.id AND u.\"roomId\"=$3",
-    )
-    .bind(&unit_ids)
-    .bind(&conditions)
-    .bind(&input.room_id)
-    .execute(&mut *tx)
-    .await?;
-    if updated_units.rows_affected() != unit_ids.len() as u64 {
-        return Err(AppError::Conflict(
-            "Room units changed while submitting the inspection.".into(),
-        ));
-    }
-    crate::audit::write_audit_log_tx(
-        &mut tx,
-        Some(&auth.0.sub),
-        "INSPECTION_SUBMITTED",
-        "Inspection",
-        &iid,
-        json!({"roomId": input.room_id, "itemCount": input.items.len()}),
-    ).await?;
-    tx.commit().await?;
-    // fetch created
-    let insp = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(&iid).fetch_one(&state.db).await?;
-    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(&iid).fetch_all(&state.db).await?;
+}
+
+async fn inspection_receipt(db: &sqlx::PgPool, iid: &str, status: StatusCode) -> Result<Response> {
+    let insp = sqlx::query("SELECT inspection_id AS id,\"roomId\",\"inspectorId\",status::text,\"summaryNote\",\"createdAt\"::timestamptz FROM \"Inspection\" WHERE inspection_id=$1").bind(iid).fetch_one(db).await?;
+    let items = sqlx::query("SELECT inspection_item_id AS id,\"inspectionId\",\"unitId\",condition::text,remarks,\"photoKey\" FROM \"InspectionItem\" WHERE \"inspectionId\"=$1 ORDER BY inspection_item_id ASC").bind(iid).fetch_all(db).await?;
     let items_json = items
         .iter()
         .map(inspection_item_json)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok((StatusCode::CREATED, Json(json!({"inspection": {
-        "id": insp.try_get::<String, _>("id")?,
-        "roomId": insp.try_get::<String, _>("roomId")?,
-        "inspectorId": insp.try_get::<String, _>("inspectorId")?,
-        "status": insp.try_get::<String, _>("status")?,
-        "summaryNote": insp.try_get::<Option<String>, _>("summaryNote")?,
-        "createdAt": insp.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
-        "items": items_json,
-    }}))).into_response())
+    Ok((
+        status,
+        Json(json!({"inspection": {
+            "id": insp.try_get::<String, _>("id")?,
+            "roomId": insp.try_get::<String, _>("roomId")?,
+            "inspectorId": insp.try_get::<String, _>("inspectorId")?,
+            "status": insp.try_get::<String, _>("status")?,
+            "summaryNote": insp.try_get::<Option<String>, _>("summaryNote")?,
+            "createdAt": insp.try_get::<chrono::DateTime<Utc>, _>("createdAt")?.to_rfc3339(),
+            "items": items_json,
+        }})),
+    )
+        .into_response())
 }
 
 fn inspection_item_json(

@@ -300,3 +300,17 @@ additive integer `*Minutes` fields:
 - `PATCH /api/superadmin/escalations` accepts `APPROVED` and `DISMISSED` with a non-empty ruling note. Historical `UPHELD` cases remain available through `GET /api/superadmin/escalations?status=UPHELD`.
 - Approval of a case with a missing source Duty Shift returns `400` with `{"error":"Source record missing"}`. A documented rejection closes the case and notifies the Student.
 - Escalation Case ruling and Lab Inspection review receipts confirm committed writes, including their respective audit entries.
+
+## Lab Inspection submission (`POST /api/inspections`)
+
+- Submit each current room unit exactly once. A mismatch returns `409` with
+  `error`, `rosterChanges` (entries with `unitId`, nullable `unitCode`, and
+  `kind` of `missing`, `extra`, or `duplicate`), and `roomUnits` (the current
+  roster, with `id`, `unitCode`, and `condition`). Deleted, unknown, and
+  out-of-scope unit IDs return a null code.
+- The optional client-generated `retryId` is scoped to the inspector and room.
+  Keep it stable for a draft. The initial committed submission returns `201`.
+  A replay returns `200` with the existing `inspection` and performs no writes.
+- A supplied `photoKey` must refer to existing JPEG, PNG, or WebP Evidence
+  uploaded by the inspector. The API rejects missing or invalid Evidence with
+  `400`. Image type is verified from the stored bytes.

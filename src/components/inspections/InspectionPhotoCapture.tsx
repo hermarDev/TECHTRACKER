@@ -126,7 +126,7 @@ export function InspectionPhotoCapture({
     async (rawFile: File) => {
       if (disabled || uploading) return;
       if (!ACCEPTED_UPLOAD_MIMES.includes(rawFile.type as (typeof ACCEPTED_UPLOAD_MIMES)[number])) {
-        setError("Unsupported file type. Use JPEG, PNG, WEBP, or PDF.");
+        setError("Unsupported file type. Use JPEG, PNG, or WebP.");
         setFailedFile(null);
         return;
       }
@@ -298,7 +298,7 @@ export function InspectionPhotoCapture({
     <div className="grid gap-2.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs font-medium text-foreground">Photo evidence</span>
-        <span className="text-xs text-muted-foreground">Optional · JPEG, PNG, WEBP, PDF ≤ 5 MB</span>
+        <span className="text-xs text-muted-foreground">Optional · JPEG, PNG, WebP ≤ 5 MB</span>
       </div>
 
       {/* Side-by-side Take photo & Upload photo */}
@@ -343,7 +343,7 @@ export function InspectionPhotoCapture({
         className="sr-only"
         data-testid={`upload-input-${unitId}`}
         disabled={disabled || uploading}
-        accept="image/jpeg,image/png,image/webp,application/pdf"
+        accept="image/jpeg,image/png,image/webp"
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
