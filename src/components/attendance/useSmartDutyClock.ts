@@ -399,10 +399,12 @@ export function useSmartDutyClock({
     event.currentTarget.value = "";
     if (!file) return;
     if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoFile(null);
       setPhotoError("Choose a photo no larger than 5 MB.");
       return;
     }
     if (!ACCEPTED_PHOTO_TYPES.includes(file.type)) {
+      setPhotoFile(null);
       setPhotoError("Choose a JPEG, PNG, or WebP photo.");
       return;
     }

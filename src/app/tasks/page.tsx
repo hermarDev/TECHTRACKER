@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatSafeDate } from "@/lib/task-format";
+import { stripImageExif } from "@/lib/image-exif";
 import { isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { useWorkspaceSession } from "@/lib/workspace-session";
@@ -272,7 +273,10 @@ export default function TasksPage() {
     if (targetLab) body.set("targetLab", targetLab);
     if (targetUnits.trim()) body.set("targetUnits", targetUnits.trim());
     body.set("teammateIds", JSON.stringify(teammateIds));
-    for (const file of attachments) body.append("attachments", file, file.name);
+    for (const file of attachments) {
+      const safeFile = await stripImageExif(file, SELF_TASK_UPLOAD_LIMIT);
+      body.append("attachments", safeFile, safeFile.name);
+    }
 
     setIsSelfTaskSubmitting(true);
     try {

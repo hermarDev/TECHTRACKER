@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { buildUniquePng } from "./png-fixture";
 
 /**
  * P0 regression tests: outbox removal, session revocation, file authorization,
@@ -25,13 +26,9 @@ const PNG_ALT = Buffer.from(
 );
 
 function uniquePhoto(label: string, base: Buffer = PNG): Buffer {
-  // Server-side EXIF stripping truncates PNG bytes after IEND, so put the
-  // uniqueness inside a valid tEXt chunk before IEND.
-  const data = Buffer.from(`Note\0${RUN}-${label}-${caseNumber}`);
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length);
-  const chunk = Buffer.concat([length, Buffer.from("tEXt"), data, Buffer.alloc(4)]);
-  return Buffer.concat([base.subarray(0, base.length - 12), chunk, base.subarray(base.length - 12)]);
+  // Vary pixel data in IDAT because server-side metadata stripping removes tEXt chunks.
+  const variant = base === PNG ? "primary" : "alt";
+  return buildUniquePng(`${RUN}-${label}-${caseNumber}-${variant}`);
 }
 
 function nextRun() {
@@ -552,5 +549,80 @@ describe("C1 attendance photo integrity", () => {
     expect(await prisma.auditLog.findFirst({
       where: { actorId: adminA.id, action: "APPROVE_CLEAN_BATCH", entityType: "AttendanceLogBatch" },
     })).not.toBeNull();
+  });
+
+  it("strips PNG tEXt/iTXt/eXIf metadata on upload and rejects zip-bomb XLSX imports", async () => {
+    const { deflateRawSync } = await import("node:zlib");
+    const admin = await prisma.user.findUniqueOrThrow({ where: { email: "coordinator@aclc-mandaue.edu.ph" } });
+    const adminCookie = await login(admin.email, "TechTrack@2026");
+
+    // 1. Upload a PNG containing tEXt metadata and verify /api/files strips it.
+    const cleanPng = buildUniquePng(`meta-check-${nextRun()}`);
+    const textPayload = Buffer.from("Comment\0SECRET_GPS_COORDS");
+    const textLen = Buffer.alloc(4);
+    textLen.writeUInt32BE(textPayload.length, 0);
+    const textChunk = Buffer.concat([textLen, Buffer.from("tEXt"), textPayload, Buffer.alloc(4)]);
+    const dirtyPng = Buffer.concat([
+      cleanPng.subarray(0, cleanPng.length - 12),
+      textChunk,
+      cleanPng.subarray(cleanPng.length - 12),
+    ]);
+    const uploadForm = new FormData();
+    uploadForm.set("category", "messages");
+    uploadForm.set("file", new Blob([new Uint8Array(dirtyPng)], { type: "image/png" }), "meta.png");
+    const uploadRes = await api("/api/uploads", { method: "POST", body: uploadForm }, adminCookie);
+    expect(uploadRes.status).toBe(200);
+    const uploadJson = await jsonBody(uploadRes);
+    const key = (uploadJson.file as { key: string }).key;
+    const fileRes = await api(`/api/files/${key}`, {}, adminCookie);
+    expect(fileRes.status).toBe(200);
+    const storedBytes = Buffer.from(await fileRes.arrayBuffer());
+    expect(storedBytes.includes(Buffer.from("SECRET_GPS_COORDS"))).toBe(false);
+    expect(storedBytes.includes(Buffer.from("tEXt"))).toBe(false);
+
+    // 2. Upload a small compressed ZIP whose decompressed size exceeds 16 MiB.
+    const rawBomb = Buffer.alloc(17 * 1024 * 1024, 0x41);
+    const compressed = deflateRawSync(rawBomb);
+    const nameBuf = Buffer.from("xl/sharedStrings.xml");
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(rawBomb.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(rawBomb.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+
+    const centralOffset = localHeader.length + nameBuf.length + compressed.length;
+    const centralSize = centralHeader.length + nameBuf.length;
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(1, 8);
+    eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(centralSize, 12);
+    eocd.writeUInt32LE(centralOffset, 16);
+
+    const zipBomb = Buffer.concat([localHeader, nameBuf, compressed, centralHeader, nameBuf, eocd]);
+    const importForm = new FormData();
+    importForm.set("previewOnly", "true");
+    importForm.set(
+      "file",
+      new Blob([new Uint8Array(zipBomb)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+      "bomb.xlsx"
+    );
+    const importRes = await api("/api/admin/students/import", { method: "POST", body: importForm }, adminCookie);
+    expect(importRes.status).toBe(400);
+    const importJson = await jsonBody(importRes);
+    expect(String(importJson.error ?? "")).toContain("decompressed size limit");
   });
 });

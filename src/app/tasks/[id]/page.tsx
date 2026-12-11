@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { SectionCard } from "@/components/shell/SectionCard";
 import { StatusBadge } from "@/components/shell/StatusBadge";
 import { formatSafeDate, formatSafeDateTime, normalizeTaskAttachments, type RawAttachmentEntry } from "@/lib/task-format";
+import { stripImageExif } from "@/lib/image-exif";
 import { canSubmitTaskStatus, isActiveAccountStatus } from "@/lib/ux/workflow";
 import { useDraftForm } from "@/hooks/useDraftForm";
 import { useWorkspaceSession } from "@/lib/workspace-session";
@@ -154,7 +155,10 @@ export default function TaskDetailPage() {
     try {
       const body = new FormData();
       body.set("summary", draft.values.summary);
-      if (attachment) body.set("attachments", attachment);
+      if (attachment) {
+        const safeAttachment = await stripImageExif(attachment);
+        body.set("attachments", safeAttachment, safeAttachment.name);
+      }
       const response = await fetch(`/api/tasks/${params.id}/submit`, { method: "POST", body });
       const data = await response.json();
       if (response.ok) {
