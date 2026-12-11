@@ -3,14 +3,16 @@
 import * as React from "react";
 import { type InspectionDraft, getDraftStorageKey } from "./types";
 
-export type DraftSaveStatus = "idle" | "saved" | "restored";
+export type DraftSaveStatus = "idle" | "saved" | "restored" | "screen-only";
 
 function createEmptyDraft(): InspectionDraft {
   return {
     sessionId:
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
-        : `session-${Date.now()}`,
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+            byte.toString(16).padStart(2, "0")
+          ).join(""),
     summaryNote: "",
     items: {},
   };
@@ -19,6 +21,7 @@ function createEmptyDraft(): InspectionDraft {
 export function useInspectionDraft(userId: string | null, roomId: string) {
   const storageKey = userId ? getDraftStorageKey(userId, roomId) : null;
   const [draft, setDraft] = React.useState<InspectionDraft>(() => createEmptyDraft());
+  const draftRef = React.useRef({ storageKey, draft });
   const [saveStatus, setSaveStatus] = React.useState<DraftSaveStatus>("idle");
   const [lastSavedAt, setLastSavedAt] = React.useState<number | null>(null);
   const [isDirty, setIsDirty] = React.useState(false);
@@ -28,8 +31,12 @@ export function useInspectionDraft(userId: string | null, roomId: string) {
     let active = true;
     const timer = window.setTimeout(() => {
       if (!active) return;
+      const replaceDraft = (next: InspectionDraft) => {
+        draftRef.current = { storageKey, draft: next };
+        setDraft(next);
+      };
       if (!storageKey) {
-        setDraft(createEmptyDraft());
+        replaceDraft(createEmptyDraft());
         setSaveStatus("idle");
         setLastSavedAt(null);
         setIsDirty(false);
@@ -42,7 +49,7 @@ export function useInspectionDraft(userId: string | null, roomId: string) {
           const hasEntries =
             Boolean(parsed.summaryNote?.trim()) ||
             Object.keys(parsed.items ?? {}).length > 0;
-          setDraft({
+          replaceDraft({
             sessionId: parsed.sessionId ?? createEmptyDraft().sessionId,
             summaryNote: parsed.summaryNote ?? "",
             items: parsed.items ?? {},
@@ -56,7 +63,7 @@ export function useInspectionDraft(userId: string | null, roomId: string) {
       } catch {
         // Ignore corrupt or blocked localStorage
       }
-      setDraft(createEmptyDraft());
+      replaceDraft(createEmptyDraft());
       setSaveStatus("idle");
       setLastSavedAt(null);
       setIsDirty(false);
@@ -69,20 +76,22 @@ export function useInspectionDraft(userId: string | null, roomId: string) {
 
   const updateDraft = React.useCallback(
     (updater: (prev: InspectionDraft) => InspectionDraft) => {
-      setDraft((prev) => {
-        const now = Date.now();
-        const next: InspectionDraft = { ...updater(prev), updatedAt: now };
-        if (storageKey) {
-          try {
-            window.localStorage.setItem(storageKey, JSON.stringify(next));
-          } catch {
-            // Ignore quota errors
-          }
+      if (draftRef.current.storageKey !== storageKey) return;
+      const now = Date.now();
+      const next = { ...updater(draftRef.current.draft), updatedAt: now };
+      draftRef.current = { storageKey, draft: next };
+      setDraft(next);
+      let saved = false;
+      if (storageKey) {
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify(next));
+          saved = true;
+        } catch {
+          // The draft remains available in memory.
         }
-        return next;
-      });
-      setLastSavedAt(Date.now());
-      setSaveStatus("saved");
+      }
+      if (saved) setLastSavedAt(now);
+      setSaveStatus(saved ? "saved" : "screen-only");
       setIsDirty(true);
     },
     [storageKey]
@@ -96,7 +105,9 @@ export function useInspectionDraft(userId: string | null, roomId: string) {
         // Ignore
       }
     }
-    setDraft(createEmptyDraft());
+    const next = createEmptyDraft();
+    draftRef.current = { storageKey, draft: next };
+    setDraft(next);
     setSaveStatus("idle");
     setLastSavedAt(null);
     setIsDirty(false);

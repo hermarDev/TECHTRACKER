@@ -5,6 +5,7 @@ mod db;
 pub mod duty;
 mod error;
 mod import;
+mod lab_inspections;
 mod lab_inventory;
 mod mail;
 mod middleware;

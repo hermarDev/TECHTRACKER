@@ -315,9 +315,11 @@ model Inspection {
   reviewedAt   DateTime?
   createdAt    DateTime         @default(now())
 
+  retryId      String?
   items        InspectionItem[]
 
   @@index([roomId, createdAt])
+  @@unique([roomId, inspectorId, retryId])
 }
 
 model InspectionItem {

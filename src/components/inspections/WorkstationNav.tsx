@@ -30,6 +30,7 @@ export interface WorkstationNavProps {
     incomplete: number;
   };
   itemFor: (unit: RoomUnit) => DraftItem;
+  changedUnitIds: ReadonlySet<string>;
   onFilterChange: (filter: UnitFilter) => void;
   onSelectUnit: (unitId: string) => void;
 }
@@ -110,6 +111,7 @@ function UnitGridList({
   visibleUnits,
   selectedUnitId,
   itemFor,
+  changedUnitIds,
   onSelectUnit,
   onResetFilter,
 }: {
@@ -117,6 +119,7 @@ function UnitGridList({
   visibleUnits: RoomUnit[];
   selectedUnitId: string | null;
   itemFor: (unit: RoomUnit) => DraftItem;
+  changedUnitIds: ReadonlySet<string>;
   onSelectUnit: (unitId: string) => void;
   onResetFilter: () => void;
 }) {
@@ -155,23 +158,25 @@ function UnitGridList({
         const item = itemFor(unit);
         const status = getUnitStatusLabel(item);
         const selected = selectedUnitId === unit.id;
+        const changed = changedUnitIds.has(unit.id);
         return (
           <button
             key={unit.id}
             type="button"
             data-testid="unit-grid-item"
-            aria-label={`${unit.unitCode}, ${status}`}
+            aria-label={`${unit.unitCode}, ${status}${changed ? ", Roster changed" : ""}`}
             aria-pressed={selected}
             onClick={() => onSelectUnit(unit.id)}
             className={`flex min-h-14 min-w-0 flex-col items-start justify-center gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${tileToneClass(
               item,
               selected
-            )}`}
+            )} ${changed ? "outline-2 outline-warning" : ""}`}
           >
             <span className="font-mono text-sm font-semibold tabular-ledger break-all text-foreground">
               {unit.unitCode}
             </span>
             <span className={`text-xs ${statusTextClass(item)}`}>{status}</span>
+            {changed && <span className="text-xs font-medium text-warning">Roster changed</span>}
           </button>
         );
       })}
@@ -186,6 +191,7 @@ export function WorkstationNav({
   filter,
   counts,
   itemFor,
+  changedUnitIds,
   onFilterChange,
   onSelectUnit,
 }: WorkstationNavProps) {
@@ -204,6 +210,7 @@ export function WorkstationNav({
             {(visibleUnits.length > 0 ? visibleUnits : units).map((unit) => {
               const item = itemFor(unit);
               const selected = selectedUnitId === unit.id;
+              const changed = changedUnitIds.has(unit.id);
               const status = getUnitStatusLabel(item);
               return (
                 <button
@@ -211,7 +218,7 @@ export function WorkstationNav({
                   type="button"
                   role="option"
                   aria-selected={selected}
-                  aria-label={`${unit.unitCode}, ${status}`}
+                  aria-label={`${unit.unitCode}, ${status}${changed ? ", Roster changed" : ""}`}
                   onClick={() => onSelectUnit(unit.id)}
                   className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-3 font-mono text-xs font-semibold tabular-ledger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     selected
@@ -223,7 +230,7 @@ export function WorkstationNav({
                           : item.reviewed
                             ? "border-success-surface/40 bg-success-surface/10 text-success"
                             : "border-border bg-card text-foreground"
-                  }`}
+                  } ${changed ? "outline-2 -outline-offset-2 outline-warning" : ""}`}
                 >
                   {unit.unitCode}
                 </button>
@@ -258,6 +265,7 @@ export function WorkstationNav({
               visibleUnits={visibleUnits}
               selectedUnitId={selectedUnitId}
               itemFor={itemFor}
+              changedUnitIds={changedUnitIds}
               onSelectUnit={(id) => {
                 onSelectUnit(id);
                 setSheetOpen(false);
@@ -290,6 +298,7 @@ export function WorkstationNav({
             visibleUnits={visibleUnits}
             selectedUnitId={selectedUnitId}
             itemFor={itemFor}
+            changedUnitIds={changedUnitIds}
             onSelectUnit={onSelectUnit}
             onResetFilter={() => onFilterChange("ALL")}
           />
