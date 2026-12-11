@@ -55,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/attendance/:id/escalate", post(escalate))
         .route("/api/attendance/accreditation-pdf", get(accreditation_pdf))
         .route("/api/admin/attendance/approve-clean", post(approve_clean))
+        .route("/api/admin/attendance/approve-selected", post(approve_selected))
         .route("/api/admin/live-duty", get(live_duty))
 }
 
@@ -491,7 +492,7 @@ async fn list(
         "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
+        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no, u.\"requiredHours\" as student_required_hours FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     if scope.role == crate::scope::Role::Student {
         count_query
@@ -555,15 +556,32 @@ async fn list(
 
     // Historical records can reference schedules absent from the active list.
     let mut page_schedule_ids = Vec::new();
+    let mut page_student_ids = Vec::new();
     for row in &rows {
         if let Some(id) = row.try_get::<Option<String>, _>("scheduleId")? {
             page_schedule_ids.push(id);
+        }
+        let student_id: String = row.try_get("studentId")?;
+        if !page_student_ids.contains(&student_id) {
+            page_student_ids.push(student_id);
         }
     }
     let scheds = sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\",\"isActive\",\"createdAt\"::timestamptz FROM \"Schedule\" WHERE schedule_id = ANY($1)")
         .bind(&page_schedule_ids)
         .fetch_all(&state.db)
         .await?;
+    let student_credit_rows = sqlx::query(
+        "SELECT \"studentId\", COALESCE(SUM(\"creditedMinutes\"), 0)::bigint AS credited_minutes FROM \"AttendanceLog\" WHERE \"studentId\" = ANY($1) AND status = 'APPROVED' AND \"timeOut\" IS NOT NULL AND \"creditedMinutes\" > 0 GROUP BY \"studentId\"",
+    )
+    .bind(&page_student_ids)
+    .fetch_all(&state.db)
+    .await?;
+    let mut student_credits = HashMap::new();
+    for credit_row in student_credit_rows {
+        let sid: String = credit_row.try_get("studentId")?;
+        let mins: i64 = credit_row.try_get("credited_minutes")?;
+        student_credits.insert(sid, mins);
+    }
     let mut sched_map = HashMap::new();
     for s in scheds {
         let id: String = s.try_get("id")?;
@@ -590,6 +608,11 @@ async fn list(
             let student_id: String = r.try_get("studentId")?;
             let recorded_minutes = r.try_get::<i32, _>("recordedMinutes")?;
             let credited_minutes = r.try_get::<i32, _>("creditedMinutes")?;
+            let student_credited_minutes = student_credits.get(&student_id).copied().unwrap_or(0);
+            let student_required_hours: f64 = r.try_get("student_required_hours")?;
+            let student_required_minutes = duty::required_hours_to_minutes(student_required_hours);
+            let accreditation_eligible =
+                student_required_minutes > 0 && student_credited_minutes >= student_required_minutes;
             Ok::<_, sqlx::Error>(json!({
                 "id": r.try_get::<String, _>("id")?,
                 "studentId": student_id,
@@ -616,6 +639,9 @@ async fn list(
                     "id": student_id,
                     "fullName": r.try_get::<String, _>("student_name")?,
                     "studentIdNo": r.try_get::<Option<String>, _>("student_no")?,
+                    "creditedMinutes": student_credited_minutes,
+                    "requiredMinutes": student_required_minutes,
+                    "accreditationEligible": accreditation_eligible,
                 }
             }))
         })
@@ -837,6 +863,45 @@ async fn approve_clean(
     let scope = auth.scope()?;
     let approved_count = duty::approve_clean(&state.db, &scope).await?;
     Ok(Json(json!({"approvedCount": approved_count})))
+}
+
+async fn approve_selected(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response> {
+    let scope = auth.scope()?;
+    #[derive(Deserialize)]
+    struct BodyPayload {
+        ids: Vec<String>,
+        remarks: Option<HashMap<String, String>>,
+    }
+    let payload: BodyPayload = serde_json::from_value(body)
+        .map_err(|_| AppError::BadRequest("Select at least one attendance record.".into()))?;
+    match duty::approve_selected(&state.db, &scope, &payload.ids, payload.remarks.as_ref()).await? {
+        duty::ApproveSelectedOutcome::Approved { approved_count, ids } => {
+            Ok((StatusCode::OK, Json(json!({ "approvedCount": approved_count, "ids": ids }))).into_response())
+        }
+        duty::ApproveSelectedOutcome::Conflict { non_qualifying } => {
+            let details: Vec<String> = non_qualifying
+                .iter()
+                .map(|item| format!("{} ({})", item.student_name, item.reason))
+                .collect();
+            Ok((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": format!(
+                        "Cannot bulk-approve: {} non-qualifying shift{}: {}",
+                        non_qualifying.len(),
+                        if non_qualifying.len() == 1 { "" } else { "s" },
+                        details.join("; ")
+                    ),
+                    "nonQualifying": non_qualifying,
+                })),
+            )
+                .into_response())
+        }
+    }
 }
 
 async fn correct(

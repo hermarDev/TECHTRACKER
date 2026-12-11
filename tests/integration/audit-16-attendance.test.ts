@@ -191,4 +191,91 @@ describe("Audit 16 attendance", () => {
     expect(Date.parse(result.items[0].schedule.createdAt)).toBe(schedule.createdAt.getTime());
     expect(result.schedules).not.toContainEqual(expect.objectContaining({ id: schedule.id }));
   });
+
+  it("atomically approves qualifying selected shifts and rejects 409 when any shift is open or irregular", async () => {
+    const { studentId } = await studentFixture();
+    const cleanA = await prisma.attendanceLog.create({
+      data: {
+        studentId,
+        batchId,
+        shiftDate: new Date("2026-11-20T00:00:00.000Z"),
+        timeIn: new Date("2026-11-20T00:00:00.000Z"),
+        timeOut: new Date("2026-11-20T04:00:00.000Z"),
+        recordedMinutes: 240,
+        photoInKey: "attendance/a.png",
+      },
+    });
+    const openShift = await prisma.attendanceLog.create({
+      data: {
+        studentId,
+        batchId,
+        shiftDate: new Date("2026-11-21T00:00:00.000Z"),
+        timeIn: new Date("2026-11-21T00:00:00.000Z"),
+        timeOut: null,
+        photoInKey: "attendance/open.png",
+      },
+    });
+    const irregularShift = await prisma.attendanceLog.create({
+      data: {
+        studentId,
+        batchId,
+        shiftDate: new Date("2026-11-22T00:00:00.000Z"),
+        timeIn: new Date("2026-11-22T00:00:00.000Z"),
+        timeOut: new Date("2026-11-22T02:00:00.000Z"),
+        recordedMinutes: 120,
+        isIrregular: true,
+        photoInKey: "attendance/irr.png",
+      },
+    });
+
+    const conflictRes = await fetch(`${BASE}/api/admin/attendance/approve-selected`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: coordinatorCookie },
+      body: JSON.stringify({ ids: [cleanA.id, openShift.id, irregularShift.id] }),
+    });
+    expect(conflictRes.status).toBe(409);
+    const conflictBody = await conflictRes.json();
+    expect(conflictBody.nonQualifying).toHaveLength(2);
+    // All-or-nothing: cleanA must remain PENDING
+    const cleanAfterConflict = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: cleanA.id } });
+    expect(cleanAfterConflict.status).toBe("PENDING");
+
+    const okRes = await fetch(`${BASE}/api/admin/attendance/approve-selected`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: coordinatorCookie },
+      body: JSON.stringify({ ids: [cleanA.id] }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toMatchObject({ approvedCount: 1, ids: [cleanA.id] });
+    const cleanAfterOk = await prisma.attendanceLog.findUniqueOrThrow({ where: { id: cleanA.id } });
+    expect(cleanAfterOk.status).toBe("APPROVED");
+    expect(cleanAfterOk.creditedMinutes).toBe(240);
+  });
+
+  it("exposes student completion eligibility on GET /api/attendance per ADR 0003", async () => {
+    const { studentId, cookie } = await studentFixture();
+    await prisma.user.update({ where: { id: studentId }, data: { requiredHours: 2 } });
+    const shift = await prisma.attendanceLog.create({
+      data: {
+        studentId,
+        batchId,
+        shiftDate: new Date("2026-11-23T00:00:00.000Z"),
+        timeIn: new Date("2026-11-23T00:00:00.000Z"),
+        timeOut: new Date("2026-11-23T02:00:00.000Z"),
+        recordedMinutes: 120,
+        creditedMinutes: 120,
+        status: "APPROVED",
+        photoInKey: "attendance/done.png",
+      },
+    });
+    const res = await fetch(`${BASE}/api/attendance?pageSize=5`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    const row = data.items.find((item: { id: string }) => item.id === shift.id);
+    expect(row.student).toMatchObject({
+      creditedMinutes: 120,
+      requiredMinutes: 120,
+      accreditationEligible: true,
+    });
+  });
 });

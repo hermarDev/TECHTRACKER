@@ -101,7 +101,7 @@ test.describe("Attendance evidence review modal", () => {
     });
   });
 
-  test("automatically opens next by default after Approve", async ({ page }) => {
+  test("automatically opens next by default after single-click Approve in modal (no second confirmation)", async ({ page }) => {
     let reviewedId = "";
     const dialog = await openReview(page);
     await page.route("**/api/attendance/*/review", async (route) => {
@@ -111,13 +111,141 @@ test.describe("Attendance evidence review modal", () => {
 
     await expect(dialog.getByRole("checkbox", { name: "Automatically open next record" })).toBeChecked();
     await dialog.getByRole("button", { name: "Approve", exact: true }).click();
-    const confirmDialog = page.getByTestId("confirm-dialog");
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog.getByTestId("confirm-dialog-confirm").click();
+    await expect(page.getByTestId("confirm-dialog")).toBeHidden();
 
     await expect.poll(() => reviewedId).toBe("attendance-review-1");
     await expect(dialog.getByText("Jordan Student")).toBeVisible();
     await expect(dialog.getByText(/Pending 2 of 2/)).toBeVisible();
+  });
+
+  test("keeps confirmation dialog for quick table-row Approve", async ({ page }) => {
+    await openReview(page);
+    await page.keyboard.press("Escape");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+    await queue.getByRole("button", { name: "Approve", exact: true }).first().click();
+    await expect(page.getByTestId("confirm-dialog")).toBeVisible();
+  });
+
+  test("supports A (Approve & Next), R (focus remarks), and S (Skip) shortcuts with cross-page auto-advance", async ({ page }) => {
+    const page1Record = {
+      ...records[0],
+      id: "page-1-record",
+      student: { id: "student-1", fullName: "Page One Student", studentIdNo: "QA-001", accreditationEligible: false },
+    };
+    const page2Record = {
+      ...records[1],
+      id: "page-2-record",
+      student: { id: "student-2", fullName: "Page Two Student", studentIdNo: "QA-002", accreditationEligible: true },
+    };
+    let reviewedId = "";
+
+    await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: ADMIN } }));
+    await page.route("**/api/attendance?*", (route) => {
+      const url = new URL(route.request().url());
+      const currentPage = Number(url.searchParams.get("page") ?? "1");
+      const items = currentPage === 1 ? [page1Record] : [page2Record];
+      return route.fulfill({ json: { items, total: 30, page: currentPage, pageSize: 15, cleanPendingCount: 2 } });
+    });
+    await page.route("**/api/attendance/*/review", async (route) => {
+      reviewedId = new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+      await route.fulfill({ json: { ok: true } });
+    });
+
+    await page.goto("/admin/attendance");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+    await queue.getByRole("button", { name: "Evidence" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Attendance evidence" });
+
+    // R focuses remarks textarea
+    await page.keyboard.press("r");
+    await expect(dialog.getByLabel("Review remarks")).toBeFocused();
+    await page.keyboard.press("Escape");
+
+    // S skips across pages when total > pageSize
+    await queue.getByRole("button", { name: "Evidence" }).first().click();
+    await page.keyboard.press("s");
+    await expect(dialog.getByText("Page Two Student")).toBeVisible();
+
+    // A approves and advances
+    await page.keyboard.press("a");
+    await expect.poll(() => reviewedId).toBe("page-2-record");
+  });
+
+  test("disables Approve on open Duty Shift (timeOut == null) and blocks bulk approve with 409", async ({ page }) => {
+    const openRecord = {
+      ...records[0],
+      id: "open-shift-1",
+      timeOut: null,
+      photoOutKey: undefined,
+      student: { id: "student-open", fullName: "Open Shift Student", studentIdNo: "QA-003", accreditationEligible: false },
+    };
+    await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: ADMIN } }));
+    await page.route("**/api/attendance?*", (route) =>
+      route.fulfill({ json: { items: [openRecord], total: 1, cleanPendingCount: 0 } }),
+    );
+    await page.route("**/api/admin/attendance/approve-selected", (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          error: "Cannot bulk-approve: 1 non-qualifying shift: Open Shift Student (Open shift (missing Time-Out))",
+          nonQualifying: [{ id: "open-shift-1", studentName: "Open Shift Student", reason: "Open shift (missing Time-Out)" }],
+        },
+      }),
+    );
+
+    await page.goto("/admin/attendance");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+    await expect(queue.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
+
+    await queue.getByRole("button", { name: "Evidence" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Attendance evidence" });
+    await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
+    await expect(dialog.getByText(/Open Duty Shift \(missing Time-Out\) cannot be approved/)).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Atomic bulk approve shows 409 error
+    await queue.getByRole("checkbox", { name: /Select Open Shift Student/ }).check();
+    await page.getByRole("button", { name: /Approve selected \(1\)/ }).click();
+    await page.getByTestId("confirm-dialog-confirm").click();
+    await expect(page.getByText(/Cannot bulk-approve: 1 non-qualifying shift/)).toBeVisible();
+  });
+
+  test("gates Accreditation PDF link by completion and uses Asia/Manila for time correction", async ({ page }) => {
+    const incompleteRecord = {
+      ...records[0],
+      student: { id: "student-inc", fullName: "Incomplete Student", studentIdNo: "QA-004", accreditationEligible: false },
+    };
+    let correctedBody: { timeIn: string; timeOut: string | null; correctionReason: string } | null = null;
+
+    await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: ADMIN } }));
+    await page.route("**/api/attendance?*", (route) =>
+      route.fulfill({ json: { items: [incompleteRecord], total: 1, cleanPendingCount: 1 } }),
+    );
+    await page.route("**/api/attendance/*/correct", async (route) => {
+      correctedBody = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true } });
+    });
+
+    await page.goto("/admin/attendance");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+    await queue.getByRole("button", { name: /More actions for Incomplete Student/ }).first().click();
+    await expect(page.getByRole("menuitem", { name: /Accreditation PDF/ })).toHaveAttribute("aria-disabled", "true");
+
+    await page.getByRole("menuitem", { name: /Correct time/ }).click();
+    const correctDialog = page.getByRole("dialog", { name: "Correct Attendance Time" });
+    await expect(correctDialog.getByLabel("Corrected Time-In")).toHaveValue("2026-11-30T08:00");
+    await correctDialog.getByLabel("Corrected Time-In").fill("2026-11-30T09:00");
+    await correctDialog.getByLabel("Correction Reason *").fill("Manila TZ adjustment");
+    await correctDialog.getByRole("button", { name: "Save Correction" }).click();
+    await expect.poll(() => correctedBody?.timeIn).toBe("2026-11-30T01:00:00.000Z");
   });
 
   test("fits 320px viewport without horizontal overflow while open", async ({ page }) => {

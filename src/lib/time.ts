@@ -1,4 +1,5 @@
 const MANDAUE_TIME_ZONE = "Asia/Manila";
+const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 const MANDAUE_TIME_FORMATTER = new Intl.DateTimeFormat("en-PH", {
   timeZone: MANDAUE_TIME_ZONE,
@@ -70,4 +71,24 @@ export function formatShiftRange(start: string, end: string): string {
 export function stripShiftTimeFromLabel(label: string): string {
   const stripped = label.replace(/\s*\(\d{1,2}:\d{2}\s*[–-]\s*\d{1,2}:\d{2}\)\s*$/, "").trim();
   return stripped || label.trim();
+}
+
+/** Format an ISO timestamp as `YYYY-MM-DDTHH:mm` in Asia/Manila (+08:00) for `<input type="datetime-local">`. */
+export function toManilaDateTimeInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = parseDate(iso);
+  if (!date) return "";
+  // Asia/Manila is fixed UTC+8 with no DST.
+  return new Date(date.getTime() + MANILA_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** Parse a `YYYY-MM-DDTHH:mm` (or `YYYY-MM-DDTHH:mm:ss`) input string as Asia/Manila (+08:00) and return a UTC ISO string, or null if invalid. */
+export function fromManilaDateTimeInput(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!match) return null;
+  const withSeconds = `${match[1]}:${match[2] ?? "00"}+08:00`;
+  const date = new Date(withSeconds);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
