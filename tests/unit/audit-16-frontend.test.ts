@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { manilaDateKey } from "@/lib/time";
+import { fromManilaDateTimeInput, manilaDateKey, toManilaDateTimeInput } from "@/lib/time";
 
 describe("manilaDateKey", () => {
   it("rolls over to the next Manila day at 16:00 UTC", () => {
@@ -22,5 +22,22 @@ describe("manilaDateKey", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Manila datetime-local conversions", () => {
+  it("formats UTC ISO timestamps in Asia/Manila (+08:00) regardless of process TZ", () => {
+    expect(toManilaDateTimeInput("2026-11-30T00:00:00.000Z")).toBe("2026-11-30T08:00");
+    expect(toManilaDateTimeInput("2026-11-30T16:30:00.000Z")).toBe("2026-12-01T00:30");
+    expect(toManilaDateTimeInput(null)).toBe("");
+    expect(toManilaDateTimeInput("invalid")).toBe("");
+  });
+
+  it("parses datetime-local inputs as Asia/Manila (+08:00) to UTC ISO", () => {
+    expect(fromManilaDateTimeInput("2026-11-30T08:00")).toBe("2026-11-30T00:00:00.000Z");
+    expect(fromManilaDateTimeInput("2026-12-01T00:30")).toBe("2026-11-30T16:30:00.000Z");
+    expect(fromManilaDateTimeInput("2026-11-30T08:00:45")).toBe("2026-11-30T00:00:45.000Z");
+    expect(fromManilaDateTimeInput("")).toBeNull();
+    expect(fromManilaDateTimeInput("not-a-date")).toBeNull();
   });
 });

@@ -130,6 +130,21 @@ of the current page or filters, and supports the review queue's batch action.
 `GET` and `PATCH /api/superadmin/config` add `autoApproveCleanAttendance`, a
 boolean that defaults to `false`.
 
+## Implemented: `POST /api/admin/attendance/approve-selected`
+
+Admin and SuperAdmin endpoint for atomic all-or-nothing bulk approval of
+selected Duty Shift IDs (`{ "ids": string[], "remarks"?: Record<string, string> }`).
+Only `PENDING`, closed (`timeOut != null`), non-Irregular (`isIrregular = false`)
+Duty Shifts within the caller's scope qualify. If any requested shift is
+non-qualifying, no shifts are approved and the endpoint returns `409 Conflict`
+with `{ "error": string, "nonQualifying": [{ "id", "studentName", "reason" }] }`.
+On success, it credits hours using `SystemConfig.creditRoundingRule`, writes an
+`APPROVE_SELECTED_BATCH` audit entry, and returns `{ "approvedCount": number, "ids": string[] }`.
+
+`GET /api/attendance` also includes `creditedMinutes`, `requiredMinutes`, and
+`accreditationEligible` (`creditedMinutes >= ROUND(requiredHours * 60)`) on each
+item's `student` object so Accreditation PDF links are gated by completion.
+
 ## Implemented: `GET /api/admin/live-duty`
 
 Returns currently open attendance shifts for Admin and SuperAdmin users.
