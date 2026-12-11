@@ -294,3 +294,9 @@ additive integer `*Minutes` fields:
   add `dutyMinutes`, `creditedMinutes`, and `pendingMinutes`.
 - Pre-OJT records (`GET /api/pre-ojt-records/daily-time-record`, `/certificate`):
   add `recordedMinutes`, `creditedMinutes`, and `requiredMinutes`.
+
+## Escalation Case rulings and Lab Inspection reviews
+
+- `PATCH /api/superadmin/escalations` accepts `APPROVED` and `DISMISSED` with a non-empty ruling note. Historical `UPHELD` cases remain available through `GET /api/superadmin/escalations?status=UPHELD`.
+- Approval of a case with a missing source Duty Shift returns `400` with `{"error":"Source record missing"}`. A documented rejection closes the case and notifies the Student.
+- Escalation Case ruling and Lab Inspection review receipts confirm committed writes, including their respective audit entries.

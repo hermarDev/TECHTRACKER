@@ -508,7 +508,7 @@ describe("Domain C — GET /api/superadmin/escalations (paginated queue)", () =>
 });
 
 describe("Domain C — PATCH /api/superadmin/escalations (ruling propagation)", () => {
-  it("lets SuperAdmin rule on an escalation (APPROVED/UPHELD/DISMISSED)", async () => {
+  it("lets the Technical Head approve an Escalation Case", async () => {
     await authAs("SUPERADMIN", superadminId);
     const PATCH = httpHandler("PATCH", "/api/superadmin/escalations");
     const req = new Request("http://localhost/api/superadmin/escalations", {

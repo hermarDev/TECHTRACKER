@@ -494,10 +494,9 @@ async fn esc_patch(
         .map(str::trim)
         .filter(|note| !note.is_empty() && note.chars().count() <= 2000)
         .ok_or_else(|| AppError::BadRequest("A written ruling note is required".into()))?;
-    if !["APPROVED", "UPHELD", "DISMISSED"].contains(&status) {
+    if !["APPROVED", "DISMISSED"].contains(&status) {
         return Err(AppError::BadRequest("Invalid escalation status".into()));
     }
-    let rule = crate::duty::credit_rounding_rule(&state.db).await;
     let mut tx = state.db.begin().await?;
     let escalation = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.status::text,raised.role::text AS \"raisedByRole\" FROM \"EscalationCase\" e JOIN \"User\" raised ON raised.user_id=e.\"raisedById\" WHERE e.escalation_case_id=$1 FOR UPDATE OF e").bind(escalation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let previous_status: String = escalation.try_get("status")?;
@@ -512,7 +511,7 @@ async fn esc_patch(
     let raised_by_id: String = escalation.try_get("raisedById")?;
     let raised_by_role: String = escalation.try_get("raisedByRole")?;
     let ruled_at = Utc::now();
-    let in_students_favour = status == "APPROVED" || status == "UPHELD";
+    let approves = status == "APPROVED";
     if source_type == "ATTENDANCE" {
         let attendance = sqlx::query(
             "SELECT \"recordedMinutes\", \"timeOut\" FROM \"AttendanceLog\" WHERE attendance_log_id=$1 FOR UPDATE",
@@ -521,7 +520,7 @@ async fn esc_patch(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(attendance) = attendance {
-            let credited: i32 = if in_students_favour {
+            let credited: i32 = if approves {
                 if attendance
                     .try_get::<Option<chrono::NaiveDateTime>, _>("timeOut")?
                     .is_none()
@@ -530,13 +529,16 @@ async fn esc_patch(
                         "Cannot approve an open shift without Time-Out.".into(),
                     ));
                 }
-                let recorded_minutes: i32 = attendance.try_get("recordedMinutes").unwrap_or(0);
-                crate::duty::apply_credit_rounding(&rule, recorded_minutes)
+                let recorded_minutes: i32 = attendance.try_get("recordedMinutes")?;
+                let policy = crate::policy::SystemPolicy::load_conn(&mut tx).await?;
+                crate::duty::apply_credit_rounding(&policy.credit_rounding_rule, recorded_minutes)
             } else {
                 0
             };
             sqlx::query("UPDATE \"AttendanceLog\" SET status=$1::\"AttendanceStatus\",\"creditedMinutes\"=$2,\"reviewerId\"=$3,\"reviewedAt\"=$4,\"reviewerRemarks\"=$5,\"updatedAt\"=NOW() WHERE attendance_log_id=$6")
-                .bind(if in_students_favour { "APPROVED" } else { "REJECTED" }).bind(credited).bind(&auth.0.sub).bind(ruled_at).bind(ruling_note).bind(&source_id).execute(&mut *tx).await?;
+                .bind(if approves { "APPROVED" } else { "REJECTED" }).bind(credited).bind(&auth.0.sub).bind(ruled_at).bind(ruling_note).bind(&source_id).execute(&mut *tx).await?;
+        } else if approves {
+            return Err(AppError::BadRequest("Source record missing".into()));
         }
     } else {
         let assignment = sqlx::query(
@@ -546,7 +548,7 @@ async fn esc_patch(
         .fetch_optional(&mut *tx)
         .await?;
         if assignment.is_some() {
-            if in_students_favour {
+            if approves {
                 sqlx::query("UPDATE \"TaskAssignment\" SET status='ACCEPTED'::\"TaskAssignmentStatus\",\"acceptedAt\"=COALESCE(\"acceptedAt\", NOW()),\"updatedAt\"=NOW() WHERE task_assignment_id=$1")
                     .bind(&source_id)
                     .execute(&mut *tx)
@@ -599,10 +601,19 @@ async fn esc_patch(
         sqlx::query("INSERT INTO \"Notification\" (notification_id,\"userId\",type,title,body,link,\"isRead\",\"createdAt\") VALUES ($1,$2,'ESCALATION',$3,$4,$5,false,NOW())")
             .bind(Uuid::new_v4().to_string()).bind(&raised_by_id).bind(&subject).bind(raised_body).bind(escalation_notification_link(&raised_by_role)).execute(&mut *tx).await?;
     }
+    crate::audit::write_audit_log_tx(
+        &mut tx,
+        Some(&auth.0.sub),
+        "ESCALATION_RULED",
+        "EscalationCase",
+        escalation_id,
+        json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id}),
+    )
+    .await?;
+    let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&mut *tx).await?;
+    let receipt = json!({"escalation": escalation_json(&updated, false)?});
     tx.commit().await?;
-    crate::audit::write_audit_log(&state, Some(&auth.0.sub), "ESCALATION_RULED", "EscalationCase", escalation_id, json!({"status": status, "rulingNote": ruling_note, "sourceType": source_type, "sourceId": source_id, "studentId": student_id})).await?;
-    let updated = sqlx::query("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" WHERE e.escalation_case_id=$1").bind(escalation_id).fetch_one(&state.db).await?;
-    Ok(Json(json!({"escalation": escalation_json(&updated, false)?})))
+    Ok(Json(receipt))
 }
 
 fn escalation_json(
@@ -753,6 +764,64 @@ mod tests {
         assert_eq!(daily.len(), 7);
         assert_eq!(daily[5]["open"], 1);
         assert_eq!(daily[6]["open"], 0);
+    }
+
+    #[tokio::test]
+    async fn escalation_ruling_rolls_back_when_audit_insert_fails() {
+        use axum::Json;
+        use serde_json::json;
+
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "User" (LIKE "User" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "AttendanceLog" (LIKE "AttendanceLog" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "EscalationCase" (LIKE "EscalationCase" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "Notification" (LIKE "Notification" INCLUDING DEFAULTS);
+               CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING DEFAULTS, CHECK (false));
+
+               INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "updatedAt")
+               VALUES ('head', 'head@test.local', 'hash', 'Head', 'SUPERADMIN', 'ACTIVE', NOW()),
+                      ('staff', 'staff@test.local', 'hash', 'Staff', 'ADMIN', 'ACTIVE', NOW()),
+                      ('student', 'student@test.local', 'hash', 'Student', 'STUDENT', 'ACTIVE', NOW());
+               INSERT INTO "AttendanceLog" (attendance_log_id, "studentId", "batchId", "shiftDate",
+                    "timeIn", "timeOut", "photoInKey", status, "recordedMinutes", "updatedAt")
+               VALUES ('shift', 'student', 'batch', NOW(), NOW() - INTERVAL '1 hour', NOW(),
+                    'evidence', 'ESCALATED', 60, NOW());
+               INSERT INTO "EscalationCase" (escalation_case_id, "sourceType", "sourceId", "raisedById",
+                    "studentId", summary, "policyDetails")
+               VALUES ('case', 'ATTENDANCE', 'shift', 'staff', 'student', 'Escalated Duty Shift', 'Policy');"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), "head", "SUPERADMIN").await;
+        let result = super::esc_patch(
+            state,
+            auth,
+            Json(
+                json!({"id": "case", "status": "APPROVED", "rulingNote": "Approve the Duty Shift"}),
+            ),
+        )
+        .await;
+        let unchanged: (bool, bool, i64, i64) = sqlx::query_as(
+            r#"SELECT
+               (SELECT status = 'ESCALATED' AND "creditedMinutes" = 0 AND "reviewerId" IS NULL
+                AND "reviewedAt" IS NULL AND "reviewerRemarks" IS NULL FROM "AttendanceLog"),
+               (SELECT status = 'OPEN' AND "rulingNote" IS NULL AND "ruledById" IS NULL
+                AND "ruledAt" IS NULL FROM "EscalationCase"),
+               (SELECT COUNT(*) FROM "Notification"), (SELECT COUNT(*) FROM "AuditLog")"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            result,
+            Err(crate::error::AppError::Db(sqlx::Error::Database(error)))
+                if error.code().as_deref() == Some("23514")
+        ));
+        assert_eq!(unchanged, (true, true, 0, 0));
     }
 
     #[test]
