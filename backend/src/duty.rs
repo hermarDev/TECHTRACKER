@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier Duty Shift. Take a fresh photo.";
+const TIME_OUT_OUTSIDE_SCHEDULE: &str = "Time-Out outside schedule window; hours capped.";
 
 /// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
@@ -629,8 +630,7 @@ pub async fn time_out(
             .as_ref()
             .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
     );
-    let overlong_reason =
-        outside_window.then(|| "Time-Out outside schedule window; hours capped.".to_string());
+    let overlong_reason = outside_window.then_some(TIME_OUT_OUTSIDE_SCHEDULE);
 
     let policy = crate::policy::SystemPolicy::load_conn(&mut tx).await?;
     let auto_approve = auto_approval_eligible(
@@ -661,7 +661,7 @@ pub async fn time_out(
         .bind(&key)
         .bind(input.photo_hash)
         .bind(recorded)
-        .bind(overlong_reason.as_deref())
+        .bind(overlong_reason)
         .bind(auto_approve)
         .bind(credited)
         .bind(input.attendance_id)
@@ -1161,7 +1161,8 @@ pub async fn correct(
         .ok_or(AppError::NotFound)?;
     let existing = sqlx::query(
         r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"scheduleId",
-                  "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",status::text
+                  "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",
+                  "isIrregular","irregularReason",status::text
            FROM "AttendanceLog" WHERE attendance_log_id=$1 AND "studentId"=$2 FOR UPDATE"#,
     )
     .bind(attendance_id)
@@ -1211,20 +1212,45 @@ pub async fn correct(
     }
 
     let schedule_window = attendance_schedule_window(&mut tx, &existing).await?;
-    let (recorded, _) = schedule_capped_recorded_minutes(
-        time_in,
-        time_out,
-        schedule_window
-            .as_ref()
-            .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
-    );
+    let schedule = schedule_window
+        .as_ref()
+        .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace));
+    let (recorded, outside_window) = schedule_capped_recorded_minutes(time_in, time_out, schedule);
+    let mut is_irregular: bool = existing.try_get("isIrregular")?;
+    let mut irregular_reason: Option<String> = existing.try_get("irregularReason")?;
+    if let Some((start, end, grace)) = schedule {
+        let time_in_reason = |time: DateTime<Utc>| {
+            let minutes = time.with_timezone(&manila_tz()).num_seconds_from_midnight() as i32 / 60;
+            evaluate_time_in_regularity(minutes, start, end, grace).1
+        };
+        let previous_time_in_reason = time_in_reason(before_in);
+        let corrected_time_in_reason = time_in_reason(time_in);
+        // Replace Schedule reasons while retaining any independent flag or reason.
+        let reasons: Vec<&str> = irregular_reason
+            .as_deref()
+            .into_iter()
+            .flat_map(|reason| reason.split('\n'))
+            .filter(|reason| {
+                Some(*reason) != previous_time_in_reason.as_deref()
+                    && *reason != TIME_OUT_OUTSIDE_SCHEDULE
+            })
+            .chain(
+                (is_irregular && irregular_reason.is_none())
+                    .then_some("Previously marked irregular."),
+            )
+            .chain(corrected_time_in_reason.as_deref())
+            .chain(outside_window.then_some(TIME_OUT_OUTSIDE_SCHEDULE))
+            .collect();
+        is_irregular = !reasons.is_empty();
+        irregular_reason = is_irregular.then(|| reasons.join("\n"));
+    }
     let credited = if status == "APPROVED" {
         resolve_credited_minutes(&rule, time_in, time_out, recorded, false)
     } else {
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"shiftDate\"=$8,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"shiftDate\"=$8,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"isIrregular\"=$9,\"irregularReason\"=$10,\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -1234,6 +1260,8 @@ pub async fn correct(
     .bind(reason.trim())
     .bind(attendance_id)
     .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+    .bind(is_irregular)
+    .bind(irregular_reason)
     .execute(&mut *tx)
     .await?;
     crate::audit::write_audit_log_tx(

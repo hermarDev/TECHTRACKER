@@ -95,3 +95,59 @@ it("closes Time-In for an inactive Batch while allowing existing Time-Out", asyn
   expect(closed.status).toBe(200);
   expect(await closed.json()).toMatchObject({ attendance: { timeOut: expect.any(String) }, currentDuty: { canTimeIn: false, canTimeOut: false } });
 }, 25_000);
+
+it("rechecks corrected times against the historical Schedule before either bulk approval", async () => {
+  const staff = await actor("ADMIN");
+  const group = await batch(staff.id);
+  const student = await actor("STUDENT", group.id);
+  const schedule = await db.schedule.create({
+    data: { batchId: group.id, label: "Duty", startTime: "08:15", endTime: "17:00", graceMinutes: 15 },
+  });
+
+  async function record(day: string, irregularReason?: string) {
+    return db.attendanceLog.create({
+      data: {
+        studentId: student.id, batchId: group.id, scheduleId: schedule.id,
+        shiftDate: new Date(day), timeIn: new Date(`${day}T08:00:00+08:00`),
+        timeOut: new Date(`${day}T12:00:00+08:00`), photoInKey: "attendance/fixture.png",
+        recordedMinutes: 240, isIrregular: Boolean(irregularReason), irregularReason,
+        scheduleStartTime: "08:00", scheduleEndTime: "12:00", scheduleGraceMinutes: 15,
+      },
+    });
+  }
+  const selected = await record("2026-01-10");
+  const clean = await record("2026-01-11");
+  const marked = await record("2026-01-12", "Unverified Evidence");
+
+  async function correct(id: string, timeIn: string, timeOut: string) {
+    const response = await api(`/api/attendance/${id}/correct`, staff.cookie, "POST", {
+      timeIn, timeOut, correctionReason: "Checked duty record",
+    });
+    expect(response.status).toBe(200);
+    return (await response.json()).attendance;
+  }
+
+  expect.soft(await correct(selected.id, "2026-01-10T08:16:00+08:00", "2026-01-10T12:00:00+08:00"))
+    .toMatchObject({ isIrregular: true, irregularReason: expect.stringContaining("Late Time-In after 08:00") });
+  expect.soft(await correct(clean.id, "2026-01-11T08:00:00+08:00", "2026-01-11T12:16:00+08:00"))
+    .toMatchObject({ isIrregular: true, irregularReason: expect.stringContaining("Time-Out outside schedule window"), recordedMinutes: 240 });
+  expect.soft(await correct(marked.id, "2026-01-12T08:16:00+08:00", "2026-01-12T12:00:00+08:00"))
+    .toMatchObject({ isIrregular: true, irregularReason: expect.stringContaining("Late Time-In after 08:00") });
+  expect.soft(await correct(marked.id, "2026-01-12T08:00:00+08:00", "2026-01-12T12:00:00+08:00"))
+    .toMatchObject({ isIrregular: true, irregularReason: "Unverified Evidence" });
+
+  const bulk = "/api/admin/attendance";
+  const picked = await api(`${bulk}/approve-selected`, staff.cookie, "POST", { ids: [selected.id] });
+  expect.soft(picked.status).toBe(409);
+  expect.soft(await picked.json()).toMatchObject({
+    nonQualifying: [{ id: selected.id, reason: "Irregular shift requires individual review" }],
+  });
+  const automatic = await api(`${bulk}/approve-clean`, staff.cookie, "POST");
+  expect(automatic.status).toBe(200);
+  expect.soft(await automatic.json()).toEqual({ approvedCount: 0 });
+  const history = await api("/api/attendance", student.cookie);
+  expect(history.status).toBe(200);
+  expect.soft((await history.json()).items).toEqual(expect.arrayContaining(
+    [selected, clean, marked].map(({ id }) => expect.objectContaining({ id, status: "PENDING", creditedMinutes: 0 })),
+  ));
+}, 25_000);
