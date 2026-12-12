@@ -1,0 +1,302 @@
+import "dotenv/config";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { PrismaClient, type Prisma, type Role } from "@prisma/client";
+import { hash } from "bcryptjs";
+import { afterAll, expect, it, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 25_000 });
+
+const db = new PrismaClient();
+const base = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8080";
+const password = randomUUID();
+const passwordHash = hash(password, 4);
+const users: string[] = [];
+const batches: string[] = [];
+const importedEmails: string[] = [];
+
+async function api(path: string, cookie?: string, method = "GET", body?: object) {
+  const headers = new Headers(cookie ? { cookie } : undefined);
+  if (body && !(body instanceof FormData)) headers.set("content-type", "application/json");
+  return fetch(`${base}${path}`, {
+    method,
+    headers,
+    body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+  });
+}
+
+async function actor(role: Role, fields: Partial<Prisma.UserUncheckedCreateInput> = {}) {
+  const email = `audit15-${randomUUID()}@example.test`;
+  const user = await db.user.create({
+    data: {
+      role,
+      email,
+      fullName: `Audit 15 ${role}`,
+      passwordHash: await passwordHash,
+      status: "ACTIVE",
+      ...fields,
+    },
+  });
+  users.push(user.id);
+  const login = await api("/api/auth/login", undefined, "POST", { email, password });
+  expect(login.status).toBe(200);
+  const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
+  expect(cookie).toMatch(/^techtracker_session=/);
+  return { ...user, cookie: cookie! };
+}
+
+async function batch(technicalStaffId: string, section = "BSIT-4A") {
+  const result = await db.batch.create({
+    data: {
+      technicalStaffId,
+      name: `Audit 15 ${randomUUID()}`,
+      section,
+      academicYear: "2026-2027",
+    },
+  });
+  batches.push(result.id);
+  return result;
+}
+
+async function waitForRowLock(tx: Prisma.TransactionClient) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const [result] = await tx.$queryRaw<{ blocked: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity a WHERE pg_backend_pid() = ANY(pg_blocking_pids(a.pid))
+      ) AS blocked`;
+    if (result.blocked) return;
+    await delay(25);
+  }
+  throw new Error("Request did not wait for the held transaction lock");
+}
+
+function importForm(csv: string, batchId: string, duplicateResolution: string) {
+  const form = new FormData();
+  form.set("batchId", batchId);
+  form.set("duplicateResolution", duplicateResolution);
+  form.set("file", new Blob([csv], { type: "text/csv" }), "students.csv");
+  return form;
+}
+
+afterAll(async () => {
+  await db.auditLog.deleteMany({ where: { actorId: { in: users } } });
+  await db.passwordResetToken.deleteMany({ where: { user: { email: { in: importedEmails } } } });
+  await db.emailOutbox.deleteMany({ where: { toEmail: { in: importedEmails } } });
+  await db.user.deleteMany({ where: { email: { in: importedEmails } } });
+  await db.user.updateMany({ where: { id: { in: users } }, data: { batchId: null } });
+  await db.batch.deleteMany({ where: { id: { in: batches } } });
+  await db.user.deleteMany({ where: { id: { in: users } } });
+  await db.$disconnect();
+});
+
+it("GH #72: rejects mixed email and studentIdNo identities during overwrite without modifying either Student", async () => {
+  const staff = await actor("ADMIN");
+  const batch1 = await batch(staff.id, "BSIT-4A");
+  const batch2 = await batch(staff.id, "BSIT-4B");
+
+  const s1 = `STU-${randomUUID()}`;
+  const s2 = `STU-${randomUUID()}`;
+  const studentA = await actor("STUDENT", {
+    batchId: batch1.id,
+    studentIdNo: s1,
+    fullName: "Alice Original",
+    program: "BSIT",
+    section: "BSIT-4A",
+  });
+  const studentB = await actor("STUDENT", {
+    batchId: batch2.id,
+    studentIdNo: s2,
+    fullName: "Bob Original",
+    program: "BSCS",
+    section: "BSIT-4B",
+  });
+
+  const e3 = `audit15-${randomUUID()}@example.test`;
+  const s3 = `STU-${randomUUID()}`;
+  const e4 = `audit15-${randomUUID()}@example.test`;
+  const s4 = `STU-${randomUUID()}`;
+  const e5 = `audit15-${randomUUID()}@example.test`;
+  const s5 = `STU-${randomUUID()}`;
+  const e6 = `audit15-${randomUUID()}@example.test`;
+  const s6 = `STU-${randomUUID()}`;
+  importedEmails.push(e3, e4, e5, e6);
+
+  const conflictCsv = [
+    "email,studentIdNo,fullName,program,section,password",
+    `${e3},${s3},Charlie Original,BSIT,BSIT-4A,${password}`,
+    `${e4},${s4},Dana Original,BSIT,BSIT-4B,${password}`,
+    `${studentA.email},${s2},Mixed Existing,BSIS,BSIT-4C,${password}`,
+    `${e3},${s4},Mixed Same File,BSIS,BSIT-4C,${password}`,
+  ].join("\n");
+
+  const conflictRes = await api(
+    "/api/admin/students/import",
+    staff.cookie,
+    "POST",
+    importForm(conflictCsv, batch2.id, "overwrite"),
+  );
+  expect(conflictRes.status).toBe(200);
+  const conflictBody = await conflictRes.json();
+  expect(conflictBody.summary).toMatchObject({ created: 2, overwritten: 0, errors: 2 });
+  expect(conflictBody.imported).toBe(2);
+  expect(conflictBody.errors).toHaveLength(2);
+  expect(conflictBody.errors.map((e: { row: { email: string } }) => e.row.email)).toEqual([
+    studentA.email,
+    e3,
+  ]);
+  for (const err of conflictBody.errors) {
+    expect(err.error).toMatch(/different|conflict/i);
+  }
+
+  expect(await db.user.findUniqueOrThrow({ where: { id: studentA.id } })).toMatchObject({
+    fullName: "Alice Original",
+    program: "BSIT",
+    section: "BSIT-4A",
+    batchId: batch1.id,
+  });
+  expect(await db.user.findUniqueOrThrow({ where: { id: studentB.id } })).toMatchObject({
+    fullName: "Bob Original",
+    program: "BSCS",
+    section: "BSIT-4B",
+    batchId: batch2.id,
+  });
+  expect(await db.user.findUniqueOrThrow({ where: { email: e3 } })).toMatchObject({
+    fullName: "Charlie Original",
+    section: "BSIT-4A",
+    batchId: batch2.id,
+  });
+  expect(await db.user.findUniqueOrThrow({ where: { email: e4 } })).toMatchObject({
+    fullName: "Dana Original",
+    section: "BSIT-4B",
+    batchId: batch2.id,
+  });
+
+  // Valid overwrite, skip, and flag still work
+  const validOverwriteCsv = [
+    "email,studentIdNo,fullName,program,section,password",
+    `${studentA.email},${s1},Alice Overwritten,BSIS,BSIT-4B,${password}`,
+  ].join("\n");
+  const overwriteRes = await api(
+    "/api/admin/students/import",
+    staff.cookie,
+    "POST",
+    importForm(validOverwriteCsv, batch2.id, "overwrite"),
+  );
+  expect(overwriteRes.status).toBe(200);
+  expect(await overwriteRes.json()).toMatchObject({ summary: { overwritten: 1, errors: 0 } });
+  expect(await db.user.findUniqueOrThrow({ where: { id: studentA.id } })).toMatchObject({
+    fullName: "Alice Overwritten",
+    program: "BSIS",
+    section: "BSIT-4B",
+    batchId: batch2.id,
+  });
+
+  const skipCsv = [
+    "email,studentIdNo,fullName,program,section,password",
+    `${studentA.email},${s1},Alice Skipped,BSIT,BSIT-4A,${password}`,
+    `${e5},${s5},Eve Created,BSIT,BSIT-4A,${password}`,
+  ].join("\n");
+  const skipRes = await api(
+    "/api/admin/students/import",
+    staff.cookie,
+    "POST",
+    importForm(skipCsv, batch2.id, "skip"),
+  );
+  expect(skipRes.status).toBe(200);
+  expect(await skipRes.json()).toMatchObject({ summary: { created: 1, skipped: 1, errors: 0 } });
+  expect((await db.user.findUniqueOrThrow({ where: { id: studentA.id } })).fullName).toBe(
+    "Alice Overwritten",
+  );
+
+  const flagCsv = [
+    "email,studentIdNo,fullName,program,section,password",
+    `${studentA.email},${s1},Alice Flagged,BSIT,BSIT-4A,${password}`,
+    `${e6},${s6},Frank Created,BSIT,BSIT-4A,${password}`,
+  ].join("\n");
+  const flagRes = await api(
+    "/api/admin/students/import",
+    staff.cookie,
+    "POST",
+    importForm(flagCsv, batch2.id, "flag"),
+  );
+  expect(flagRes.status).toBe(200);
+  expect(await flagRes.json()).toMatchObject({ summary: { created: 1, flagged: 1, errors: 0 } });
+  expect((await db.user.findUniqueOrThrow({ where: { id: studentA.id } })).fullName).toBe(
+    "Alice Overwritten",
+  );
+});
+
+it("GH #72: rejects mixed identities during overwrite after a concurrent duplicate insert", async () => {
+  const staff = await actor("ADMIN");
+  const batch1 = await batch(staff.id, "BSIT-4A");
+  const batch2 = await batch(staff.id, "BSIT-4B");
+
+  const e1 = `audit15-race1-${randomUUID()}@example.test`;
+  const s1 = `STU-RACE1-${randomUUID()}`;
+  const e2 = `audit15-race2-${randomUUID()}@example.test`;
+  const s2 = `STU-RACE2-${randomUUID()}`;
+  importedEmails.push(e1, e2);
+
+  const raceCsv = [
+    "email,studentIdNo,fullName,program,section,password",
+    `${e1},${s2},Race Mixed,BSIS,BSIT-4C,${password}`,
+  ].join("\n");
+
+  let pending: Promise<Response> | undefined;
+  try {
+    await db.$transaction(async (tx) => {
+      await tx.user.create({
+        data: {
+          email: e1,
+          studentIdNo: s1,
+          fullName: "Race One",
+          program: "BSIT",
+          section: "BSIT-4A",
+          passwordHash: await passwordHash,
+          status: "ACTIVE",
+          batchId: batch1.id,
+        },
+      });
+      await tx.user.create({
+        data: {
+          email: e2,
+          studentIdNo: s2,
+          fullName: "Race Two",
+          program: "BSCS",
+          section: "BSIT-4B",
+          passwordHash: await passwordHash,
+          status: "ACTIVE",
+          batchId: batch2.id,
+        },
+      });
+      pending = api(
+        "/api/admin/students/import",
+        staff.cookie,
+        "POST",
+        importForm(raceCsv, batch2.id, "overwrite"),
+      );
+      await waitForRowLock(tx);
+    }, { timeout: 12_000 });
+  } finally {
+    if (pending) {
+      const response = await pending;
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.summary).toMatchObject({ created: 0, overwritten: 0, errors: 1 });
+      expect(body.errors[0]?.row?.email).toBe(e1);
+      expect(await db.user.findUniqueOrThrow({ where: { email: e1 } })).toMatchObject({
+        fullName: "Race One",
+        program: "BSIT",
+        section: "BSIT-4A",
+        batchId: batch1.id,
+      });
+      expect(await db.user.findUniqueOrThrow({ where: { email: e2 } })).toMatchObject({
+        fullName: "Race Two",
+        program: "BSCS",
+        section: "BSIT-4B",
+        batchId: batch2.id,
+      });
+    }
+  }
+});
