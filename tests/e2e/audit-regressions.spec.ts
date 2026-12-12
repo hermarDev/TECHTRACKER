@@ -225,11 +225,11 @@ test("attendance correction sends the picked local time as an ISO timestamp", as
   await entry.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Correct time" }).click();
   const dialog = page.getByRole("dialog", { name: "Correct Attendance Time" });
-  await dialog.locator("#correctTimeIn").fill("2026-01-01T13:30");
+  await dialog.locator("#correctTimeIn").fill("2026-01-01T13:45");
   await dialog.getByLabel("Correction Reason").fill("Correcting the recorded shift start.");
   await dialog.getByRole("button", { name: "Save Correction" }).click();
   await expect(page.getByText("Attendance time corrected")).toBeVisible();
-  expect(submitted.timeIn).toBe(new Date("2026-01-01T13:30").toISOString());
+  expect(submitted.timeIn).toBe("2026-01-01T05:45:00.000Z");
   expect(submitted.timeOut).toBeNull();
 });
 
