@@ -158,8 +158,9 @@ On success, it credits hours using `SystemConfig.creditRoundingRule`, writes an
 `APPROVE_SELECTED_BATCH` audit entry, and returns `{ "approvedCount": number, "ids": string[] }`.
 
 `GET /api/attendance` also includes `creditedMinutes`, `requiredMinutes`, and
-`accreditationEligible` (`creditedMinutes >= ROUND(requiredHours * 60)`) on each
-item's `student` object so Accreditation PDF links are gated by completion.
+`accreditationEligible` on each item's `student` object. The PDF requires an
+active Student in the caller's current scope, accepted Tasks, and sufficient
+credit from closed, approved Duty Shifts within the caller's scope.
 
 ## Implemented: `GET /api/admin/live-duty`
 
@@ -377,7 +378,9 @@ Shift saves the evaluated Schedule start, end, and grace at Time-In. Time-Out,
 open-shift warnings, and corrections use the saved window. Per-student,
 per-Manila-date Schedule completion continues to use the stable Schedule ID.
 
-A correction records the Manila date of the corrected Time-In. Within the same
+A correction keeps the original Manila Duty Shift date. A Time-In on another
+Manila date returns `400` without changing the record. Time-Out may fall on a
+later date and remains subject to the saved Schedule window. Within the same
 Student's records, duplicate Schedule completion or an overlapping Duty Shift
 returns `409`. A correction that removes Time-Out from an approved record
 returns `400`.

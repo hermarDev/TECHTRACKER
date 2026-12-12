@@ -93,9 +93,7 @@ impl SystemPolicy {
             required_pre_ojt_hours: row.try_get("requiredPreOjtHours").unwrap_or(100.0),
             task_categories: row.try_get("taskCategories").unwrap_or_else(|_| json!([])),
             task_templates: row.try_get("taskTemplates").unwrap_or_else(|_| json!([])),
-            credit_rounding_rule: row
-                .try_get::<String, _>("creditRoundingRule")
-                .unwrap_or_else(|_| "EXACT_MINUTES".to_string()),
+            credit_rounding_rule: row.try_get("creditRoundingRule")?,
             allow_self_registration: row.try_get("allowSelfRegistration").unwrap_or(true),
             allow_student_self_tasks: row.try_get("allowStudentSelfTasks").unwrap_or(true),
             auto_accept_self_tasks: row.try_get("autoAcceptSelfTasks").unwrap_or(true),
