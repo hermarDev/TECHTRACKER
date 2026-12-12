@@ -1160,7 +1160,7 @@ pub async fn correct(
         .await?
         .ok_or(AppError::NotFound)?;
     let existing = sqlx::query(
-        r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"scheduleId",
+        r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"shiftDate"::date,"scheduleId",
                   "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",
                   "isIrregular","irregularReason",status::text
            FROM "AttendanceLog" WHERE attendance_log_id=$1 AND "studentId"=$2 FOR UPDATE"#,
@@ -1178,7 +1178,12 @@ pub async fn correct(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let shift_day = time_in.with_timezone(&manila_tz()).date_naive();
+    let shift_day: NaiveDate = existing.try_get("shiftDate")?;
+    if time_in.with_timezone(&manila_tz()).date_naive() != shift_day {
+        return Err(AppError::BadRequest(
+            "Time-In must stay on the original Manila Duty Shift date.".into(),
+        ));
+    }
     let schedule_id: Option<String> = existing.try_get("scheduleId")?;
     if status != "REJECTED" {
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -1250,7 +1255,7 @@ pub async fn correct(
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"shiftDate\"=$8,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"isIrregular\"=$9,\"irregularReason\"=$10,\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"isIrregular\"=$8,\"irregularReason\"=$9,\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -1259,7 +1264,6 @@ pub async fn correct(
     .bind(scope.user_id)
     .bind(reason.trim())
     .bind(attendance_id)
-    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
     .bind(is_irregular)
     .bind(irregular_reason)
     .execute(&mut *tx)

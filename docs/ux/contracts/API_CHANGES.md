@@ -377,7 +377,9 @@ Shift saves the evaluated Schedule start, end, and grace at Time-In. Time-Out,
 open-shift warnings, and corrections use the saved window. Per-student,
 per-Manila-date Schedule completion continues to use the stable Schedule ID.
 
-A correction records the Manila date of the corrected Time-In. Within the same
+A correction keeps the original Manila Duty Shift date. A Time-In on another
+Manila date returns `400` without changing the record. Time-Out may fall on a
+later date and remains subject to the saved Schedule window. Within the same
 Student's records, duplicate Schedule completion or an overlapping Duty Shift
 returns `409`. A correction that removes Time-Out from an approved record
 returns `400`.
