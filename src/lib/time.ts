@@ -92,3 +92,21 @@ export function fromManilaDateTimeInput(value: string | null | undefined): strin
   const date = new Date(withSeconds);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
+
+/**
+ * Resolve a correction input against its original timestamp: when the
+ * (minute-resolution) input still equals the original, return the original
+ * verbatim so seconds/fractional precision survives an unchanged save.
+ * Otherwise return the parsed Manila input, or null when invalid/empty.
+ */
+export function preserveUnchangedManilaTimestamp(
+  value: string | null | undefined,
+  originalIso: string | null | undefined,
+): string | null {
+  const parsed = fromManilaDateTimeInput(value);
+  if (!parsed) return null;
+  if (originalIso && value?.trim() === toManilaDateTimeInput(originalIso)) {
+    return originalIso;
+  }
+  return parsed;
+}

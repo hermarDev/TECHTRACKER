@@ -248,6 +248,124 @@ test.describe("Attendance evidence review modal", () => {
     await expect.poll(() => correctedBody?.timeIn).toBe("2026-11-30T01:00:00.000Z");
   });
 
+  test("preserves unchanged correction timestamps exactly, including seconds (#69)", async ({ page }) => {
+    const secondsRecord = {
+      ...records[0],
+      timeIn: "2026-11-30T00:00:59.123Z",
+      timeOut: "2026-11-30T01:00:00.000Z",
+    };
+    const bodies: { timeIn: string; timeOut: string | null; correctionReason: string }[] = [];
+    await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: ADMIN } }));
+    await page.route("**/api/attendance?*", (route) =>
+      route.fulfill({ json: { items: [secondsRecord], total: 1, cleanPendingCount: 0 } }),
+    );
+    await page.route("**/api/attendance/*/correct", async (route) => {
+      bodies.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true } });
+    });
+
+    await page.goto("/admin/attendance");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+
+    // Unchanged save: both endpoints verbatim (59 whole minutes, not 60).
+    await queue.getByRole("button", { name: /More actions for Alex Student/ }).first().click();
+    await page.getByRole("menuitem", { name: /Correct time/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Correct Attendance Time" });
+    await expect(dialog.getByLabel("Corrected Time-In")).toHaveValue("2026-11-30T08:00");
+    await expect(dialog.getByLabel("Time-Out")).toHaveValue("2026-11-30T09:00");
+    await dialog.getByLabel("Correction Reason *").fill("No change to times");
+    await dialog.getByRole("button", { name: "Save Correction" }).click();
+    await expect.poll(() => bodies[0]).toEqual({
+      timeIn: "2026-11-30T00:00:59.123Z",
+      timeOut: "2026-11-30T01:00:00.000Z",
+      correctionReason: "No change to times",
+    });
+
+    // One-sided edit: edited endpoint parsed, other preserved exactly.
+    await queue.getByRole("button", { name: /More actions for Alex Student/ }).first().click();
+    await page.getByRole("menuitem", { name: /Correct time/ }).click();
+    await expect(dialog.getByLabel("Time-Out")).toHaveValue("2026-11-30T09:00");
+    await dialog.getByLabel("Time-Out").fill("2026-11-30T09:15");
+    await dialog.getByLabel("Correction Reason *").fill("Extend time-out only");
+    await dialog.getByRole("button", { name: "Save Correction" }).click();
+    await expect.poll(() => bodies[1]).toEqual({
+      timeIn: "2026-11-30T00:00:59.123Z",
+      timeOut: "2026-11-30T01:15:00.000Z",
+      correctionReason: "Extend time-out only",
+    });
+  });
+
+  test("isolates correction and escalation drafts per student on Cancel and Escape (#76)", async ({ page }) => {
+    await page.route("**/api/auth/me", (route) => route.fulfill({ json: { user: ADMIN } }));
+    await page.route("**/api/attendance?*", (route) =>
+      route.fulfill({ json: { items: records, total: records.length, cleanPendingCount: 0 } }),
+    );
+    await page.route("**/api/attendance/*/correct", (route) =>
+      route.fulfill({ status: 500, json: { error: "correction rejected" } }),
+    );
+    await page.route("**/api/attendance/*/escalate", (route) =>
+      route.fulfill({ status: 500, json: { error: "escalation rejected" } }),
+    );
+
+    await page.goto("/admin/attendance");
+    const queue = page.locator(
+      '[data-testid="responsive-table-desktop"]:visible, [data-testid="responsive-table-mobile"]:visible',
+    );
+    const openAction = async (student: string, action: "Correct time" | "Escalate") => {
+      await queue.getByRole("button", { name: new RegExp(`More actions for ${student}`) }).first().click();
+      await page.getByRole("menuitem", { name: new RegExp(action) }).click();
+    };
+
+    // Correction: Cancel on student 1, then student 2 starts clean.
+    await openAction("Alex Student", "Correct time");
+    const correctDialog = page.getByRole("dialog", { name: "Correct Attendance Time" });
+    await correctDialog.getByLabel("Correction Reason *").fill("Alex correction draft");
+    await correctDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(correctDialog).toBeHidden();
+
+    await openAction("Jordan Student", "Correct time");
+    await expect(correctDialog.getByLabel("Correction Reason *")).toHaveValue("");
+    await expect(correctDialog.getByText("Correction reason is required.")).toHaveCount(0);
+
+    // Failed save retains the current draft in the still-open dialog.
+    await correctDialog.getByLabel("Correction Reason *").fill("Jordan draft kept");
+    await correctDialog.getByRole("button", { name: "Save Correction" }).click();
+    await expect(correctDialog.getByLabel("Correction Reason *")).toHaveValue("Jordan draft kept");
+
+    // Escape cancels too; reopening student 1 shows no earlier text.
+    await page.keyboard.press("Escape");
+    await expect(correctDialog).toBeHidden();
+    await openAction("Alex Student", "Correct time");
+    await expect(correctDialog.getByLabel("Correction Reason *")).toHaveValue("");
+    await page.keyboard.press("Escape");
+
+    // Escalation: same isolation for summary/policy fields and errors.
+    await openAction("Alex Student", "Escalate");
+    const escalateDialog = page.getByRole("dialog", { name: "Escalate to the Technical Head" });
+    await escalateDialog.getByLabel("Summary *").fill("Alex summary draft");
+    await escalateDialog.getByLabel("Policy Details *").fill("Alex policy draft");
+    await escalateDialog.getByRole("button", { name: "Escalate", exact: true }).click();
+    await expect(escalateDialog.getByLabel("Summary *")).toHaveValue("Alex summary draft");
+    await escalateDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(escalateDialog).toBeHidden();
+
+    await openAction("Jordan Student", "Escalate");
+    await expect(escalateDialog.getByLabel("Summary *")).toHaveValue("");
+    await expect(escalateDialog.getByLabel("Policy Details *")).toHaveValue("");
+    await expect(escalateDialog.getByText("Summary is required.")).toHaveCount(0);
+    await expect(escalateDialog.getByText("Policy details are required.")).toHaveCount(0);
+
+    await escalateDialog.getByLabel("Summary *").fill("Jordan summary");
+    await escalateDialog.getByLabel("Policy Details *").fill("Jordan policy");
+    await page.keyboard.press("Escape");
+    await expect(escalateDialog).toBeHidden();
+    await openAction("Alex Student", "Escalate");
+    await expect(escalateDialog.getByLabel("Summary *")).toHaveValue("");
+    await expect(escalateDialog.getByLabel("Policy Details *")).toHaveValue("");
+  });
+
   test("fits 320px viewport without horizontal overflow while open", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 800 });
     const dialog = await openReview(page);

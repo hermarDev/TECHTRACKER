@@ -40,20 +40,9 @@ pub struct SystemPolicy {
 
 impl SystemPolicy {
     pub fn to_json(&self) -> Value {
-        json!({
-            "requiredPreOjtHours": self.required_pre_ojt_hours,
-            "taskCategories": self.task_categories,
-            "taskTemplates": self.task_templates,
-            "creditRoundingRule": self.credit_rounding_rule,
-            "allowSelfRegistration": self.allow_self_registration,
-            "allowStudentSelfTasks": self.allow_student_self_tasks,
-            "autoAcceptSelfTasks": self.auto_accept_self_tasks,
-            "requireSelfTaskEvidence": self.require_self_task_evidence,
-            "requireActiveShiftForUnassigned": self.require_active_shift_for_unassigned,
-            "allowOpenLabInspections": self.allow_open_lab_inspections,
-            "autoApproveCleanAttendance": self.auto_approve_clean_attendance,
-            "updatedAt": self.updated_at,
-        })
+        let mut value = self.audit_snapshot();
+        value["updatedAt"] = json!(self.updated_at);
+        value
     }
 
     pub fn audit_snapshot(&self) -> Value {
@@ -382,6 +371,35 @@ mod tests {
             "autoApproveCleanAttendance",
         ] {
             assert!(obj.contains_key(key), "missing policy field {key}");
+        }
+    }
+
+    #[test]
+    fn public_json_is_audit_snapshot_plus_updated_at() {
+        let policy = SystemPolicy {
+            required_pre_ojt_hours: 120.0,
+            task_categories: json!(["Hardware"]),
+            task_templates: json!([{"title": "T1"}]),
+            credit_rounding_rule: "NEAREST_QUARTER".to_string(),
+            allow_self_registration: false,
+            allow_student_self_tasks: false,
+            auto_accept_self_tasks: false,
+            require_self_task_evidence: true,
+            require_active_shift_for_unassigned: false,
+            allow_open_lab_inspections: false,
+            auto_approve_clean_attendance: true,
+            updated_at: "2026-12-11T00:00:00Z".to_string(),
+        };
+        let snapshot = policy.audit_snapshot();
+        let api = policy.to_json();
+        let snapshot_obj = snapshot.as_object().expect("snapshot must be an object");
+        let api_obj = api.as_object().expect("public response must be an object");
+        assert_eq!(snapshot_obj.len(), 11);
+        assert!(!snapshot_obj.contains_key("updatedAt"));
+        assert_eq!(api_obj.len(), 12);
+        assert_eq!(api["updatedAt"], json!("2026-12-11T00:00:00Z"));
+        for (key, value) in snapshot_obj {
+            assert_eq!(api_obj.get(key), Some(value), "public field {key} differs");
         }
     }
 }
