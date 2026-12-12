@@ -22,6 +22,8 @@ pub enum AppError {
         batch_count: i64,
         lab_room_count: i64,
     },
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(String),
     #[error("internal: {0}")]
     Internal(String),
     #[error("db error: {0}")]
@@ -48,6 +50,9 @@ impl IntoResponse for AppError {
                     "activeAssignedLabRoomCount": lab_room_count
                 }),
             ),
+            AppError::ServiceUnavailable(m) => {
+                (StatusCode::SERVICE_UNAVAILABLE, json!({"error": m}))
+            }
             AppError::Internal(m) => {
                 tracing::error!("internal error: {m}");
                 (

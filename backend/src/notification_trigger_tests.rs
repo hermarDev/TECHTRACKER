@@ -159,7 +159,9 @@ async fn duty_shift_notifications_cover_staff_decisions_and_bulk_approvals() {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
             r#"INSERT INTO "AttendanceLog" (attendance_log_id,"studentId","batchId","shiftDate","timeIn","timeOut","photoInKey",status,"recordedMinutes","updatedAt")
-               VALUES ($1,$2,$3,CURRENT_DATE+$4,NOW()-INTERVAL '2 hours',NOW(),'fixture.jpg','PENDING',120,NOW())"#,
+               VALUES ($1,$2,$3,CURRENT_DATE+$4,
+                       (CURRENT_DATE+$4)+TIME '00:00', (CURRENT_DATE+$4)+TIME '02:00',
+                       'fixture.jpg','PENDING',120,NOW())"#,
         )
         .bind(&id).bind(&owner.sub).bind(&batch).bind(offset as i32)
         .execute(&f.db).await.unwrap();
@@ -175,9 +177,25 @@ async fn duty_shift_notifications_cover_staff_decisions_and_bulk_approvals() {
         )
         .await;
     }
-    f.expect(Some(&staff), "POST", &format!("/api/attendance/{}/correct", ids[0]),
-        json!({"timeIn":"2026-11-26T00:00:00Z","timeOut":"2026-11-26T03:00:00Z","correctionReason":"Fixed Duty Shift"}),
-        StatusCode::OK).await;
+    let shift_date = sqlx::query_scalar::<_, chrono::NaiveDate>(
+        r#"SELECT "shiftDate"::date FROM "AttendanceLog" WHERE attendance_log_id = $1"#,
+    )
+    .bind(&ids[0])
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    f.expect(
+        Some(&staff),
+        "POST",
+        &format!("/api/attendance/{}/correct", ids[0]),
+        json!({
+            "timeIn": format!("{shift_date}T08:00:00+08:00"),
+            "timeOut": format!("{shift_date}T11:00:00+08:00"),
+            "correctionReason": "Fixed Duty Shift"
+        }),
+        StatusCode::OK,
+    )
+    .await;
     let bulk = "/api/admin/attendance/approve-selected";
     f.expect(
         Some(&staff),

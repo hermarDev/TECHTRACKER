@@ -136,6 +136,114 @@ test.describe("Lab Inspection submission contract", () => {
     await expect(page.getByTestId("autosave-status")).toHaveText("Draft saved on this screen only");
     await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
   });
+
+  test("keeps edited draft and explains conflict when retry returns an earlier receipt", async ({ page }) => {
+    const room = { ...MOCK_ROOM, units: MOCK_ROOM.units.slice(0, 2) };
+    await mockRoom(page, room);
+    let committedReceipt: {
+      id: string;
+      roomId: string;
+      summaryNote: string | null;
+      items: Array<{ unitId: string; condition: string; remarks: string | null; photoKey: string | null }>;
+    } | null = null;
+    let attempts = 0;
+
+    await page.route("**/api/inspections", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      attempts += 1;
+      const body = route.request().postDataJSON();
+      if (attempts === 1) {
+        committedReceipt = {
+          id: "committed-insp-1",
+          roomId: body.roomId,
+          summaryNote: body.summaryNote,
+          items: body.items,
+        };
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({ status: 200, json: { inspection: committedReceipt } });
+    });
+
+    await page.goto(`/inspections/${room.id}`);
+    await page.getByRole("button", { name: "Maintenance", exact: true }).click();
+    await page.getByLabel(/Defect remarks/).fill("Original remark");
+    await page.getByRole("button", { name: "Save & next" }).click();
+    await page.getByRole("button", { name: "Functioning", exact: true }).click();
+
+    await page.getByRole("button", { name: "Review & submit" }).click();
+    const submit = page.getByRole("button", { name: "Submit inspection", exact: true });
+    await submit.click();
+    await expect(page.getByText(/Check your connection and retry/).first()).toBeVisible();
+
+    await page.getByRole("button", { name: "Back to inspection" }).first().click();
+    await page.getByRole("button", { name: "Previous", exact: true }).click();
+    await page.getByRole("button", { name: "Needs repair", exact: true }).click();
+    await page.getByLabel(/Defect remarks/).fill("Updated remark after lost response");
+
+    await page.getByRole("button", { name: "Review & submit" }).click();
+    await submit.click();
+
+    await expect(page.getByText("Inspection submitted", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: /earlier.*already saved/i })).toBeVisible();
+
+    const saved = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith("techtracker-inspection-v2:"));
+      return key ? JSON.parse(localStorage.getItem(key)!) : null;
+    });
+    expect(saved?.items?.u1?.condition).toBe("NEEDS_REPAIR");
+    expect(saved?.items?.u1?.remarks).toBe("Updated remark after lost response");
+
+    await page.getByRole("button", { name: "Back to inspection" }).first().click();
+    await expect(page.getByLabel(/Defect remarks/)).toHaveValue("Updated remark after lost response");
+  });
+
+  test("clears matching draft on identical retry regardless of receipt unit order", async ({ page }) => {
+    const room = { ...MOCK_ROOM, units: MOCK_ROOM.units.slice(0, 2) };
+    await mockRoom(page, room);
+    let committedReceipt: {
+      id: string;
+      roomId: string;
+      summaryNote: string | null;
+      items: Array<{ unitId: string; condition: string; remarks: string | null; photoKey: string | null }>;
+    } | null = null;
+    let attempts = 0;
+
+    await page.route("**/api/inspections", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      attempts += 1;
+      const body = route.request().postDataJSON();
+      if (attempts === 1) {
+        committedReceipt = {
+          id: "committed-insp-2",
+          roomId: body.roomId,
+          summaryNote: body.summaryNote,
+          items: [...body.items].reverse(),
+        };
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({ status: 200, json: { inspection: committedReceipt } });
+    });
+
+    await page.goto(`/inspections/${room.id}`);
+    await page.getByRole("button", { name: "Mark functioning & next" }).click();
+    await page.getByRole("button", { name: "Maintenance", exact: true }).click();
+    await page.getByLabel(/Defect remarks/).fill("  Trim test  ");
+    await page.getByRole("button", { name: "Review & submit" }).click();
+    await page.getByLabel(/Room summary/).fill("  Room summary  ");
+
+    const submit = page.getByRole("button", { name: "Submit inspection", exact: true });
+    await submit.click();
+    await expect(page.getByText(/Check your connection and retry/).first()).toBeVisible();
+    await submit.click();
+
+    await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
+    const remainingKeys = await page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("techtracker-inspection-v2:")),
+    );
+    expect(remainingKeys).toEqual([]);
+  });
 });
 
 test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {

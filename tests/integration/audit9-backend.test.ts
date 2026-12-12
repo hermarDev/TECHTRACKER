@@ -213,7 +213,7 @@ it("checks the overwritten Student's current Batch after waiting for their row",
   }
 }, 25_000);
 
-it("repairs the Manila shift date and maintains current-duty completion and history", async () => {
+it("keeps the original Manila Duty Shift date and permits a late Time-Out correction", async () => {
   const { staff, group, student, schedule } = await scheduleFixture();
   const today = manilaDay();
   const yesterday = manilaDay(new Date(Date.now() - 86_400_000));
@@ -225,26 +225,35 @@ it("repairs the Manila shift date and maintains current-duty completion and hist
       status: "APPROVED", recordedMinutes: 540, creditedMinutes: 540,
     },
   });
-  const response = await correct(original.id, staff.cookie, shiftStamp(today, "08:00"), shiftStamp(today, "17:00"));
-  expect(response.status).toBe(200);
-  const { attendance } = await response.json();
-  expect.soft(attendance.shiftDate.slice(0, 10)).toBe(today);
-  expect.soft(await db.attendanceLog.count({ where: { studentId: student.id, shiftDate: new Date(today) } })).toBe(1);
+  const start = shiftStamp(yesterday, "00:00");
+  for (const timeIn of [new Date(start.getTime() - 1000), shiftStamp(today, "00:00")]) {
+    const timeOut = new Date(timeIn.getTime() + 3_600_000);
+    const response = await correct(original.id, staff.cookie, timeIn, timeOut);
+    expect.soft(response.status).toBe(400);
+    expect.soft(await response.json()).toMatchObject({ error: expect.stringMatching(/original Manila Duty Shift date/i) });
+    expect.soft(await db.attendanceLog.findUniqueOrThrow({ where: { id: original.id } })).toEqual(original);
+  }
+  expect.soft(await db.auditLog.count({ where: { entityId: original.id } })).toBe(0);
+  expect.soft(await db.notification.count({ where: { userId: student.id } })).toBe(0);
   const current = await (await api("/api/attendance/current-duty", student.cookie)).json();
-  expect.soft(current.completedScheduleIds).toContain(schedule.id);
+  expect.soft(current.completedScheduleIds).not.toContain(schedule.id);
   const history = await (await api("/api/attendance", student.cookie)).json();
-  expect.soft(history.items.find(({ id }: { id: string }) => id === original.id).shiftDate.slice(0, 10)).toBe(today);
-  expect((await correct(original.id, staff.cookie, shiftStamp(today, "08:00"), null)).status).toBe(400);
-  expect((await api(`/api/admin/batches/${group.id}`, staff.cookie, "PATCH", {
-    schedule: { id: schedule.id, startTime: "08:00", endTime: "12:00" },
-  })).status).toBe(200);
-  const punch = photoForm("photo");
-  punch.set("action", "TIME_IN");
-  punch.set("shiftDate", today);
-  punch.set("scheduleId", schedule.id);
-  expect((await api("/api/attendance", student.cookie, "POST", punch)).status).toBe(409);
-  const updated = await (await api("/api/attendance", student.cookie)).json();
-  expect(updated.items.find(({ id }: { id: string }) => id === original.id).schedule.endTime).toBe("17:00");
+  expect.soft(history.items.find(({ id }: { id: string }) => id === original.id).shiftDate.slice(0, 10)).toBe(yesterday);
+  const lateTimeOut = shiftStamp(today, "00:01");
+  for (const timeIn of [`${yesterday}T00:00:00+08:00`, start.toISOString()]) {
+    const response = await api(`/api/attendance/${original.id}/correct`, staff.cookie, "POST", {
+      timeIn, timeOut: lateTimeOut, correctionReason: "Verified late Time-Out",
+    });
+    expect(response.status).toBe(200);
+    const { attendance } = await response.json();
+    expect.soft(attendance.shiftDate.slice(0, 10)).toBe(yesterday);
+    expect.soft(Date.parse(attendance.timeIn)).toBe(start.getTime());
+    expect.soft(Date.parse(attendance.timeOut)).toBe(lateTimeOut.getTime());
+    expect.soft(attendance.recordedMinutes).toBe(540);
+  }
+  const removeTimeOut = await correct(original.id, staff.cookie, start, null);
+  expect(removeTimeOut.status).toBe(400);
+  expect(await removeTimeOut.json()).toMatchObject({ error: "Approved attendance must retain Time-Out." });
 });
 
 it("preserves the historical credit window after editing the logical Schedule", async () => {
@@ -326,7 +335,6 @@ it("uses the Time-In Schedule window for Time-Out after a Schedule edit", async 
 it("rejects overlapping and duplicate corrections without moving either record", async () => {
   const { staff, group, student, schedule } = await scheduleFixture();
   const day = manilaDay();
-  const originalDay = manilaDay(new Date(Date.now() - 86_400_000));
   const otherSchedule = await db.schedule.create({
     data: { batchId: group.id, label: "Other Shift", startTime: "10:00", endTime: "14:00" },
   });
@@ -337,8 +345,8 @@ it("rejects overlapping and duplicate corrections without moving either record",
     });
   }
   const existing = await record(day, "08:00", "09:00", schedule.id);
-  const original = await record(originalDay, "11:00", "12:00", schedule.id);
-  const overlapping = await record(originalDay, "13:00", "14:00", otherSchedule.id);
+  const original = await record(day, "11:00", "12:00", schedule.id);
+  const overlapping = await record(day, "13:00", "14:00", otherSchedule.id);
   const duplicate = await correct(original.id, staff.cookie, shiftStamp(day, "10:00"), shiftStamp(day, "11:00"));
   const overlap = await correct(overlapping.id, staff.cookie, shiftStamp(day, "08:30"), shiftStamp(day, "09:30"));
   expect.soft(duplicate.status).toBe(409);

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const DUPLICATE_PHOTO_MESSAGE: &str =
     "This photo was already used for an earlier Duty Shift. Take a fresh photo.";
+const TIME_OUT_OUTSIDE_SCHEDULE: &str = "Time-Out outside schedule window; hours capped.";
 
 /// Active Duty Shift predicate for an `AttendanceLog` aliased as `a`.
 pub const ACTIVE_DUTY_TODAY_SQL: &str =
@@ -201,13 +202,18 @@ pub fn apply_credit_rounding(rule: &str, minutes: i32) -> i32 {
     }
 }
 
-pub async fn credit_rounding_rule(db: &PgPool) -> String {
-    crate::policy::SystemPolicy::load(db)
+async fn credit_rounding_rule(conn: &mut PgConnection) -> Result<String> {
+    crate::policy::SystemPolicy::load_conn(conn)
         .await
-        .ok()
         .map(|policy| policy.credit_rounding_rule)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "EXACT_MINUTES".to_string())
+        .map_err(credit_rounding_unavailable)
+}
+
+fn credit_rounding_unavailable(error: AppError) -> AppError {
+    tracing::warn!(%error, "could not read the System Policy for credit rounding");
+    AppError::ServiceUnavailable(
+        "The System Policy for credit rounding is unavailable. Please retry.".into(),
+    )
 }
 
 pub fn resolve_credited_minutes(
@@ -323,6 +329,26 @@ pub(crate) fn completion_eligible(
     active && required_minutes > 0 && credited_minutes >= required_minutes && !pending_tasks
 }
 
+pub(crate) fn scoped_completion_query<'a>(
+    scope: &ActorScope<'_>,
+    student_ids: &'a [String],
+) -> QueryBuilder<'a, Postgres> {
+    let mut approved = QueryBuilder::<Postgres>::new(
+        r#"SELECT a."studentId", MIN(a."shiftDate")::date AS first_shift,
+                  MAX(a."shiftDate")::date AS last_shift, SUM(a."creditedMinutes") AS minutes,
+                  EXISTS (SELECT 1 FROM "TaskAssignment" ta
+                          WHERE ta.status <> 'ACCEPTED' AND ta."studentId" = a."studentId") AS pending
+           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
+           WHERE a."studentId" = ANY("#,
+    );
+    approved.push_bind(student_ids).push(
+        r#") AND a.status = 'APPROVED' AND a."timeOut" IS NOT NULL AND a."creditedMinutes" > 0"#,
+    );
+    scope.push_batch_scope(&mut approved, "b");
+    approved.push(r#" GROUP BY a."studentId""#);
+    approved
+}
+
 pub(crate) async fn scoped_completion(
     conn: &mut PgConnection,
     scope: &ActorScope<'_>,
@@ -330,21 +356,14 @@ pub(crate) async fn scoped_completion(
     active: bool,
     required_hours: f64,
 ) -> Result<Option<ScopedCompletion>> {
-    let mut approved = QueryBuilder::<Postgres>::new(
-        r#"SELECT MIN(a."shiftDate")::date AS first_shift, MAX(a."shiftDate")::date AS last_shift,
-                  COALESCE(SUM(a."creditedMinutes"), 0)::bigint AS minutes,
-                  EXISTS (SELECT 1 FROM "TaskAssignment" WHERE status <> 'ACCEPTED' AND "studentId" = "#,
-    );
-    approved.push_bind(student_id).push(
-        r#") AS pending
-           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
-           WHERE a."studentId" = "#,
-    );
-    approved.push_bind(student_id).push(
-        r#" AND a.status = 'APPROVED' AND a."timeOut" IS NOT NULL AND a."creditedMinutes" > 0"#,
-    );
-    scope.push_batch_scope(&mut approved, "b");
-    let approved = approved.build().fetch_one(conn).await?;
+    let student_ids = [student_id.to_owned()];
+    let Some(approved) = scoped_completion_query(scope, &student_ids)
+        .build()
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
     let credited_minutes: i64 = approved.try_get("minutes")?;
     let required_minutes = required_hours_to_minutes(required_hours);
     if !completion_eligible(
@@ -476,11 +495,17 @@ pub async fn time_in(
     // Serialize Time-In requests for this student, including simultaneous submissions.
     let mut tx = db.begin().await?;
     // Batch edits take an exclusive Batch row lock before replacing the Schedule window.
-    sqlx::query(r#"SELECT batch_id FROM "Batch" WHERE batch_id=$1 FOR SHARE"#)
-        .bind(input.batch_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let batch_active: bool =
+        sqlx::query_scalar(r#"SELECT "isActive" FROM "Batch" WHERE batch_id=$1 FOR SHARE"#)
+            .bind(input.batch_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    if !batch_active {
+        return Err(AppError::Conflict(
+            "This Batch is inactive. Time-In is closed.".into(),
+        ));
+    }
     let sched = sqlx::query(
         r#"SELECT "startTime","endTime","graceMinutes" FROM "Schedule"
            WHERE schedule_id=$1 AND "batchId"=$2 AND "isActive"=true"#,
@@ -623,8 +648,7 @@ pub async fn time_out(
             .as_ref()
             .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
     );
-    let overlong_reason =
-        outside_window.then(|| "Time-Out outside schedule window; hours capped.".to_string());
+    let overlong_reason = outside_window.then_some(TIME_OUT_OUTSIDE_SCHEDULE);
 
     let policy = crate::policy::SystemPolicy::load_conn(&mut tx).await?;
     let auto_approve = auto_approval_eligible(
@@ -655,7 +679,7 @@ pub async fn time_out(
         .bind(&key)
         .bind(input.photo_hash)
         .bind(recorded)
-        .bind(overlong_reason.as_deref())
+        .bind(overlong_reason)
         .bind(auto_approve)
         .bind(credited)
         .bind(input.attendance_id)
@@ -749,7 +773,6 @@ pub async fn review(
             "Rejection remarks are mandatory.".into(),
         ));
     }
-    let rule = credit_rounding_rule(db).await;
     let mut tx = db.begin().await?;
     let att = sqlx::query(
         "SELECT a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"recordedMinutes\", a.status::text AS att_status, b.technical_staff_id FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id WHERE a.attendance_log_id=$1 FOR UPDATE",
@@ -773,6 +796,7 @@ pub async fn review(
     ensure_approval_has_time_out(status, &time_out)?;
     let recorded_minutes: i32 = att.try_get("recordedMinutes").unwrap_or(0);
     let credited = if status == "APPROVED" {
+        let rule = credit_rounding_rule(&mut tx).await?;
         resolve_credited_minutes(&rule, time_in, time_out, recorded_minutes, false)
     } else {
         0
@@ -863,7 +887,13 @@ async fn approve_clean_with_chunk_size(
     chunk_size: usize,
 ) -> Result<usize> {
     scope.require_staff()?;
-    let rule = credit_rounding_rule(db).await;
+    let rule = {
+        let mut conn = db
+            .acquire()
+            .await
+            .map_err(|error| credit_rounding_unavailable(error.into()))?;
+        credit_rounding_rule(&mut conn).await?
+    };
     let rule = &rule;
     run_approve_clean_chunks(chunk_size, |limit| async move {
         let mut tx = db.begin().await?;
@@ -975,8 +1005,8 @@ pub async fn approve_selected(
         ));
     }
 
-    let rule = credit_rounding_rule(db).await;
     let mut tx = db.begin().await?;
+    let rule = credit_rounding_rule(&mut tx).await?;
     let rows = sqlx::query(
         "SELECT a.attendance_log_id AS id, a.status::text AS att_status, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"isIrregular\", a.\"recordedMinutes\", b.technical_staff_id, u.\"fullName\" AS student_name FROM \"AttendanceLog\" a JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" WHERE a.attendance_log_id = ANY($1) ORDER BY a.attendance_log_id FOR UPDATE OF a",
     )
@@ -1134,7 +1164,6 @@ pub async fn correct(
             ));
         }
     }
-    let rule = credit_rounding_rule(db).await;
     let mut tx = db.begin().await?;
     let (student_id, staff_id): (String, Option<String>) = sqlx::query_as(
         r#"SELECT a."studentId", b.technical_staff_id
@@ -1154,8 +1183,9 @@ pub async fn correct(
         .await?
         .ok_or(AppError::NotFound)?;
     let existing = sqlx::query(
-        r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"scheduleId",
-                  "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",status::text
+        r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"shiftDate"::date,"scheduleId",
+                  "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",
+                  "isIrregular","irregularReason",status::text
            FROM "AttendanceLog" WHERE attendance_log_id=$1 AND "studentId"=$2 FOR UPDATE"#,
     )
     .bind(attendance_id)
@@ -1171,7 +1201,12 @@ pub async fn correct(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let shift_day = time_in.with_timezone(&manila_tz()).date_naive();
+    let shift_day: NaiveDate = existing.try_get("shiftDate")?;
+    if time_in.with_timezone(&manila_tz()).date_naive() != shift_day {
+        return Err(AppError::BadRequest(
+            "Time-In must stay on the original Manila Duty Shift date.".into(),
+        ));
+    }
     let schedule_id: Option<String> = existing.try_get("scheduleId")?;
     if status != "REJECTED" {
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -1205,20 +1240,46 @@ pub async fn correct(
     }
 
     let schedule_window = attendance_schedule_window(&mut tx, &existing).await?;
-    let (recorded, _) = schedule_capped_recorded_minutes(
-        time_in,
-        time_out,
-        schedule_window
-            .as_ref()
-            .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace)),
-    );
+    let schedule = schedule_window
+        .as_ref()
+        .map(|(start, end, grace)| (start.as_str(), end.as_str(), *grace));
+    let (recorded, outside_window) = schedule_capped_recorded_minutes(time_in, time_out, schedule);
+    let mut is_irregular: bool = existing.try_get("isIrregular")?;
+    let mut irregular_reason: Option<String> = existing.try_get("irregularReason")?;
+    if let Some((start, end, grace)) = schedule {
+        let time_in_reason = |time: DateTime<Utc>| {
+            let minutes = time.with_timezone(&manila_tz()).num_seconds_from_midnight() as i32 / 60;
+            evaluate_time_in_regularity(minutes, start, end, grace).1
+        };
+        let previous_time_in_reason = time_in_reason(before_in);
+        let corrected_time_in_reason = time_in_reason(time_in);
+        // Replace Schedule reasons while retaining any independent flag or reason.
+        let reasons: Vec<&str> = irregular_reason
+            .as_deref()
+            .into_iter()
+            .flat_map(|reason| reason.split('\n'))
+            .filter(|reason| {
+                Some(*reason) != previous_time_in_reason.as_deref()
+                    && *reason != TIME_OUT_OUTSIDE_SCHEDULE
+            })
+            .chain(
+                (is_irregular && irregular_reason.is_none())
+                    .then_some("Previously marked irregular."),
+            )
+            .chain(corrected_time_in_reason.as_deref())
+            .chain(outside_window.then_some(TIME_OUT_OUTSIDE_SCHEDULE))
+            .collect();
+        is_irregular = !reasons.is_empty();
+        irregular_reason = is_irregular.then(|| reasons.join("\n"));
+    }
     let credited = if status == "APPROVED" {
+        let rule = credit_rounding_rule(&mut tx).await?;
         resolve_credited_minutes(&rule, time_in, time_out, recorded, false)
     } else {
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"shiftDate\"=$8,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"isIrregular\"=$8,\"irregularReason\"=$9,\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -1227,7 +1288,8 @@ pub async fn correct(
     .bind(scope.user_id)
     .bind(reason.trim())
     .bind(attendance_id)
-    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
+    .bind(is_irregular)
+    .bind(irregular_reason)
     .execute(&mut *tx)
     .await?;
     crate::audit::write_audit_log_tx(
@@ -1677,6 +1739,196 @@ pub(crate) mod tests {
         assert!(!super_sql.contains("technical_staff_id"));
         assert!(super_sql.contains(" ORDER BY a.attendance_log_id LIMIT "));
         assert!(super_sql.ends_with(" FOR UPDATE OF a"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn policy_read_failure_blocks_credit_writes_until_recovery() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let db = test_pool(1).await;
+        let tag = Uuid::new_v4().to_string();
+        let staff = format!("rounding-staff-{tag}");
+        let student = format!("rounding-student-{tag}");
+        let batch = format!("rounding-batch-{tag}");
+        let ids = ["review", "selected", "clean", "correct"].map(|name| format!("{tag}-{name}"));
+        let scope = ActorScope {
+            user_id: &staff,
+            role: crate::scope::Role::Admin,
+        };
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id,email,"passwordHash","fullName",role,status,"updatedAt")
+               VALUES ($1,$1 || '@test.local','hash','Staff','ADMIN','ACTIVE',NOW()),
+                      ($2,$2 || '@test.local','hash','Student','STUDENT','ACTIVE',NOW())"#,
+        )
+        .bind(&staff)
+        .bind(&student)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO "Batch" (batch_id,name,section,"academicYear",technical_staff_id,"updatedAt")
+               VALUES ($1,$1,'A','2026-2027',$2,NOW())"#,
+        )
+        .bind(&batch)
+        .bind(&staff)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let first_in: DateTime<Utc> = "2026-01-10T00:00:00Z".parse().unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            let time_in = first_in + chrono::Duration::days(index as i64);
+            let time_out = time_in + chrono::Duration::minutes(17);
+            let (status, credited) = if index == 3 {
+                ("APPROVED", 9)
+            } else {
+                ("PENDING", 0)
+            };
+            sqlx::query(
+                r#"INSERT INTO "AttendanceLog"
+                       (attendance_log_id,"studentId","batchId","shiftDate","timeIn","timeOut","photoInKey",
+                        status,"recordedMinutes","creditedMinutes","updatedAt")
+                   VALUES ($1,$2,$3,$4,$5,$6,'fixture.png',$7::"AttendanceStatus",17,$8,NOW())"#,
+            )
+            .bind(id)
+            .bind(&student)
+            .bind(&batch)
+            .bind(time_in.date_naive().and_hms_opt(0, 0, 0).unwrap())
+            .bind(time_in)
+            .bind(time_out)
+            .bind(status)
+            .bind(credited)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // Only this test's connection sees the unreadable policy.
+        sqlx::raw_sql(
+            r#"CREATE TEMP TABLE "SystemConfig" (LIKE public."SystemConfig" INCLUDING ALL);
+               ALTER TABLE "SystemConfig" ALTER COLUMN "creditRoundingRule" DROP NOT NULL;
+               INSERT INTO "SystemConfig" (system_config_id,"creditRoundingRule","updatedAt")
+               VALUES ('singleton',NULL,NOW());"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let snapshot = r#"SELECT to_jsonb(a) FROM "AttendanceLog" a
+                          WHERE attendance_log_id = ANY($1) ORDER BY attendance_log_id"#;
+        let before: Vec<serde_json::Value> = sqlx::query_scalar(snapshot)
+            .bind(&ids[..])
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        let corrected_in = first_in + chrono::Duration::days(3);
+        let corrected_out = Some(corrected_in + chrono::Duration::minutes(19));
+        let results = [
+            (
+                "review",
+                review(&db, &scope, &ids[0], "APPROVED", "").await.map(drop),
+            ),
+            (
+                "approve-selected",
+                approve_selected(&db, &scope, &ids[1..2], None)
+                    .await
+                    .map(drop),
+            ),
+            ("approve-clean", approve_clean(&db, &scope).await.map(drop)),
+            (
+                "correct",
+                correct(
+                    &db,
+                    &scope,
+                    &ids[3],
+                    corrected_in,
+                    corrected_out,
+                    "Verified times",
+                )
+                .await
+                .map(drop),
+            ),
+        ];
+        let after: Vec<serde_json::Value> = sqlx::query_scalar(snapshot)
+            .bind(&ids[..])
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert!(
+            before == after,
+            "Duty Shifts changed with an unreadable policy: {results:?}"
+        );
+        for (operation, result) in results {
+            let response = result.expect_err(operation).into_response();
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{operation}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                body["error"].as_str().unwrap().contains("retry"),
+                "{operation}"
+            );
+        }
+
+        sqlx::query(r#"UPDATE "SystemConfig" SET "creditRoundingRule" = 'ROUND_DOWN_15'"#)
+            .execute(&db)
+            .await
+            .unwrap();
+        let reviewed = review(&db, &scope, &ids[0], "APPROVED", "").await.unwrap();
+        assert_eq!(reviewed.get::<i32, _>("creditedMinutes"), 15);
+        assert!(matches!(
+            approve_selected(&db, &scope, &ids[1..2], None)
+                .await
+                .unwrap(),
+            ApproveSelectedOutcome::Approved {
+                approved_count: 1,
+                ..
+            }
+        ));
+        assert_eq!(approve_clean(&db, &scope).await.unwrap(), 1);
+        let corrected = correct(
+            &db,
+            &scope,
+            &ids[3],
+            corrected_in,
+            corrected_out,
+            "Verified times",
+        )
+        .await
+        .unwrap();
+        assert_eq!(corrected.get::<i32, _>("creditedMinutes"), 15);
+        for id in &ids[1..3] {
+            assert_eq!(
+                attendance_row(&db, id)
+                    .await
+                    .unwrap()
+                    .get::<i32, _>("creditedMinutes"),
+                15
+            );
+        }
+
+        sqlx::query(r#"UPDATE "SystemConfig" SET "creditRoundingRule" = 'EXACT_MINUTES'"#)
+            .execute(&db)
+            .await
+            .unwrap();
+        let exact = correct(
+            &db,
+            &scope,
+            &ids[3],
+            corrected_in,
+            corrected_out,
+            "Verified times",
+        )
+        .await
+        .unwrap();
+        assert_eq!(exact.get::<i32, _>("creditedMinutes"), 19);
     }
 
     #[tokio::test]

@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMinutesHm, logRecordedMinutes } from "@/lib/hours";
-import { formatMandaueDate, formatMandaueDateTime, fromManilaDateTimeInput, toManilaDateTimeInput } from "@/lib/time";
+import { formatMandaueDate, formatMandaueDateTime, preserveUnchangedManilaTimestamp, toManilaDateTimeInput } from "@/lib/time";
 import { useWorkspaceSession } from "@/lib/workspace-session";
 
 type Item = { 
@@ -326,6 +326,7 @@ function AdminAttendanceContent() {
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => {
                 setCorrectDialogOpen(item.id);
+                setCorrectReason("");
                 setCorrectReasonError("");
                 setCorrectTimeIn(toManilaDateTimeInput(item.timeIn));
                 setCorrectTimeOut(toManilaDateTimeInput(item.timeOut));
@@ -334,6 +335,8 @@ function AdminAttendanceContent() {
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => {
                 setEscalateDialogOpen(item.id);
+                setEscalateSummary("");
+                setEscalatePolicy("");
                 setEscalateErrors({ summary: "", policy: "" });
               }}>
                 <AlertTriangle className="size-4" />Escalate
@@ -373,13 +376,33 @@ function AdminAttendanceContent() {
     },
   ];
 
+  // Cancel/Escape clears the draft so it cannot leak to another student;
+  // failed saves keep the dialog open and never reach these helpers.
+  const closeCorrectDialog = () => {
+    setCorrectDialogOpen(null);
+    setCorrectTimeIn("");
+    setCorrectTimeOut("");
+    setCorrectReason("");
+    setCorrectReasonError("");
+  };
+
+  const closeEscalateDialog = () => {
+    setEscalateDialogOpen(null);
+    setEscalateSummary("");
+    setEscalatePolicy("");
+    setEscalateErrors({ summary: "", policy: "" });
+  };
+
   const handleCorrect = async (id: string) => {
     if (!correctReason.trim()) {
       setCorrectReasonError("Correction reason is required.");
       return;
     }
-    const parsedTimeIn = fromManilaDateTimeInput(correctTimeIn);
-    const parsedTimeOut = correctTimeOut ? fromManilaDateTimeInput(correctTimeOut) : null;
+    const target = items.find((item) => item.id === id);
+    const parsedTimeIn = preserveUnchangedManilaTimestamp(correctTimeIn, target?.timeIn);
+    const parsedTimeOut = correctTimeOut
+      ? preserveUnchangedManilaTimestamp(correctTimeOut, target?.timeOut)
+      : null;
     if (!parsedTimeIn || (correctTimeOut && !parsedTimeOut)) {
       toast.error("Enter valid Asia/Manila date and time values.");
       return;
@@ -397,10 +420,7 @@ function AdminAttendanceContent() {
       });
       if (response.ok) {
         toast.success("Attendance time corrected");
-        setCorrectDialogOpen(null);
-        setCorrectTimeIn("");
-        setCorrectTimeOut("");
-        setCorrectReason("");
+        closeCorrectDialog();
         reload();
       } else {
         const body = await response.json();
@@ -424,9 +444,7 @@ function AdminAttendanceContent() {
       });
       if (response.ok) {
         toast.success("Escalated to the Technical Head");
-        setEscalateDialogOpen(null);
-        setEscalateSummary("");
-        setEscalatePolicy("");
+        closeEscalateDialog();
         reload();
       } else {
         const body = await response.json();
@@ -601,7 +619,7 @@ function AdminAttendanceContent() {
             onReject={(id, autoAdvance) => void review(id, "REJECTED", autoAdvance)}
           />
 
-          <Dialog open={correctDialogOpen !== null} onOpenChange={(open) => !open && setCorrectDialogOpen(null)}>
+          <Dialog open={correctDialogOpen !== null} onOpenChange={(open) => !open && closeCorrectDialog()}>
             <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Correct Attendance Time</DialogTitle>
@@ -661,13 +679,13 @@ function AdminAttendanceContent() {
                 </div>
               </div>
               <DialogFooter>
-                <Button type="button" variant="outline" className="min-h-11" onClick={() => setCorrectDialogOpen(null)}>Cancel</Button>
+                <Button type="button" variant="outline" className="min-h-11" onClick={closeCorrectDialog}>Cancel</Button>
                 <Button type="button" className="min-h-11" onClick={() => correctDialogOpen && handleCorrect(correctDialogOpen)}>Save Correction</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
 
-          <Dialog open={escalateDialogOpen !== null} onOpenChange={(open) => !open && setEscalateDialogOpen(null)}>
+          <Dialog open={escalateDialogOpen !== null} onOpenChange={(open) => !open && closeEscalateDialog()}>
             <DialogContent className="sm:max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Escalate to the Technical Head</DialogTitle>
@@ -712,7 +730,7 @@ function AdminAttendanceContent() {
                 </div>
               </div>
               <DialogFooter>
-                <Button type="button" variant="outline" className="min-h-11" onClick={() => setEscalateDialogOpen(null)}>Cancel</Button>
+                <Button type="button" variant="outline" className="min-h-11" onClick={closeEscalateDialog}>Cancel</Button>
                 <Button type="button" variant="destructive" className="min-h-11" onClick={() => escalateDialogOpen && handleEscalate(escalateDialogOpen)}>Escalate</Button>
               </DialogFooter>
             </DialogContent>

@@ -197,6 +197,110 @@ test("flags legacy key-only photos and requires replacement or removal", async (
   await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
 });
 
+test("flags only missing unit photo on restore while preserving condition, remarks, other valid photos, and surviving transient failures", async ({ page }) => {
+  await mockStudent(page);
+  let failRoomFetch = true;
+  await page.route("**/api/inspections/rooms/room-multi", (route) => {
+    if (failRoomFetch) {
+      return route.fulfill({ status: 503, json: { error: "Temporary outage" } });
+    }
+    return route.fulfill({
+      json: {
+        room: {
+          id: "room-multi",
+          name: "Lab Multi",
+          building: "IT",
+          units: [
+            { id: "unit-1", unitCode: "WS-01", condition: "FUNCTIONING" },
+            { id: "unit-2", unitCode: "WS-02", condition: "FUNCTIONING" },
+          ],
+        },
+      },
+    });
+  });
+
+  let uploadCount = 0;
+  let failUploads = true;
+  await page.route("**/api/uploads", (route) => {
+    uploadCount += 1;
+    if (failUploads) {
+      return route.fulfill({ status: 503, json: { error: "Temporary upload outage" } });
+    }
+    return route.fulfill({ json: { file: { key: `uploads/student-a/photo-${uploadCount}.png`, name: photo.name } } });
+  });
+
+  let submittedItems: Array<{ unitId: string; condition: string; remarks: string | null; photoKey: string | null }> = [];
+  await page.route("**/api/inspections", (route) => {
+    submittedItems = route.request().postDataJSON().items;
+    return route.fulfill({ status: 201, json: { inspection: { id: "inspection-multi" } } });
+  });
+
+  // Start with a valid draft + photo on WS-02, and an expired key-only photo on WS-01.
+  failRoomFetch = false;
+  await page.goto("/inspections/room-multi");
+  await page.getByRole("button", { name: "Mark functioning & next" }).click();
+  await page.getByRole("button", { name: "Needs repair", exact: true }).click();
+  await page.getByLabel(/Defect remarks/).fill("Keep WS-02 remarks");
+  await page.getByTestId("upload-input-unit-2").setInputFiles({ ...photo, name: "valid-ws02.png" });
+  await expect(page.getByText("Attached to draft")).toBeVisible();
+
+  await page.evaluate(() => {
+    const storageKey = "techtracker-inspection-v2:student-a:room-multi";
+    const draft = JSON.parse(localStorage.getItem(storageKey)!);
+    draft.items["unit-1"] = {
+      condition: "NEEDS_MAINTENANCE",
+      remarks: "Keep WS-01 remarks",
+      reviewed: true,
+      photoKey: "uploads/student-a/expired-ws01.png",
+      photoName: "expired-ws01.png",
+    };
+    localStorage.setItem(storageKey, JSON.stringify(draft));
+  });
+
+  // Simulate a transient network failure on restore, then recover on reload.
+  failRoomFetch = true;
+  await page.reload();
+  await expect(page.getByText(/Laboratory room could not be loaded/)).toBeVisible();
+  expect(await storedPhotoNames(page)).toEqual(["valid-ws02.png"]);
+
+  failRoomFetch = false;
+  await page.reload();
+
+  // Only WS-01 is flagged as missing; WS-01 condition & remarks are preserved.
+  await expect(page.getByText("Upload or remove the missing draft photos for WS-01.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Maintenance", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel(/Defect remarks/)).toHaveValue("Keep WS-01 remarks");
+  await expect(page.getByText(/This draft photo is missing/)).toBeVisible();
+
+  // WS-02 condition, remarks, and valid photo remain usable.
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Needs repair", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel(/Defect remarks/)).toHaveValue("Keep WS-02 remarks");
+  await expect(page.getByText("Attached to draft")).toBeVisible();
+  await expect(page.getByText(/This draft photo is missing/)).toHaveCount(0);
+
+  // Recover WS-01 by uploading a replacement photo, then hit a transient upload failure.
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await page.getByTestId("upload-input-unit-1").setInputFiles({ ...photo, name: "recovered-ws01.png" });
+  await expect(page.getByText("Attached to draft")).toBeVisible();
+  await expect(page.getByText(/This draft photo is missing/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Review & submit" }).click();
+  const submit = page.getByRole("button", { name: "Submit inspection", exact: true });
+  await submit.click();
+  await expect(page.getByText(/Could not upload the photo for WS-01/)).toBeVisible();
+  expect(await storedPhotoNames(page)).toEqual(["recovered-ws01.png", "valid-ws02.png"]);
+
+  // Transient outage clears -> retry succeeds with both photos.
+  failUploads = false;
+  await submit.click();
+  await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
+  expect(submittedItems).toEqual([
+    expect.objectContaining({ unitId: "unit-1", condition: "NEEDS_MAINTENANCE", remarks: "Keep WS-01 remarks", photoKey: expect.stringMatching(/^uploads\/student-a\/photo-/) }),
+    expect.objectContaining({ unitId: "unit-2", condition: "NEEDS_REPAIR", remarks: "Keep WS-02 remarks", photoKey: expect.stringMatching(/^uploads\/student-a\/photo-/) }),
+  ]);
+});
+
 test("keeps prepared photo in memory and shows recovery when IndexedDB write fails", async ({ page }) => {
   await mockStudent(page);
   await mockRoom(page, "room-a");

@@ -32,6 +32,15 @@ pub struct OpenedEvidence {
     pub etag: String,
 }
 
+fn is_known_commit_rollback(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Database(db_err) => !db_err
+            .code()
+            .is_some_and(|code| code.starts_with("08") || code.starts_with("57")),
+        _ => false,
+    }
+}
+
 /// Tracks written upload keys and deletes orphan files unless committed.
 pub struct UploadGuard {
     storage: EvidenceStorage,
@@ -66,11 +75,21 @@ impl UploadGuard {
                 return Err(err);
             }
         };
+        // Disarm drop-time deletion before COMMIT so cancellation or lost confirmation
+        // cannot erase Evidence referenced by a committed record.
+        self.commit();
         if let Err(err) = tx.commit().await {
-            self.rollback().await;
+            if is_known_commit_rollback(&err) {
+                self.rollback().await;
+            } else {
+                tracing::warn!(
+                    error = %err,
+                    key_count = self.keys.len(),
+                    "database commit outcome uncertain; preserving staged evidence"
+                );
+            }
             return Err(err.into());
         }
-        self.commit();
         Ok(value)
     }
 }
@@ -361,7 +380,11 @@ fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             }
             if in_scan {
                 output.extend_from_slice(&bytes[scan_start..]);
-                return Ok(if removed_metadata { output } else { bytes.to_vec() });
+                return Ok(if removed_metadata {
+                    output
+                } else {
+                    bytes.to_vec()
+                });
             }
             continue;
         }
@@ -408,7 +431,11 @@ fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         marker_from_scan = false;
     }
 
-    Ok(if removed_metadata { output } else { bytes.to_vec() })
+    Ok(if removed_metadata {
+        output
+    } else {
+        bytes.to_vec()
+    })
 }
 
 fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -615,8 +642,10 @@ mod tests {
 
         // Verify upload is also rolled back if result is Ok(()) but tx.commit() fails.
         let result = upload.finish_tx(tx, Ok(())).await;
-        assert!(matches!(result, Err(AppError::Db(sqlx::Error::Database(err)))
-            if err.code().as_deref() == Some("23503")));
+        assert!(
+            matches!(result, Err(AppError::Db(sqlx::Error::Database(err)))
+            if err.code().as_deref() == Some("23503"))
+        );
         assert!(!dir.0.join(&key).exists());
     }
 
@@ -657,7 +686,10 @@ mod tests {
         png.extend_from_slice(&exif_chunk);
         png.extend_from_slice(&chunk(b"tEXt", b"Comment\0secret-text"));
         png.extend_from_slice(&chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0<xmp/>"));
-        png.extend_from_slice(&chunk(b"zTXt", b"Software\0\0\x78\x9c\x03\x00\x00\x00\x00\x01"));
+        png.extend_from_slice(&chunk(
+            b"zTXt",
+            b"Software\0\0\x78\x9c\x03\x00\x00\x00\x00\x01",
+        ));
         png.extend_from_slice(&idat_chunk);
         png.extend_from_slice(&iend_chunk);
         png.extend_from_slice(&exif_chunk);
@@ -675,12 +707,8 @@ mod tests {
         let storage = EvidenceStorage::new(dir.0.clone());
         let (png, expected) = minimal_png_with_exif();
 
-        let prepared = EvidenceStorage::prepare_bytes(
-            png,
-            AllowedMedia::ImageOnly,
-            "Invalid image.",
-        )
-        .unwrap();
+        let prepared =
+            EvidenceStorage::prepare_bytes(png, AllowedMedia::ImageOnly, "Invalid image.").unwrap();
         assert_eq!(prepared.mime, "image/png");
         assert_eq!(prepared.ext, ".png");
         assert_eq!(prepared.bytes, expected);
@@ -713,7 +741,9 @@ mod tests {
             EvidenceStorage::prepare_bytes(b"<html>nope</html>".to_vec(), AllowedMedia::ImageOrPdf, "Bad"),
             Err(AppError::BadRequest(msg)) if msg == "Bad"
         ));
-        assert!(EvidenceStorage::prepare_bytes(Vec::new(), AllowedMedia::ImageOrPdf, "Bad").is_err());
+        assert!(
+            EvidenceStorage::prepare_bytes(Vec::new(), AllowedMedia::ImageOrPdf, "Bad").is_err()
+        );
     }
 
     #[tokio::test]
@@ -722,7 +752,10 @@ mod tests {
         let storage = EvidenceStorage::new(dir.0.clone());
 
         {
-            let _guard = storage.save_one("uploads/u1/drop.pdf", b"%PDF-1.7").await.unwrap();
+            let _guard = storage
+                .save_one("uploads/u1/drop.pdf", b"%PDF-1.7")
+                .await
+                .unwrap();
             assert!(dir.0.join("uploads/u1/drop.pdf").exists());
         }
         assert!(!dir.0.join("uploads/u1/drop.pdf").exists());
@@ -796,10 +829,22 @@ mod tests {
 
     #[test]
     fn owns_user_upload_enforces_safe_user_prefix() {
-        assert!(EvidenceStorage::owns_user_upload("user-1", "uploads/user-1/ok.jpg"));
-        assert!(!EvidenceStorage::owns_user_upload("user-1", "uploads/user-2/ok.jpg"));
-        assert!(!EvidenceStorage::owns_user_upload("user-1", "uploads/user-1/../user-2/x.jpg"));
-        assert!(!EvidenceStorage::owns_user_upload("user-1", "tasks/user-1/ok.jpg"));
+        assert!(EvidenceStorage::owns_user_upload(
+            "user-1",
+            "uploads/user-1/ok.jpg"
+        ));
+        assert!(!EvidenceStorage::owns_user_upload(
+            "user-1",
+            "uploads/user-2/ok.jpg"
+        ));
+        assert!(!EvidenceStorage::owns_user_upload(
+            "user-1",
+            "uploads/user-1/../user-2/x.jpg"
+        ));
+        assert!(!EvidenceStorage::owns_user_upload(
+            "user-1",
+            "tasks/user-1/ok.jpg"
+        ));
     }
 
     #[test]
@@ -843,7 +888,9 @@ mod tests {
         assert_eq!(cleaned, expected);
         assert!(!cleaned.windows(exif.len()).any(|window| window == exif));
         assert!(!cleaned.windows(iptc.len()).any(|window| window == iptc));
-        assert!(!cleaned.windows(comment.len()).any(|window| window == comment));
+        assert!(!cleaned
+            .windows(comment.len())
+            .any(|window| window == comment));
         assert!(!cleaned.windows(12).any(|window| window == b"XMP metadata"));
     }
 
@@ -881,9 +928,400 @@ mod tests {
 
     #[test]
     fn rejects_truncated_metadata_containers() {
+        assert!(EvidenceStorage::prepare_bytes(
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+            AllowedMedia::ImageOnly,
+            "bad"
+        )
+        .is_err());
+    }
+
+    #[derive(Clone, Copy)]
+    enum CommitProxyMode {
+        DropReply,
+        HoldReply,
+    }
+
+    async fn spawn_commit_proxy(
+        target_addr: &str,
+        mode: CommitProxyMode,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<tokio::sync::Notify>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = target_addr.to_string();
+        let committed_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify = committed_notify.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((client, _)) = listener.accept().await else {
+                    break;
+                };
+                let target = target.clone();
+                let notify = notify.clone();
+                tokio::spawn(async move {
+                    let Ok(server) = TcpStream::connect(&target).await else {
+                        return;
+                    };
+                    let (mut cr, mut cw) = client.into_split();
+                    let (mut sr, mut sw) = server.into_split();
+                    let commit_sent =
+                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let commit_sent_s = commit_sent.clone();
+                    let (drop_tx, mut drop_rx) = tokio::sync::oneshot::channel::<()>();
+
+                    let c2s = tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let mut tail = Vec::new();
+                        loop {
+                            let n = match cr.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => n,
+                            };
+                            tail.extend_from_slice(&buf[..n]);
+                            if tail.windows(b"COMMIT\0".len()).any(|w| w == b"COMMIT\0") {
+                                commit_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            if tail.len() > 16 {
+                                let drain = tail.len() - 16;
+                                tail.drain(..drain);
+                            }
+                            if sw.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    let s2c = tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let mut tail = Vec::new();
+                        loop {
+                            let n = match sr.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => n,
+                            };
+                            if commit_sent_s.load(std::sync::atomic::Ordering::SeqCst) {
+                                tail.extend_from_slice(&buf[..n]);
+                                if tail.windows(b"COMMIT\0".len()).any(|w| w == b"COMMIT\0") {
+                                    notify.notify_waiters();
+                                    match mode {
+                                        CommitProxyMode::DropReply => {
+                                            let _ = drop_tx.send(());
+                                            break;
+                                        }
+                                        CommitProxyMode::HoldReply => {
+                                            tokio::time::sleep(std::time::Duration::from_secs(30))
+                                                .await;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if tail.len() > 16 {
+                                    let drain = tail.len() - 16;
+                                    tail.drain(..drain);
+                                }
+                            }
+                            if cw.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    tokio::select! {
+                        _ = &mut drop_rx => {}
+                        _ = c2s => {}
+                        _ = s2c => {}
+                    }
+                });
+            }
+        });
+
+        (addr, committed_notify, handle)
+    }
+
+    fn proxy_db_url(proxy_addr: std::net::SocketAddr) -> (String, String) {
+        let _ = dotenvy::from_filename("../.env");
+        let _ = dotenvy::dotenv();
+        let raw = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgresql://techtracker:techtracker_dev@127.0.0.1:5444/techtracker".into()
+        });
+        let (scheme_user, rest) = raw.split_once('@').expect("DATABASE_URL must have @");
+        let (host_port, path_and_query) = rest.split_once('/').expect("DATABASE_URL must have /");
+        let target_addr = if host_port.contains(':') {
+            host_port.to_string()
+        } else {
+            format!("{host_port}:5432")
+        };
+        let proxied = format!("{scheme_user}@{proxy_addr}/{path_and_query}");
+        (target_addr, proxied)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn uncertain_commit_and_cancellation_preserve_duty_shift_and_task_evidence() {
+        use crate::duty::{manila_tz, time_in, time_out, TimeInInput, TimeOutInput};
+        use crate::scope::{ActorScope, Role};
+        use crate::tasks::submit as submit_task;
+        use chrono::Utc;
+        use sha2::{Digest, Sha256};
+        use sqlx::postgres::PgPoolOptions;
+
+        let direct_pool = test_pool(2).await;
+        let (storage, _dir) = temp_storage_with_dir();
+        let tag = Uuid::new_v4().to_string();
+        let coord = format!("u81-coord-{tag}");
+        let stu = format!("u81-stu-{tag}");
+        let batch = format!("u81-batch-{tag}");
+        let sched = format!("u81-sched-{tag}");
+        let task_id = format!("u81-task-{tag}");
+        let assign_id = format!("u81-assign-{tag}");
+
+        sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"updatedAt\") VALUES ($1,$2,'hash',$1,'ADMIN','ACTIVE',NOW())")
+            .bind(&coord).bind(format!("{coord}@test.local")).execute(&direct_pool).await.unwrap();
+        sqlx::query("INSERT INTO \"Batch\" (batch_id,name,section,\"academicYear\",technical_staff_id,\"updatedAt\") VALUES ($1,$2,'A','2026-2027',$3,NOW())")
+            .bind(&batch).bind(format!("Batch-{tag}")).bind(&coord).execute(&direct_pool).await.unwrap();
+        sqlx::query("INSERT INTO \"User\" (user_id,email,\"passwordHash\",\"fullName\",role,status,\"batchId\",\"updatedAt\") VALUES ($1,$2,'hash',$1,'STUDENT','ACTIVE',$3,NOW())")
+            .bind(&stu).bind(format!("{stu}@test.local")).bind(&batch).execute(&direct_pool).await.unwrap();
+        sqlx::query("INSERT INTO \"Schedule\" (schedule_id,\"batchId\",label,\"startTime\",\"endTime\",\"graceMinutes\",\"isActive\") VALUES ($1,$2,'AM','08:00','12:00',15,true)")
+            .bind(&sched).bind(&batch).execute(&direct_pool).await.unwrap();
+        sqlx::query("INSERT INTO \"Task\" (task_id,title,instructions,category,origin,deadline,\"batchId\",\"createdById\",\"updatedAt\") VALUES ($1,'Audit Task','Check','LAB','ASSIGNED',NOW() + interval '7 days',$2,$3,NOW())")
+            .bind(&task_id).bind(&batch).bind(&coord).execute(&direct_pool).await.unwrap();
+        sqlx::query("INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"updatedAt\") VALUES ($1,$2,$3,'IN_PROGRESS',NOW())")
+            .bind(&assign_id).bind(&task_id).bind(&stu).execute(&direct_pool).await.unwrap();
+
+        let today = Utc::now()
+            .with_timezone(&manila_tz())
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+
+        // 1. Duty Shift Time-In: uncertain commit (TCP drop after server COMMIT).
+        let (target_addr, _) = proxy_db_url("127.0.0.1:1".parse().unwrap());
+        let (drop_addr, _, drop_proxy) =
+            spawn_commit_proxy(&target_addr, CommitProxyMode::DropReply).await;
+        let (_, drop_url) = proxy_db_url(drop_addr);
+        let drop_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&drop_url)
+            .await
+            .unwrap();
+
+        let in_bytes = format!("duty-in-{tag}").into_bytes();
+        let in_hash = hex::encode(Sha256::digest(&in_bytes));
+        let err = time_in(
+            &drop_pool,
+            &storage,
+            TimeInInput {
+                student_id: &stu,
+                batch_id: &batch,
+                schedule_id: &sched,
+                shift_date: &today,
+                photo_bytes: &in_bytes,
+                photo_ext: ".png",
+                photo_hash: &in_hash,
+            },
+        )
+        .await;
         assert!(
-            EvidenceStorage::prepare_bytes(b"\x89PNG\r\n\x1a\n".to_vec(), AllowedMedia::ImageOnly, "bad")
-                .is_err()
+            err.is_err(),
+            "lost commit confirmation must surface an error"
         );
+        let (att_id, photo_in_key): (String, String) = sqlx::query_as(
+            "SELECT attendance_log_id, \"photoInKey\" FROM \"AttendanceLog\" WHERE \"studentId\"=$1",
+        )
+        .bind(&stu)
+        .fetch_one(&direct_pool)
+        .await
+        .expect("AttendanceLog must be committed in DB");
+        assert!(
+            storage.read(&photo_in_key).await.is_ok(),
+            "Duty Shift Time-In Evidence must survive lost commit confirmation"
+        );
+        drop_proxy.abort();
+
+        // 2. Duty Shift Time-Out: cancellation during pending tx.commit() after server COMMIT.
+        let (hold_addr, hold_committed, hold_proxy) =
+            spawn_commit_proxy(&target_addr, CommitProxyMode::HoldReply).await;
+        let (_, hold_url) = proxy_db_url(hold_addr);
+        let hold_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&hold_url)
+            .await
+            .unwrap();
+        let out_bytes = format!("duty-out-{tag}").into_bytes();
+        let out_hash = hex::encode(Sha256::digest(&out_bytes));
+        tokio::select! {
+            _ = time_out(
+                &hold_pool,
+                &storage,
+                TimeOutInput {
+                    student_id: &stu,
+                    attendance_id: &att_id,
+                    photo_bytes: &out_bytes,
+                    photo_ext: ".png",
+                    photo_hash: &out_hash,
+                },
+            ) => panic!("hold proxy should keep commit pending until cancelled"),
+            _ = hold_committed.notified() => {}
+        }
+        let photo_out_key: Option<String> = sqlx::query_scalar(
+            "SELECT \"photoOutKey\" FROM \"AttendanceLog\" WHERE attendance_log_id=$1",
+        )
+        .bind(&att_id)
+        .fetch_one(&direct_pool)
+        .await
+        .unwrap();
+        let photo_out_key = photo_out_key.expect("Duty Shift Time-Out must be committed in DB");
+        assert!(
+            storage.read(&photo_out_key).await.is_ok(),
+            "Duty Shift Time-Out Evidence must survive cancellation during commit"
+        );
+        hold_proxy.abort();
+
+        // 3. Task submission: uncertain commit (TCP drop after server COMMIT).
+        let (task_drop_addr, _, task_drop_proxy) =
+            spawn_commit_proxy(&target_addr, CommitProxyMode::DropReply).await;
+        let (_, task_drop_url) = proxy_db_url(task_drop_addr);
+        let task_drop_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&task_drop_url)
+            .await
+            .unwrap();
+        let scope = ActorScope {
+            user_id: &stu,
+            role: Role::Student,
+        };
+        let (png, _) = minimal_png_with_exif();
+        let upload1 =
+            EvidenceStorage::prepare_bytes(png.clone(), AllowedMedia::ImageOrPdf, "bad").unwrap();
+        let task_err = submit_task(
+            &task_drop_pool,
+            &storage,
+            &scope,
+            &task_id,
+            Some("Done via drop".into()),
+            vec![upload1],
+        )
+        .await;
+        assert!(
+            task_err.is_err(),
+            "lost task commit confirmation must surface an error"
+        );
+        let keys_val: serde_json::Value = sqlx::query_scalar(
+            "SELECT \"attachmentKeys\" FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1 AND version=1",
+        )
+        .bind(&assign_id)
+        .fetch_one(&direct_pool)
+        .await
+        .expect("TaskSubmission v1 must be committed in DB");
+        let key1 = keys_val.as_array().unwrap()[0].as_str().unwrap();
+        assert!(
+            storage.read(key1).await.is_ok(),
+            "Task Evidence must survive lost commit confirmation"
+        );
+        task_drop_proxy.abort();
+
+        // 4. Task submission: cancellation during pending tx.commit() after server COMMIT.
+        sqlx::query("UPDATE \"TaskAssignment\" SET status='RETURNED' WHERE task_assignment_id=$1")
+            .bind(&assign_id)
+            .execute(&direct_pool)
+            .await
+            .unwrap();
+        let (task_hold_addr, task_hold_committed, task_hold_proxy) =
+            spawn_commit_proxy(&target_addr, CommitProxyMode::HoldReply).await;
+        let (_, task_hold_url) = proxy_db_url(task_hold_addr);
+        let task_hold_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&task_hold_url)
+            .await
+            .unwrap();
+        let upload2 = EvidenceStorage::prepare_bytes(png, AllowedMedia::ImageOrPdf, "bad").unwrap();
+        tokio::select! {
+            _ = submit_task(
+                &task_hold_pool,
+                &storage,
+                &scope,
+                &task_id,
+                Some("Done via cancel".into()),
+                vec![upload2],
+            ) => panic!("hold proxy should keep task commit pending until cancelled"),
+            _ = task_hold_committed.notified() => {}
+        }
+        let keys_val2: serde_json::Value = sqlx::query_scalar(
+            "SELECT \"attachmentKeys\" FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1 AND version=2",
+        )
+        .bind(&assign_id)
+        .fetch_one(&direct_pool)
+        .await
+        .expect("TaskSubmission v2 must be committed in DB");
+        let key2 = keys_val2.as_array().unwrap()[0].as_str().unwrap();
+        assert!(
+            storage.read(key2).await.is_ok(),
+            "Task Evidence must survive cancellation during commit"
+        );
+        task_hold_proxy.abort();
+
+        // Cleanup DB rows
+        let _ = sqlx::query("DELETE FROM \"AuditLog\" WHERE \"actorId\"=$1")
+            .bind(&stu)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"TaskSubmission\" WHERE \"assignmentId\"=$1")
+            .bind(&assign_id)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"TaskAssignment\" WHERE task_assignment_id=$1")
+            .bind(&assign_id)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"Task\" WHERE task_id=$1")
+            .bind(&task_id)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"AttendanceLog\" WHERE \"studentId\"=$1")
+            .bind(&stu)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"Schedule\" WHERE schedule_id=$1")
+            .bind(&sched)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"User\" WHERE user_id=$1")
+            .bind(&stu)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"Batch\" WHERE batch_id=$1")
+            .bind(&batch)
+            .execute(&direct_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM \"User\" WHERE user_id=$1")
+            .bind(&coord)
+            .execute(&direct_pool)
+            .await;
+    }
+
+    #[test]
+    fn commit_error_classification_only_treats_definitive_db_rejections_as_rollbacks() {
+        assert!(!is_known_commit_rollback(&sqlx::Error::Io(
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "lost reply")
+        )));
+        assert!(!is_known_commit_rollback(&sqlx::Error::Protocol(
+            "connection closed".into()
+        )));
+        assert!(!is_known_commit_rollback(&sqlx::Error::PoolTimedOut));
+        assert!(!is_known_commit_rollback(&sqlx::Error::PoolClosed));
+        assert!(!is_known_commit_rollback(&sqlx::Error::WorkerCrashed));
+    }
+
+    fn temp_storage_with_dir() -> (EvidenceStorage, TestDir) {
+        let dir = TestDir::new();
+        (EvidenceStorage::new(dir.0.clone()), dir)
     }
 }

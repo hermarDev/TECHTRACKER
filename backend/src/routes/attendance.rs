@@ -293,7 +293,7 @@ async fn current_duty_payload(
     let schedules_query = async {
         match batch_id.as_deref() {
         Some(batch_id) => {
-            sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
+            sqlx::query("SELECT s.schedule_id AS id,s.label,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\",s.\"batchId\" FROM \"Schedule\" s JOIN \"Batch\" b ON b.batch_id=s.\"batchId\" WHERE s.\"batchId\"=$1 AND s.\"isActive\" AND b.\"isActive\" ORDER BY s.label ASC")
                 .bind(batch_id)
                 .fetch_all(&state.db)
                 .await
@@ -526,7 +526,19 @@ async fn list(
         "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"scheduleStartTime\", a.\"scheduleEndTime\", a.\"scheduleGraceMinutes\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no, u.\"requiredHours\" as student_required_hours FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
+        r#"SELECT a.attendance_log_id AS id, a."studentId", a."batchId", a."scheduleId",
+                  a."scheduleStartTime", a."scheduleEndTime", a."scheduleGraceMinutes",
+                  a."shiftDate"::timestamptz, a."timeIn"::timestamptz, a."timeOut"::timestamptz,
+                  a."photoInKey", a."photoOutKey", a."isIrregular", a."irregularReason", a.status::text,
+                  a."recordedMinutes", a."creditedMinutes", a."reviewerId", a."reviewerRemarks",
+                  a."reviewedAt"::timestamptz, a."createdAt"::timestamptz, u."fullName" AS student_name,
+                  u."studentIdNo" AS student_no, u."requiredHours" AS student_required_hours,
+                  u.role::text AS student_role, u.status = 'ACTIVE' AS student_active,
+                  current_batch.technical_staff_id AS student_technical_staff_id
+           FROM "AttendanceLog" a JOIN "Batch" b ON a."batchId" = b.batch_id
+           JOIN "User" u ON a."studentId" = u.user_id
+           LEFT JOIN "Batch" current_batch ON current_batch.batch_id = u."batchId"
+           WHERE TRUE"#,
     );
     if scope.role == crate::scope::Role::Student {
         count_query
@@ -604,17 +616,16 @@ async fn list(
         .bind(&page_schedule_ids)
         .fetch_all(&state.db)
         .await?;
-    let student_credit_rows = sqlx::query(
-        "SELECT \"studentId\", COALESCE(SUM(\"creditedMinutes\"), 0)::bigint AS credited_minutes FROM \"AttendanceLog\" WHERE \"studentId\" = ANY($1) AND status = 'APPROVED' AND \"timeOut\" IS NOT NULL AND \"creditedMinutes\" > 0 GROUP BY \"studentId\"",
-    )
-    .bind(&page_student_ids)
-    .fetch_all(&state.db)
-    .await?;
-    let mut student_credits = HashMap::new();
+    let student_credit_rows = duty::scoped_completion_query(&scope, &page_student_ids)
+        .build()
+        .fetch_all(&state.db)
+        .await?;
+    let mut student_completion = HashMap::new();
     for credit_row in student_credit_rows {
         let sid: String = credit_row.try_get("studentId")?;
-        let mins: i64 = credit_row.try_get("credited_minutes")?;
-        student_credits.insert(sid, mins);
+        let minutes: i64 = credit_row.try_get("minutes")?;
+        let pending: bool = credit_row.try_get("pending")?;
+        student_completion.insert(sid, (minutes, pending));
     }
     let mut sched_map = HashMap::new();
     for s in scheds {
@@ -652,11 +663,21 @@ async fn list(
             let student_id: String = r.try_get("studentId")?;
             let recorded_minutes = r.try_get::<i32, _>("recordedMinutes")?;
             let credited_minutes = r.try_get::<i32, _>("creditedMinutes")?;
-            let student_credited_minutes = student_credits.get(&student_id).copied().unwrap_or(0);
+            let (student_credited_minutes, pending_tasks) =
+                student_completion.get(&student_id).copied().unwrap_or_default();
             let student_required_hours: f64 = r.try_get("student_required_hours")?;
             let student_required_minutes = duty::required_hours_to_minutes(student_required_hours);
-            let accreditation_eligible =
-                student_required_minutes > 0 && student_credited_minutes >= student_required_minutes;
+            let student_role: String = r.try_get("student_role")?;
+            let technical_staff_id: Option<String> = r.try_get("student_technical_staff_id")?;
+            let accreditation_eligible = crate::scope::Role::parse(&student_role)
+                == Some(crate::scope::Role::Student)
+                && scope.can_access_attendance_record(&student_id, technical_staff_id.as_deref())
+                && duty::completion_eligible(
+                    r.try_get("student_active")?,
+                    student_credited_minutes,
+                    student_required_minutes,
+                    pending_tasks,
+                );
             Ok::<_, sqlx::Error>(json!({
                 "id": r.try_get::<String, _>("id")?,
                 "studentId": student_id,

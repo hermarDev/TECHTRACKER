@@ -1,6 +1,6 @@
 use crate::duty::{self, ACTIVE_DUTY_TODAY_SQL};
 use crate::error::{AppError, Result};
-use crate::notifications::insert_notification_tx;
+use crate::notifications::{insert_notification_tx, insert_notifications_tx};
 use crate::policy::SystemPolicy;
 use crate::scope::{ActorScope, Role};
 use crate::storage::{EvidenceStorage, PreparedUpload, UploadGuard};
@@ -392,16 +392,29 @@ pub async fn create(db: &PgPool, scope: &ActorScope<'_>, body: Value) -> Result<
         .bind(&task_id).bind(input.title.trim()).bind(input.instructions.trim()).bind(&category)
         .bind(target_lab).bind(target_units).bind(deadline.with_timezone(&Utc))
         .bind(scope.user_id).execute(&mut *tx).await?;
-    for sid in valid_ids {
-        sqlx::query("INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,'ASSIGNED',NOW(),NOW())")
-            .bind(Uuid::new_v4().to_string()).bind(&task_id).bind(sid).execute(&mut *tx).await?;
-        insert_notification_tx(
+    const BULK_WRITE_CHUNK_SIZE: usize = 500;
+    let notification_link = format!("/tasks/{task_id}");
+    for chunk in valid_ids.chunks(BULK_WRITE_CHUNK_SIZE) {
+        let assignment_ids: Vec<String> = (0..chunk.len())
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
+        sqlx::query(
+            "INSERT INTO \"TaskAssignment\" (task_assignment_id,\"taskId\",\"studentId\",status,\"createdAt\",\"updatedAt\") \
+             SELECT assignment_id,$2,student_id,'ASSIGNED',NOW(),NOW() \
+             FROM UNNEST($1::text[],$3::text[]) AS a(assignment_id,student_id)",
+        )
+        .bind(&assignment_ids)
+        .bind(&task_id)
+        .bind(chunk)
+        .execute(&mut *tx)
+        .await?;
+        insert_notifications_tx(
             &mut tx,
-            sid,
+            chunk,
             "ASSIGNMENT",
             "New task assigned",
             input.title.trim(),
-            &format!("/tasks/{task_id}"),
+            &notification_link,
         )
         .await?;
     }
@@ -2519,6 +2532,162 @@ mod tests {
         .unwrap();
         assert_eq!(writes, (0, 0));
         sqlx::query(r#"DROP TABLE pg_temp."AuditLog""#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn bulk_task_assignment_uses_bounded_queries_and_rolls_back_atomically() {
+        let f = Fixture::new().await;
+        let student_ids: Vec<String> = (0..200)
+            .map(|i| format!("{}-bulk-{i:03}", f.key))
+            .collect();
+        let emails: Vec<String> = student_ids
+            .iter()
+            .map(|id| format!("{id}@example.test"))
+            .collect();
+        sqlx::query(
+            r#"INSERT INTO "User" (user_id, email, "fullName", "passwordHash", role, status, "batchId", "updatedAt")
+               SELECT id, email, id, 'unused', 'STUDENT'::"Role", 'ACTIVE'::"UserStatus", $3, NOW()
+               FROM UNNEST($1::text[], $2::text[]) AS u(id, email)"#,
+        )
+        .bind(&student_ids)
+        .bind(&emails)
+        .bind(&f.batch)
+        .execute(&f.db)
+        .await
+        .unwrap();
+
+        sqlx::raw_sql(
+            r#"
+            CREATE TEMP TABLE "Task" (LIKE "Task" INCLUDING ALL);
+            CREATE TEMP TABLE "TaskAssignment" (LIKE "TaskAssignment" INCLUDING ALL);
+            CREATE TEMP TABLE "Notification" (LIKE "Notification" INCLUDING ALL);
+            CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+            CREATE TEMP TABLE _stmt_log (kind text NOT NULL);
+
+            CREATE FUNCTION pg_temp.record_stmt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO _stmt_log (kind) VALUES (TG_ARGV[0]);
+                RETURN NULL;
+            END;
+            $$;
+
+            CREATE TRIGGER count_assignment_stmt
+                BEFORE INSERT ON "TaskAssignment"
+                FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.record_stmt('assignment');
+            CREATE TRIGGER count_notification_stmt
+                BEFORE INSERT ON "Notification"
+                FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.record_stmt('notification');
+            "#,
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+
+        let refs: Vec<&str> = student_ids.iter().map(String::as_str).collect();
+        let created = create(&f.db, &f.staff(), f.input("Bulk 200", &refs, false))
+            .await
+            .unwrap();
+
+        let (assign_stmts, notif_stmts): (i64, i64) = sqlx::query_as(
+            r#"SELECT
+                COUNT(*) FILTER (WHERE kind = 'assignment'),
+                COUNT(*) FILTER (WHERE kind = 'notification')
+               FROM _stmt_log"#,
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (assign_stmts, notif_stmts),
+            (1, 1),
+            "expected bounded bulk inserts (got assignment_stmts={assign_stmts}, notification_stmts={notif_stmts})"
+        );
+
+        let assign_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(DISTINCT "studentId") FROM "TaskAssignment" WHERE "taskId" = $1"#,
+        )
+        .bind(&created.id)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(assign_count, 200);
+
+        let expected_link = format!("/tasks/{}", created.id);
+        let notif_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(DISTINCT "userId") FROM "Notification"
+               WHERE type = 'ASSIGNMENT' AND title = 'New task assigned' AND link = $1"#,
+        )
+        .bind(&expected_link)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(notif_count, 200);
+
+        // Forced notification write failure rolls back Task, TaskAssignment, Notification, and AuditLog
+        let rollback_title = format!("{} Rollback Check", f.key);
+        sqlx::raw_sql(
+            r#"ALTER TABLE "Notification" ADD CONSTRAINT block_bulk_notif CHECK (body NOT LIKE '%Rollback Check')"#,
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+        assert!(create(
+            &f.db,
+            &f.staff(),
+            json!({
+                "title": rollback_title,
+                "instructions": "Should roll back",
+                "deadline": (Utc::now() + chrono::Duration::days(1)).to_rfc3339(),
+                "studentIds": &student_ids[..10],
+            }),
+        )
+        .await
+        .is_err());
+        let (task_left, assign_left, audit_left): (i64, i64, i64) = sqlx::query_as(
+            r#"SELECT
+                (SELECT COUNT(*) FROM "Task" WHERE title = $1),
+                (SELECT COUNT(*) FROM "TaskAssignment" WHERE "taskId" <> $2),
+                (SELECT COUNT(*) FROM "AuditLog" WHERE "entityId" <> $2)"#,
+        )
+        .bind(&rollback_title)
+        .bind(&created.id)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert_eq!((task_left, assign_left, audit_left), (0, 0, 0));
+
+        // Existing recipient validation remains intact (out-of-scope and duplicate student IDs)
+        sqlx::raw_sql(r#"ALTER TABLE "Notification" DROP CONSTRAINT block_bulk_notif"#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            create(&f.db, &f.staff(), f.input("Out of scope", &[&f.outsider], false)).await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            create(
+                &f.db,
+                &f.staff(),
+                f.input("Duplicate", &[&f.student, &f.student], false)
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+
+        for table in ["TaskAssignment", "Notification", "Task", "AuditLog"] {
+            sqlx::query(&format!(r#"DROP TABLE pg_temp."{table}""#))
+                .execute(&f.db)
+                .await
+                .unwrap();
+        }
+        sqlx::query(r#"DELETE FROM "User" WHERE user_id = ANY($1)"#)
+            .bind(&student_ids)
             .execute(&f.db)
             .await
             .unwrap();

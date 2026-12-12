@@ -747,6 +747,7 @@ pub(crate) async fn verify_email(
     now: DateTime<Utc>,
 ) -> Result<(String, String), AppError> {
     // Atomic claim: only the first request can flip PENDING -> ACTIVE.
+    let mut tx = db.begin().await?;
     let (user_id, email): (String, String) = sqlx::query_as(
         r#"UPDATE "User" SET status = 'ACTIVE', "verificationToken" = NULL, "updatedAt" = $2
            WHERE "verificationToken" = $1 AND status = 'PENDING_VERIFICATION'
@@ -756,12 +757,12 @@ pub(crate) async fn verify_email(
     .bind(hash_token(token))
     .bind(now.naive_utc())
     .bind((now - Duration::hours(24)).naive_utc())
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::BadRequest("Invalid or expired verification token.".into()))?;
 
-    write_audit_log_db(
-        db,
+    write_audit_log_tx(
+        &mut tx,
         Some(&user_id),
         "AUTH_EMAIL_VERIFIED",
         "User",
@@ -769,6 +770,7 @@ pub(crate) async fn verify_email(
         json!({ "email": email }),
     )
     .await?;
+    tx.commit().await?;
 
     Ok((user_id, email))
 }
@@ -1807,6 +1809,89 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(audits, [serde_json::json!({ "email": student.email })]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn email_verification_rolls_back_token_on_audit_failure_and_succeeds_on_retry() {
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"
+            CREATE TEMP TABLE "User" (LIKE "User" INCLUDING ALL);
+            CREATE TEMP TABLE "EmailOutbox" (LIKE "EmailOutbox" INCLUDING ALL);
+            CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+            "#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let config = test_config();
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let student = register_student(
+            &db,
+            &config,
+            student_registration(uuid::Uuid::new_v4().to_string()),
+            now,
+        )
+        .await
+        .unwrap();
+        let token = registration_token(&db, &student.email).await;
+
+        sqlx::raw_sql(
+            r#"ALTER TABLE "AuditLog" ADD CONSTRAINT block_verify_audit CHECK (action <> 'AUTH_EMAIL_VERIFIED')"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        assert!(verify_email(&db, &token, now).await.is_err());
+
+        let (status, has_token): (String, bool) = sqlx::query_as(
+            r#"SELECT status::text, "verificationToken" IS NOT NULL FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(status, "PENDING_VERIFICATION");
+        assert!(has_token, "verificationToken must not be spent when audit insert fails");
+
+        let audit_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AuditLog" WHERE "entityId" = $1 AND action = 'AUTH_EMAIL_VERIFIED'"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 0);
+
+        sqlx::raw_sql(r#"ALTER TABLE "AuditLog" DROP CONSTRAINT block_verify_audit"#)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let verified = verify_email(&db, &token, now).await.unwrap();
+        assert_eq!(verified, (student.user_id.clone(), student.email.clone()));
+
+        let (status_after, token_cleared): (String, bool) = sqlx::query_as(
+            r#"SELECT status::text, "verificationToken" IS NULL FROM "User" WHERE user_id = $1"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(status_after, "ACTIVE");
+        assert!(token_cleared);
+
+        let audit_count_after: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AuditLog" WHERE "entityId" = $1 AND action = 'AUTH_EMAIL_VERIFIED'"#,
+        )
+        .bind(&student.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(audit_count_after, 1);
     }
 
     #[tokio::test]
