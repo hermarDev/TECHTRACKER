@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient, type Prisma, type Role } from "@prisma/client";
 import { hash } from "bcryptjs";
@@ -80,7 +80,10 @@ function importForm(csv: string, batchId: string, duplicateResolution: string) {
 }
 
 afterAll(async () => {
-  await db.auditLog.deleteMany({ where: { actorId: { in: users } } });
+  await db.auditLog.deleteMany({
+    where: { OR: [{ actorId: { in: users } }, { entityId: { in: [...users, ...batches] } }] },
+  });
+  await db.conversationMember.deleteMany({ where: { userId: { in: users } } });
   await db.passwordResetToken.deleteMany({ where: { user: { email: { in: importedEmails } } } });
   await db.emailOutbox.deleteMany({ where: { toEmail: { in: importedEmails } } });
   await db.user.deleteMany({ where: { email: { in: importedEmails } } });
@@ -299,4 +302,73 @@ it("GH #72: rejects mixed identities during overwrite after a concurrent duplica
       });
     }
   }
+});
+
+it("GH #77: records exactly one audit entry per verification, student status/transfer, and batch create/update", async () => {
+  const head = await actor("SUPERADMIN");
+  const staff = await actor("ADMIN");
+  const rawToken = randomUUID().replaceAll("-", "") + "abcdef";
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+  const pendingEmail = `audit15-verify-${randomUUID()}@example.test`;
+  const pending = await db.user.create({
+    data: {
+      email: pendingEmail,
+      fullName: "Pending Verify",
+      passwordHash: await passwordHash,
+      role: "STUDENT",
+      status: "PENDING_VERIFICATION",
+      studentIdNo: `STU-V-${randomUUID()}`,
+      verificationToken: tokenHash,
+      verificationSentAt: new Date(),
+    },
+  });
+  users.push(pending.id);
+
+  const verifyRes = await api("/api/auth/verify", undefined, "POST", { token: rawToken });
+  expect(verifyRes.status).toBe(200);
+  expect(
+    await db.auditLog.count({ where: { entityId: pending.id, action: "AUTH_EMAIL_VERIFIED" } }),
+  ).toBe(1);
+
+  const createBatchRes = await api("/api/admin/batches", head.cookie, "POST", {
+    name: `Audit 15 Created ${randomUUID()}`,
+    section: "BSIT-4A",
+    academicYear: "2026-2027",
+    technicalStaffId: staff.id,
+  });
+  expect(createBatchRes.status).toBe(201);
+  const { batch: createdBatch } = await createBatchRes.json();
+  batches.push(createdBatch.id);
+  expect(
+    await db.auditLog.count({ where: { entityId: createdBatch.id, action: "BATCH_CREATED" } }),
+  ).toBe(1);
+
+  const secondBatch = await batch(staff.id, "BSIT-4B");
+  const patchBatchRes = await api(`/api/admin/batches/${createdBatch.id}`, head.cookie, "PATCH", {
+    section: "BSIT-4C",
+  });
+  expect(patchBatchRes.status).toBe(200);
+  expect(
+    await db.auditLog.count({ where: { entityId: createdBatch.id, action: "BATCH_UPDATED" } }),
+  ).toBe(1);
+
+  const assignRes = await api("/api/admin/students", head.cookie, "PATCH", {
+    id: pending.id,
+    batchId: createdBatch.id,
+  });
+  expect(assignRes.status).toBe(200);
+  const transferRes = await api("/api/admin/students", head.cookie, "PATCH", {
+    id: pending.id,
+    status: "SUSPENDED",
+    batchId: secondBatch.id,
+  });
+  expect(transferRes.status).toBe(200);
+  expect(
+    await db.auditLog.count({ where: { entityId: pending.id, action: "STUDENT_SUSPENDED" } }),
+  ).toBe(1);
+  expect(
+    await db.auditLog.count({
+      where: { entityId: pending.id, action: "STUDENT_BATCH_TRANSFERRED" },
+    }),
+  ).toBe(2);
 });

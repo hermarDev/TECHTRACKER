@@ -764,10 +764,9 @@ async fn students_patch(
         .bind(&student_ids)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
         for (sid, email, prev_status, prev_batch) in &audit_entries {
-            crate::audit::write_audit_log(
-                &state,
+            crate::audit::write_audit_log_tx(
+                &mut tx,
                 Some(&auth.0.sub),
                 "STUDENT_VERIFIED",
                 "User",
@@ -781,6 +780,7 @@ async fn students_patch(
             )
             .await?;
         }
+        tx.commit().await?;
         return Ok(Json(json!({
             "verifiedCount": audit_entries.len(),
             "batchId": target_batch_id,
@@ -832,9 +832,8 @@ async fn students_patch(
             Some(&effective_batch_id),
         )
         .await?;
-        tx.commit().await?;
-        crate::audit::write_audit_log(
-            &state,
+        crate::audit::write_audit_log_tx(
+            &mut tx,
             Some(&auth.0.sub),
             "STUDENT_VERIFIED",
             "User",
@@ -848,8 +847,8 @@ async fn students_patch(
         )
         .await?;
         if current_batch_id.as_deref() != Some(effective_batch_id.as_str()) {
-            crate::audit::write_audit_log(
-                &state,
+            crate::audit::write_audit_log_tx(
+                &mut tx,
                 Some(&auth.0.sub),
                 "STUDENT_BATCH_TRANSFERRED",
                 "User",
@@ -861,6 +860,7 @@ async fn students_patch(
             )
             .await?;
         }
+        tx.commit().await?;
         let student = sqlx::query("SELECT user_id AS id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE user_id=$1")
             .bind(student_id).fetch_one(&state.db).await?;
         return Ok(Json(
@@ -983,7 +983,6 @@ async fn students_patch(
         sync_student_batch_conversation(&mut tx, id, current_batch.as_deref(), resulting_batch)
             .await?;
     }
-    tx.commit().await?;
     if let Some(new_status) = status.filter(|s| *s != current_status) {
         let action = match new_status {
             "ACTIVE" if current_status == "PENDING_VERIFICATION" => "STUDENT_VERIFIED",
@@ -992,8 +991,8 @@ async fn students_patch(
             "DEACTIVATED" => "STUDENT_DEACTIVATED",
             _ => "STUDENT_STATUS_UPDATED",
         };
-        crate::audit::write_audit_log(
-            &state,
+        crate::audit::write_audit_log_tx(
+            &mut tx,
             Some(&auth.0.sub),
             action,
             "User",
@@ -1008,8 +1007,8 @@ async fn students_patch(
         .await?;
     }
     if batch_id.is_some() && resulting_batch != current_batch.as_deref() {
-        crate::audit::write_audit_log(
-            &state,
+        crate::audit::write_audit_log_tx(
+            &mut tx,
             Some(&auth.0.sub),
             "STUDENT_BATCH_TRANSFERRED",
             "User",
@@ -1022,6 +1021,7 @@ async fn students_patch(
         )
         .await?;
     }
+    tx.commit().await?;
     let student = sqlx::query("SELECT user_id AS id,email,\"fullName\",role::text,status::text,\"studentIdNo\",program,section,phone,\"batchId\",\"requiredHours\",\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"User\" WHERE user_id=$1")
         .bind(id).fetch_one(&state.db).await?;
     Ok(Json(
@@ -1618,9 +1618,8 @@ async fn batches_create(
                 .await?;
             }
         }
-        tx.commit().await?;
-        crate::audit::write_audit_log(
-            &state,
+        crate::audit::write_audit_log_tx(
+            &mut tx,
             Some(&auth.0.sub),
             "BATCH_CREATED",
             "Batch",
@@ -1628,6 +1627,7 @@ async fn batches_create(
             json!({"name": name, "technicalStaffId": technical_staff_id}),
         )
         .await?;
+        tx.commit().await?;
         let created = sqlx::query("SELECT batch_id AS id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE batch_id=$1").bind(&batch_id).fetch_one(&state.db).await?;
         return Ok((
             StatusCode::CREATED,
@@ -1663,9 +1663,8 @@ async fn batches_create(
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO \"Batch\" (batch_id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,true,$5,NOW(),NOW())")
         .bind(&id).bind(input.name.trim()).bind(input.section.trim()).bind(input.academic_year.trim()).bind(&staff_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    crate::audit::write_audit_log(
-        &state,
+    crate::audit::write_audit_log_tx(
+        &mut tx,
         Some(&auth.0.sub),
         "BATCH_CREATED",
         "Batch",
@@ -1673,6 +1672,7 @@ async fn batches_create(
         json!({"name": input.name, "technicalStaffId": staff_id}),
     )
     .await?;
+    tx.commit().await?;
     let created = sqlx::query("SELECT batch_id AS id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE batch_id=$1").bind(&id).fetch_one(&state.db).await?;
     Ok((
         StatusCode::CREATED,
@@ -1946,9 +1946,8 @@ async fn batches_patch(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
-    crate::audit::write_audit_log(
-        &state,
+    crate::audit::write_audit_log_tx(
+        &mut tx,
         Some(&auth.0.sub),
         "BATCH_UPDATED",
         "Batch",
@@ -1969,6 +1968,7 @@ async fn batches_patch(
         }),
     )
     .await?;
+    tx.commit().await?;
     let updated = sqlx::query("SELECT batch_id AS id,name,section,\"academicYear\",\"isActive\",technical_staff_id,\"createdAt\"::timestamptz,\"updatedAt\"::timestamptz FROM \"Batch\" WHERE batch_id=$1").bind(&id).fetch_one(&state.db).await?;
     let schedules: Vec<serde_json::Value> = sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE \"batchId\"=$1 ORDER BY \"startTime\" ASC")
         .bind(&id)
@@ -1993,8 +1993,9 @@ async fn batches_patch(
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_can_assign_student, batch_duty_progress, batch_students, parse_schedule_time,
-        validate_schedule_times, AppError, ReportsQuery,
+        admin_can_assign_student, batch_duty_progress, batch_students, batches_create,
+        batches_patch, parse_schedule_time, students_patch, validate_schedule_times, AppError,
+        Json, Path, ReportsQuery,
     };
     use serde_json::json;
 
@@ -2145,5 +2146,276 @@ mod tests {
             Err(AppError::BadRequest(message)) if message.contains("overnight")
         ));
         assert!(validate_schedule_times("08:00", "08:00").is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Postgres"]
+    async fn admin_mutations_roll_back_all_changes_and_side_effects_when_audit_insert_fails() {
+        let db = crate::duty::tests::test_pool(1).await;
+        sqlx::raw_sql(
+            r#"
+            CREATE TEMP TABLE "User" (LIKE "User" INCLUDING ALL);
+            CREATE TEMP TABLE "Batch" (LIKE "Batch" INCLUDING ALL);
+            CREATE TEMP TABLE "Schedule" (LIKE "Schedule" INCLUDING ALL);
+            CREATE TEMP TABLE "AttendanceLog" (LIKE "AttendanceLog" INCLUDING ALL);
+            CREATE TEMP TABLE "TaskAssignment" (LIKE "TaskAssignment" INCLUDING ALL);
+            CREATE TEMP TABLE "Conversation" (LIKE "Conversation" INCLUDING ALL);
+            CREATE TEMP TABLE "ConversationMember" (LIKE "ConversationMember" INCLUDING ALL);
+            CREATE TEMP TABLE "PasswordResetToken" (LIKE "PasswordResetToken" INCLUDING ALL);
+            CREATE TEMP TABLE "EmailOutbox" (LIKE "EmailOutbox" INCLUDING ALL);
+            CREATE TEMP TABLE "SystemConfig" (LIKE "SystemConfig" INCLUDING ALL);
+            CREATE TEMP TABLE "AuditLog" (LIKE "AuditLog" INCLUDING ALL);
+
+            INSERT INTO "SystemConfig" (system_config_id, "requiredPreOjtHours", "updatedAt")
+            VALUES ('singleton', 100.0, NOW());
+
+            INSERT INTO "User" (user_id, email, "passwordHash", "fullName", role, status, "studentIdNo", "verificationToken", "batchId", "updatedAt")
+            VALUES
+              ('sa-1', 'sa1@example.test', 'hash', 'Tech Head', 'SUPERADMIN', 'ACTIVE', NULL, NULL, NULL, NOW()),
+              ('pending-1', 'pending1@example.test', '', 'Pending One', 'STUDENT', 'PENDING_VERIFICATION', 'S-P1', 'tok-1', NULL, NOW()),
+              ('pending-2', 'pending2@example.test', '', 'Pending Two', 'STUDENT', 'PENDING_VERIFICATION', 'S-P2', 'tok-2', NULL, NOW()),
+              ('active-1', 'active1@example.test', 'hash', 'Active One', 'STUDENT', 'ACTIVE', 'S-A1', NULL, 'batch-1', NOW());
+
+            INSERT INTO "Batch" (batch_id, name, section, "academicYear", "isActive", technical_staff_id, "createdAt", "updatedAt")
+            VALUES
+              ('batch-1', 'Batch One', 'BSIT-4A', '2026-2027', true, 'sa-1', NOW(), NOW()),
+              ('batch-2', 'Batch Two', 'BSIT-4B', '2026-2027', true, 'sa-1', NOW(), NOW());
+
+            INSERT INTO "Schedule" (schedule_id, "batchId", label, "startTime", "endTime", "graceMinutes", "isActive", "createdAt")
+            VALUES ('sched-1', 'batch-1', 'Morning', '08:00', '17:00', 15, true, NOW());
+
+            INSERT INTO "Conversation" (conversation_id, type, "batchId", "createdAt", "updatedAt")
+            VALUES
+              ('conv-1', 'BATCH', 'batch-1', NOW(), NOW()),
+              ('conv-2', 'BATCH', 'batch-2', NOW(), NOW());
+
+            INSERT INTO "ConversationMember" (conversation_member_id, "conversationId", "userId", "joinedAt")
+            VALUES ('cm-1', 'conv-1', 'active-1', NOW());
+            "#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let (state, auth) = crate::duty::tests::test_actor(db.clone(), "sa-1", "SUPERADMIN").await;
+
+        sqlx::raw_sql(r#"ALTER TABLE "AuditLog" ADD CONSTRAINT block_admin_audit CHECK (false)"#)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // 1. Single student verification rollback
+        assert!(students_patch(
+            state.clone(),
+            auth.clone(),
+            Json(json!({"studentId": "pending-1", "batchId": "batch-1"})),
+        )
+        .await
+        .is_err());
+        let p1: (String, Option<String>, Option<String>) = sqlx::query_as(
+            r#"SELECT status::text, "verificationToken", "batchId" FROM "User" WHERE user_id = 'pending-1'"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(p1, ("PENDING_VERIFICATION".into(), Some("tok-1".into()), None));
+
+        // 2. Bulk student verification rollback
+        assert!(students_patch(
+            state.clone(),
+            auth.clone(),
+            Json(json!({"studentIds": ["pending-1", "pending-2"], "batchId": "batch-1"})),
+        )
+        .await
+        .is_err());
+        let pending_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "User" WHERE user_id IN ('pending-1', 'pending-2') AND status = 'PENDING_VERIFICATION' AND "verificationToken" IS NOT NULL AND "batchId" IS NULL"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(pending_count, 2);
+
+        // 3. Student status & batch transfer rollback (including conversation membership)
+        assert!(students_patch(
+            state.clone(),
+            auth.clone(),
+            Json(json!({"id": "active-1", "status": "SUSPENDED", "batchId": "batch-2"})),
+        )
+        .await
+        .is_err());
+        let a1: (String, Option<String>, i32) = sqlx::query_as(
+            r#"SELECT status::text, "batchId", "tokenVersion" FROM "User" WHERE user_id = 'active-1'"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(a1, ("ACTIVE".into(), Some("batch-1".into()), 0));
+        let convs: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "conversationId" FROM "ConversationMember" WHERE "userId" = 'active-1'"#,
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(convs, ["conv-1"]);
+
+        // 4. Wizard batch creation rollback (Batch, Schedule, new Student, PasswordResetToken, EmailOutbox, existing student batchId)
+        assert!(batches_create(
+            state.clone(),
+            auth.clone(),
+            Json(json!({
+                "batch": { "name": "Wizard Fail Batch", "section": "BSIT-4C", "academicYear": "2026-2027", "technicalStaffId": "sa-1" },
+                "schedule": { "label": "Morning", "startTime": "08:00", "endTime": "12:00" },
+                "students": [
+                    { "email": "active1@example.test", "studentIdNo": "S-A1", "fullName": "Active One" },
+                    { "email": "newstud@example.test", "studentIdNo": "S-NEW", "fullName": "New Student" }
+                ]
+            })),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "Batch" WHERE name = 'Wizard Fail Batch'"#)
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "User" WHERE email = 'newstud@example.test'"#)
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "PasswordResetToken""#)
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "EmailOutbox""#)
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<String>>(r#"SELECT "batchId" FROM "User" WHERE user_id = 'active-1'"#)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("batch-1")
+        );
+
+        // 5. Simple batch creation rollback
+        assert!(batches_create(
+            state.clone(),
+            auth.clone(),
+            Json(json!({
+                "name": "Simple Fail Batch",
+                "section": "BSIT-4D",
+                "academicYear": "2026-2027",
+                "technicalStaffId": "sa-1"
+            })),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "Batch" WHERE name = 'Simple Fail Batch'"#)
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // 6. Batch patch rollback
+        assert!(batches_patch(
+            state.clone(),
+            auth.clone(),
+            Path("batch-1".into()),
+            Json(json!({
+                "name": "Renamed Batch",
+                "isActive": false,
+                "schedule": { "id": "sched-1", "startTime": "09:00", "endTime": "18:00" }
+            })),
+        )
+        .await
+        .is_err());
+        let b1: (String, bool) = sqlx::query_as(
+            r#"SELECT name, "isActive" FROM "Batch" WHERE batch_id = 'batch-1'"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(b1, ("Batch One".into(), true));
+        let s1: (String, String) = sqlx::query_as(
+            r#"SELECT "startTime", "endTime" FROM "Schedule" WHERE schedule_id = 'sched-1'"#,
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(s1, ("08:00".into(), "17:00".into()));
+
+        // Drop constraint and verify retry succeeds with exactly one audit entry per action
+        sqlx::raw_sql(r#"ALTER TABLE "AuditLog" DROP CONSTRAINT block_admin_audit"#)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        assert!(students_patch(
+            state.clone(),
+            auth.clone(),
+            Json(json!({"studentId": "pending-1", "batchId": "batch-1"})),
+        )
+        .await
+        .is_ok());
+        assert!(students_patch(
+            state.clone(),
+            auth.clone(),
+            Json(json!({"id": "active-1", "status": "SUSPENDED", "batchId": "batch-2"})),
+        )
+        .await
+        .is_ok());
+        assert!(batches_create(
+            state.clone(),
+            auth.clone(),
+            Json(json!({
+                "name": "Simple Success Batch",
+                "section": "BSIT-4D",
+                "academicYear": "2026-2027",
+                "technicalStaffId": "sa-1"
+            })),
+        )
+        .await
+        .is_ok());
+        assert!(batches_patch(
+            state.clone(),
+            auth.clone(),
+            Path("batch-1".into()),
+            Json(json!({"name": "Renamed Batch"})),
+        )
+        .await
+        .is_ok());
+
+        let actions: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT action, "entityId" FROM "AuditLog" ORDER BY action ASC, "entityId" ASC"#,
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(actions.len(), 6);
+        assert!(actions.contains(&("STUDENT_VERIFIED".into(), "pending-1".into())));
+        assert!(actions.contains(&("STUDENT_BATCH_TRANSFERRED".into(), "pending-1".into())));
+        assert!(actions.contains(&("STUDENT_SUSPENDED".into(), "active-1".into())));
+        assert!(actions.contains(&("STUDENT_BATCH_TRANSFERRED".into(), "active-1".into())));
+        assert!(actions.contains(&("BATCH_UPDATED".into(), "batch-1".into())));
+        assert_eq!(
+            actions.iter().filter(|(a, _)| a == "BATCH_CREATED").count(),
+            1
+        );
     }
 }
