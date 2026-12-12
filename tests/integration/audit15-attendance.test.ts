@@ -22,13 +22,18 @@ async function api(path: string, cookie?: string, method = "GET", body?: object)
   });
 }
 
-async function actor(role: Role, batchId?: string) {
+async function account(role: Role, batchId?: string) {
   const email = `audit15-a-${randomUUID()}@example.test`;
   const user = await db.user.create({
     data: { role, batchId, email, fullName: "Attendance Fixture", passwordHash: await passwordHash, status: "ACTIVE" },
   });
   users.push(user.id);
-  const login = await api("/api/auth/login", undefined, "POST", { email, password });
+  return user;
+}
+
+async function actor(role: Role, batchId?: string) {
+  const user = await account(role, batchId);
+  const login = await api("/api/auth/login", undefined, "POST", { email: user.email, password });
   expect(login.status).toBe(200);
   const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
   expect(cookie).toMatch(/^techtracker_session=/);
@@ -55,6 +60,7 @@ afterAll(async () => {
   await db.notification.deleteMany({ where: { userId: { in: users } } });
   await db.attendanceLog.deleteMany({ where: { batchId: { in: batches } } });
   await db.auditLog.deleteMany({ where: { actorId: { in: users } } });
+  await db.task.deleteMany({ where: { createdById: { in: users } } });
   await db.user.updateMany({ where: { id: { in: users } }, data: { batchId: null } });
   await db.batch.deleteMany({ where: { id: { in: batches } } });
   await db.user.deleteMany({ where: { id: { in: users } } });
@@ -150,4 +156,76 @@ it("rechecks corrected times against the historical Schedule before either bulk 
   expect.soft((await history.json()).items).toEqual(expect.arrayContaining(
     [selected, clean, marked].map(({ id }) => expect.objectContaining({ id, status: "PENDING", creditedMinutes: 0 })),
   ));
+}, 25_000);
+
+it("matches Accreditation PDF eligibility for current and historical Technical Staff Scope", async () => {
+  const staff = await actor("ADMIN");
+  const formerStaff = await actor("ADMIN");
+  const head = await actor("SUPERADMIN");
+  const current = await batch(staff.id);
+  const former = await batch(formerStaff.id);
+  const transferred = await account("STUDENT", former.id);
+  const ready = await account("STUDENT", current.id);
+  const rosterName = `Audit 15 ${randomUUID()}`;
+  await db.user.updateMany({
+    where: { id: { in: [transferred.id, ready.id] } },
+    data: { fullName: rosterName, requiredHours: 1 },
+  });
+
+  async function credit(studentId: string, batchId: string, minutes: number) {
+    return db.attendanceLog.create({
+      data: {
+        studentId, batchId, status: "APPROVED", creditedMinutes: minutes, recordedMinutes: minutes,
+        shiftDate: new Date("2026-01-15"), timeIn: new Date("2026-01-15T08:00:00+08:00"),
+        timeOut: new Date(Date.parse("2026-01-15T08:00:00+08:00") + minutes * 60_000),
+        photoInKey: "attendance/fixture.png",
+      },
+    });
+  }
+  await credit(transferred.id, former.id, 60);
+  await db.user.update({ where: { id: transferred.id }, data: { batchId: current.id } });
+  const currentShift = await credit(transferred.id, current.id, 30);
+  await credit(ready.id, current.id, 60);
+
+  async function check(cookie: string, studentId: string, minutes: number, pdfStatus: number) {
+    const [list, pdf] = await Promise.all([
+      api(`/api/attendance?search=${encodeURIComponent(rosterName)}`, cookie),
+      api(`/api/attendance/accreditation-pdf?studentId=${studentId}`, cookie),
+    ]);
+    expect(list.status).toBe(200);
+    const { items } = await list.json();
+    const matching = items.filter((item: { studentId: string }) => item.studentId === studentId);
+    expect(matching.length).toBeGreaterThan(0);
+    for (const item of matching) {
+      expect.soft(item.student).toMatchObject({
+        creditedMinutes: minutes, requiredMinutes: 60, accreditationEligible: pdfStatus === 200,
+      });
+    }
+    expect.soft(pdf.status).toBe(pdfStatus);
+    if (pdfStatus === 200) {
+      expect.soft(pdf.headers.get("content-type")).toBe("application/pdf");
+      expect.soft(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
+    }
+  }
+
+  await check(staff.cookie, transferred.id, 30, 409);
+  await check(formerStaff.cookie, transferred.id, 60, 404);
+  await check(head.cookie, transferred.id, 90, 200);
+  await check(staff.cookie, ready.id, 60, 200);
+
+  await db.attendanceLog.update({ where: { id: currentShift.id }, data: { creditedMinutes: 60 } });
+  const task = await db.task.create({
+    data: {
+      title: "Outstanding Task", instructions: "Submit work", batchId: former.id,
+      createdById: formerStaff.id, deadline: new Date("2027-01-15"),
+      assignments: { create: { studentId: transferred.id } },
+    },
+  });
+  await check(staff.cookie, transferred.id, 60, 409);
+  await db.taskAssignment.update({
+    where: { taskId_studentId: { taskId: task.id, studentId: transferred.id } }, data: { status: "ACCEPTED" },
+  });
+  await check(staff.cookie, transferred.id, 60, 200);
+  await db.user.update({ where: { id: transferred.id }, data: { status: "SUSPENDED" } });
+  await check(staff.cookie, transferred.id, 60, 409);
 }, 25_000);

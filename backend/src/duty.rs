@@ -324,6 +324,26 @@ pub(crate) fn completion_eligible(
     active && required_minutes > 0 && credited_minutes >= required_minutes && !pending_tasks
 }
 
+pub(crate) fn scoped_completion_query<'a>(
+    scope: &ActorScope<'_>,
+    student_ids: &'a [String],
+) -> QueryBuilder<'a, Postgres> {
+    let mut approved = QueryBuilder::<Postgres>::new(
+        r#"SELECT a."studentId", MIN(a."shiftDate")::date AS first_shift,
+                  MAX(a."shiftDate")::date AS last_shift, SUM(a."creditedMinutes") AS minutes,
+                  EXISTS (SELECT 1 FROM "TaskAssignment" ta
+                          WHERE ta.status <> 'ACCEPTED' AND ta."studentId" = a."studentId") AS pending
+           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
+           WHERE a."studentId" = ANY("#,
+    );
+    approved
+        .push_bind(student_ids)
+        .push(r#") AND a.status = 'APPROVED' AND a."timeOut" IS NOT NULL AND a."creditedMinutes" > 0"#);
+    scope.push_batch_scope(&mut approved, "b");
+    approved.push(r#" GROUP BY a."studentId""#);
+    approved
+}
+
 pub(crate) async fn scoped_completion(
     conn: &mut PgConnection,
     scope: &ActorScope<'_>,
@@ -331,21 +351,14 @@ pub(crate) async fn scoped_completion(
     active: bool,
     required_hours: f64,
 ) -> Result<Option<ScopedCompletion>> {
-    let mut approved = QueryBuilder::<Postgres>::new(
-        r#"SELECT MIN(a."shiftDate")::date AS first_shift, MAX(a."shiftDate")::date AS last_shift,
-                  COALESCE(SUM(a."creditedMinutes"), 0)::bigint AS minutes,
-                  EXISTS (SELECT 1 FROM "TaskAssignment" WHERE status <> 'ACCEPTED' AND "studentId" = "#,
-    );
-    approved.push_bind(student_id).push(
-        r#") AS pending
-           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
-           WHERE a."studentId" = "#,
-    );
-    approved.push_bind(student_id).push(
-        r#" AND a.status = 'APPROVED' AND a."timeOut" IS NOT NULL AND a."creditedMinutes" > 0"#,
-    );
-    scope.push_batch_scope(&mut approved, "b");
-    let approved = approved.build().fetch_one(conn).await?;
+    let student_ids = [student_id.to_owned()];
+    let Some(approved) = scoped_completion_query(scope, &student_ids)
+        .build()
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
     let credited_minutes: i64 = approved.try_get("minutes")?;
     let required_minutes = required_hours_to_minutes(required_hours);
     if !completion_eligible(
