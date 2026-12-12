@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { hash } from "bcryptjs";
 
 const PASSWORD = "TechTrack@2026";
 const STUDENT_EMAIL = "edrich.bardilas@student.aclc.edu.ph";
@@ -81,10 +83,10 @@ async function visit(page: Page, route: string): Promise<void> {
   await expect(page.locator("body")).toBeVisible();
 }
 
-async function loginAs(page: Page, email: string, destination: string): Promise<void> {
+async function loginAs(page: Page, email: string, destination: string, password = PASSWORD): Promise<void> {
   await visit(page, "/login");
   await page.getByLabel("Email address").fill(email);
-  await page.locator("#password").fill(PASSWORD);
+  await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${destination.replaceAll("/", "\\/")}$`));
   await expect(page.locator("main")).toBeVisible();
@@ -216,21 +218,45 @@ test("registration creates a student and verification link in the email outbox",
 });
 
 test("theme control toggles light/dark and persists System selection", async ({ page }) => {
-  await loginAs(page, STUDENT_EMAIL, "/student");
-  const themeToggle = page.getByRole("button", { name: "Toggle light or dark theme" });
-  const systemTheme = page.getByRole("button", { name: "Use system theme" });
-  await expect(themeToggle).toBeVisible();
-  await expect(systemTheme).toBeVisible();
+  const prisma = new PrismaClient();
+  const email = `e2e-theme-${randomUUID()}@student.aclc.edu.ph`;
+  const password = randomUUID();
+  let studentId: string | undefined;
+  try {
+    // Give each project its own login bucket, separate from the shared student fixture.
+    const student = await prisma.user.create({
+      data: {
+        email,
+        fullName: "Theme Test Student",
+        passwordHash: await hash(password, 10),
+        role: "STUDENT",
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    studentId = student.id;
+    await loginAs(page, email, "/student", password);
+    const themeToggle = page.getByRole("button", { name: "Toggle light or dark theme" });
+    const systemTheme = page.getByRole("button", { name: "Use system theme" });
+    await expect(themeToggle).toBeVisible();
+    await expect(systemTheme).toBeVisible();
 
-  await themeToggle.click();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("techtracker_theme"))).toMatch(/^(light|dark)$/);
-  const toggledTheme = await page.evaluate(() => document.documentElement.classList.contains("dark"));
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(toggledTheme);
+    await themeToggle.click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("techtracker_theme"))).toMatch(/^(light|dark)$/);
+    const toggledTheme = await page.evaluate(() => document.documentElement.classList.contains("dark"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(toggledTheme);
 
-  await page.getByRole("button", { name: "Use system theme" }).click();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("techtracker_theme"))).toBe("system");
-  await expect(page.getByRole("button", { name: "Use system theme" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Use system theme" }).click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("techtracker_theme"))).toBe("system");
+    await expect(page.getByRole("button", { name: "Use system theme" })).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    try {
+      if (studentId) await prisma.user.delete({ where: { id: studentId } });
+    } finally {
+      await prisma.$disconnect();
+    }
+  }
 });
 
 test("student dashboard, attendance, tasks, inspections, messages, notifications and profile flow", async ({ page }) => {
