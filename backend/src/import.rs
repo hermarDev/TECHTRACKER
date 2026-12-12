@@ -304,24 +304,35 @@ fn passwords_for_new_accounts(
         .collect()
 }
 
+enum ImportTarget {
+    None,
+    Single((String, String, Option<String>)),
+    Conflict,
+}
+
 async fn find_import_target(
     tx: &mut Transaction<'_, Postgres>,
     email: &str,
     student_id: Option<&str>,
     overwrite: bool,
-) -> Result<Option<(String, String, Option<String>)>> {
+) -> Result<ImportTarget> {
     let mut lookup = String::from(
         r#"SELECT user_id, role::text, "batchId" FROM "User"
-           WHERE email=$1 OR "studentIdNo"=$2 ORDER BY (email=$1) DESC LIMIT 1"#,
+           WHERE email=$1 OR "studentIdNo"=$2 ORDER BY user_id ASC"#,
     );
     if overwrite {
         lookup.push_str(" FOR UPDATE");
     }
-    Ok(sqlx::query_as(&lookup)
+    let mut rows = sqlx::query_as::<_, (String, String, Option<String>)>(&lookup)
         .bind(email)
         .bind(student_id)
-        .fetch_optional(&mut **tx)
-        .await?)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(match rows.len() {
+        0 => ImportTarget::None,
+        1 => ImportTarget::Single(rows.pop().expect("single row checked")),
+        _ => ImportTarget::Conflict,
+    })
 }
 
 pub async fn students_import(
@@ -489,7 +500,7 @@ pub async fn students_import(
                 find_import_target(&mut tx, &email, row.student_id_no.as_deref(), overwrite)
                     .await?;
 
-            if target.is_none() {
+            if matches!(target, ImportTarget::None) {
                 if let (None, Some(password)) = (&hashed_passwords[index], &row.password) {
                     // A prefetched match vanished. Retry with this hash after releasing all write locks.
                     tx.rollback().await?;
@@ -540,12 +551,27 @@ pub async fn students_import(
                         .await?;
             }
 
-            let Some(target) = target else {
-                errors.push(RowError {
-                    row: row.clone(),
-                    message: "Conflicting student could not be found".into(),
-                });
-                continue;
+            let target = match target {
+                ImportTarget::Single(target) => target,
+                ImportTarget::Conflict => {
+                    match resolution.as_str() {
+                        "flag" => flagged.push(row.clone()),
+                        "overwrite" => errors.push(RowError {
+                            row: row.clone(),
+                            message: "Email and student ID belong to different existing accounts"
+                                .into(),
+                        }),
+                        _ => skipped.push(row.clone()),
+                    }
+                    continue;
+                }
+                ImportTarget::None => {
+                    errors.push(RowError {
+                        row: row.clone(),
+                        message: "Conflicting student could not be found".into(),
+                    });
+                    continue;
+                }
             };
             match resolution.as_str() {
                 "flag" => {
