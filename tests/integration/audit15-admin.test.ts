@@ -532,3 +532,68 @@ it("GH #75: filters task-progress by Student section and inclusive Manila assign
   );
   expect((await headForeignBatch.json()).total).toBe(1);
 });
+
+it("GH #80: assigns a Task to 200 Students with one assignment and notice each and intact validation", async () => {
+  const staff = await actor("ADMIN");
+  const otherStaff = await actor("ADMIN");
+  const ownBatch = await batch(staff.id, "BSIT-4A");
+  const otherBatch = await batch(otherStaff.id, "BSIT-4B");
+  const run = randomUUID().slice(0, 8);
+  const hashPw = await passwordHash;
+
+  const studentRows = Array.from({ length: 200 }, (_, i) => ({
+    id: randomUUID(),
+    email: `audit15-bulk-${run}-${i}@example.test`,
+    fullName: `Bulk Student ${i}`,
+    passwordHash: hashPw,
+    role: "STUDENT" as const,
+    status: "ACTIVE" as const,
+    studentIdNo: `BULK-${run}-${i}`,
+    batchId: ownBatch.id,
+  }));
+  await db.user.createMany({ data: studentRows });
+  const studentIds = studentRows.map((s) => s.id);
+  users.push(...studentIds);
+
+  const outsider = await actor("STUDENT", { batchId: otherBatch.id });
+  const badRes = await api("/api/tasks", staff.cookie, "POST", {
+    title: `Rejected Bulk ${run}`,
+    instructions: "Should fail scope validation",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
+    studentIds: [studentIds[0], outsider.id],
+  });
+  expect(badRes.status).toBe(403);
+  expect(await db.task.count({ where: { title: `Rejected Bulk ${run}` } })).toBe(0);
+  expect(await db.taskAssignment.count({ where: { studentId: studentIds[0] } })).toBe(0);
+  expect(await db.notification.count({ where: { userId: studentIds[0] } })).toBe(0);
+
+  const res = await api("/api/tasks", staff.cookie, "POST", {
+    title: `Cohort Bulk Task ${run}`,
+    instructions: "Verify workstation inventory",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
+    studentIds,
+  });
+  expect(res.status).toBe(201);
+  const { task } = await res.json();
+  tasks.push(task.id);
+
+  const assignments = await db.taskAssignment.findMany({
+    where: { taskId: task.id },
+    select: { studentId: true, status: true },
+  });
+  expect(assignments).toHaveLength(200);
+  expect(new Set(assignments.map((a) => a.studentId)).size).toBe(200);
+  expect(assignments.every((a) => a.status === "ASSIGNED")).toBe(true);
+
+  const notifications = await db.notification.findMany({
+    where: { userId: { in: studentIds }, link: `/tasks/${task.id}` },
+    select: { userId: true, type: true, title: true, body: true },
+  });
+  expect(notifications).toHaveLength(200);
+  expect(new Set(notifications.map((n) => n.userId)).size).toBe(200);
+  expect(
+    notifications.every(
+      (n) => n.type === "ASSIGNMENT" && n.title === "New task assigned" && n.body === `Cohort Bulk Task ${run}`,
+    ),
+  ).toBe(true);
+});
