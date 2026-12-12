@@ -242,9 +242,11 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
   test("Photo evidence: validation, upload failure recovery, camera denial fallback", async ({
     page,
   }) => {
-    await mockRoom(page);
+    await mockRoom(page, { ...MOCK_ROOM, units: MOCK_ROOM.units.slice(0, 1) });
     let failUpload = true;
+    let uploadRequests = 0;
     await page.route("**/api/uploads", async (route) => {
+      uploadRequests += 1;
       if (failUpload) {
         await route.fulfill({ status: 500, json: { error: "Temporary upload error" } });
         return;
@@ -253,6 +255,11 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
         status: 200,
         json: { file: { key: "uploads/u1/evidence.png", name: "evidence.png" } },
       });
+    });
+
+    await page.route("**/api/inspections", (route) => {
+      expect(route.request().postDataJSON().items[0].photoKey).toBe("uploads/u1/evidence.png");
+      return route.fulfill({ status: 201, json: { inspection: { id: "photo-inspection" } } });
     });
 
     await login(page, STUDENT_EMAIL, /\/student$/);
@@ -283,7 +290,7 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     // Remarks preserved
     await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Monitor flicker");
 
-    // Failed upload + Retry
+    // Attach locally. Network upload happens when the inspection is submitted.
     const pngBytes = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
       "base64"
@@ -293,13 +300,24 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
       mimeType: "image/png",
       buffer: pngBytes,
     });
-    await expect(inspector.getByText(/Temporary upload error/i)).toBeVisible();
+    await expect(inspector.getByText("Attached to draft")).toBeVisible();
+    expect(uploadRequests).toBe(0);
+    await page.reload();
+    await expect(inspector.getByText("evidence.png")).toBeVisible();
+    await expect(inspector.getByRole("img", { name: "Evidence for COMPLAB1-WS-01" })).toBeVisible();
     await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Monitor flicker");
 
+    await page.getByRole("button", { name: "Review & submit" }).click();
+    const submit = page.getByRole("button", { name: "Submit inspection", exact: true });
+    await expect(page.getByText("Draft photo", { exact: true })).toBeVisible();
+    await submit.click();
+    await expect(page.getByText(/Could not upload the photo for COMPLAB1-WS-01/)).toBeVisible();
+    expect(uploadRequests).toBe(1);
+
     failUpload = false;
-    await page.getByRole("button", { name: "Retry upload" }).click();
-    await expect(page.getByText("evidence.png")).toBeVisible();
-    await expect(page.getByText("Attached to draft")).toBeVisible();
+    await submit.click();
+    await expect(page.getByText("Inspection submitted", { exact: true })).toBeVisible();
+    expect(uploadRequests).toBe(2);
   });
 
   test("camera stream that arrives after the dialog closes is stopped", async ({ page }) => {
@@ -361,7 +379,8 @@ test.describe("Lab Audit Redesign — All Roles & Acceptance Criteria", () => {
     await expect(page.getByTestId("autosave-status")).toContainText("Draft restored");
     await expect(inspector.getByLabel(/Defect remarks/)).toHaveValue("Student-only draft remark");
 
-    // 2. Switch to Admin -> Admin must NOT see Student's draft
+    // Switch sessions while preserving this browser's draft storage.
+    await page.context().clearCookies();
     await login(page, ADMIN_EMAIL, /\/admin$/);
     await page.goto(`/inspections/${MOCK_ROOM.id}`);
     await expect(inspector.getByRole("heading", { name: "COMPLAB1-WS-01" })).toBeVisible();

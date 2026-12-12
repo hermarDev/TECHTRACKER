@@ -425,23 +425,41 @@ async fn ensure_fresh_photo(
     Ok(())
 }
 
+async fn attendance_schedule_window(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    attendance: &sqlx::postgres::PgRow,
+) -> Result<Option<(String, String, i32)>> {
+    match (
+        attendance.try_get::<Option<String>, _>("scheduleStartTime")?,
+        attendance.try_get::<Option<String>, _>("scheduleEndTime")?,
+        attendance.try_get::<Option<i32>, _>("scheduleGraceMinutes")?,
+    ) {
+        (Some(start), Some(end), Some(grace)) => Ok(Some((start, end, grace))),
+        (None, None, None) => {
+            // Schedule edits backfill linked rows before changing the window.
+            let schedule_id = attendance.try_get::<Option<String>, _>("scheduleId")?;
+            if let Some(schedule_id) = schedule_id {
+                Ok(sqlx::query_as(
+                    r#"SELECT "startTime","endTime","graceMinutes" FROM "Schedule" WHERE schedule_id=$1"#,
+                )
+                .bind(schedule_id)
+                .fetch_optional(&mut **tx)
+                .await?)
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Err(AppError::Internal(
+            "Incomplete attendance Schedule snapshot".into(),
+        )),
+    }
+}
+
 pub async fn time_in(
     db: &PgPool,
     storage: &EvidenceStorage,
     input: TimeInInput<'_>,
 ) -> Result<DutyPunchOutcome> {
-    let sched = sqlx::query(
-        "SELECT schedule_id AS id,\"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE schedule_id=$1 AND \"batchId\"=$2 AND \"isActive\"=true",
-    )
-    .bind(input.schedule_id)
-    .bind(input.batch_id)
-    .fetch_optional(db)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let start_time: String = sched.try_get("startTime")?;
-    let end_time: String = sched.try_get("endTime")?;
-    let grace: i32 = sched.try_get("graceMinutes")?;
-
     let shift_date_parsed = chrono::DateTime::parse_from_rfc3339(input.shift_date)
         .ok()
         .or_else(|| {
@@ -457,6 +475,25 @@ pub async fn time_in(
 
     // Serialize Time-In requests for this student, including simultaneous submissions.
     let mut tx = db.begin().await?;
+    // Batch edits take an exclusive Batch row lock before replacing the Schedule window.
+    sqlx::query(r#"SELECT batch_id FROM "Batch" WHERE batch_id=$1 FOR SHARE"#)
+        .bind(input.batch_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let sched = sqlx::query(
+        r#"SELECT "startTime","endTime","graceMinutes" FROM "Schedule"
+           WHERE schedule_id=$1 AND "batchId"=$2 AND "isActive"=true"#,
+    )
+    .bind(input.schedule_id)
+    .bind(input.batch_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let start_time: String = sched.try_get("startTime")?;
+    let end_time: String = sched.try_get("endTime")?;
+    let grace: i32 = sched.try_get("graceMinutes")?;
+
     sqlx::query("SELECT user_id AS id FROM \"User\" WHERE user_id=$1 FOR UPDATE")
         .bind(input.student_id)
         .fetch_one(&mut *tx)
@@ -497,7 +534,7 @@ pub async fn time_in(
     let record_id = Uuid::new_v4().to_string();
     let upload = storage.save_one(&key, input.photo_bytes).await?;
     let insert = sqlx::query(
-        "INSERT INTO \"AttendanceLog\" (attendance_log_id,\"studentId\",\"batchId\",\"scheduleId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"photoInHash\",\"isIrregular\",\"irregularReason\",\"status\",\"recordedMinutes\",\"creditedMinutes\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PENDING',0,0,NOW(),NOW())",
+        "INSERT INTO \"AttendanceLog\" (attendance_log_id,\"studentId\",\"batchId\",\"scheduleId\",\"shiftDate\",\"timeIn\",\"photoInKey\",\"photoInHash\",\"isIrregular\",\"irregularReason\",\"status\",\"recordedMinutes\",\"creditedMinutes\",\"scheduleStartTime\",\"scheduleEndTime\",\"scheduleGraceMinutes\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PENDING',0,0,$11,$12,$13,NOW(),NOW())",
     )
     .bind(&record_id)
     .bind(input.student_id)
@@ -509,6 +546,9 @@ pub async fn time_in(
     .bind(input.photo_hash)
     .bind(is_irregular)
     .bind(irregular_reason.as_deref())
+    .bind(start_time)
+    .bind(end_time)
+    .bind(grace)
     .execute(&mut *tx)
     .await
     .map(|_| ())
@@ -554,7 +594,7 @@ pub async fn time_out(
         .fetch_one(&mut *tx)
         .await?;
     let existing = sqlx::query(
-        "SELECT attendance_log_id AS id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",\"photoInKey\",\"isIrregular\",status::text FROM \"AttendanceLog\" WHERE attendance_log_id=$1 AND \"studentId\"=$2 FOR UPDATE",
+        "SELECT attendance_log_id AS id,\"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",\"scheduleStartTime\",\"scheduleEndTime\",\"scheduleGraceMinutes\",\"photoInKey\",\"isIrregular\",status::text FROM \"AttendanceLog\" WHERE attendance_log_id=$1 AND \"studentId\"=$2 FOR UPDATE",
     )
     .bind(input.attendance_id)
     .bind(input.student_id)
@@ -575,26 +615,7 @@ pub async fn time_out(
     let was_irregular: bool = existing.try_get("isIrregular")?;
 
     let now = Utc::now();
-    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
-    let schedule_window = if let Some(sid) = schedule_id {
-        let sched = sqlx::query(
-            "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE schedule_id=$1",
-        )
-        .bind(&sid)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(sched) = sched {
-            Some((
-                sched.try_get::<String, _>("startTime")?,
-                sched.try_get::<String, _>("endTime")?,
-                sched.try_get::<i32, _>("graceMinutes")?,
-            ))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let schedule_window = attendance_schedule_window(&mut tx, &existing).await?;
     let (recorded, outside_window) = schedule_capped_recorded_minutes(
         time_in,
         Some(now),
@@ -1113,15 +1134,35 @@ pub async fn correct(
             ));
         }
     }
-    let (_student_id, _) = scope.can_access_attendance(db, attendance_id).await?;
     let rule = credit_rounding_rule(db).await;
     let mut tx = db.begin().await?;
-    let existing = sqlx::query(
-        "SELECT \"timeIn\"::timestamptz,\"timeOut\"::timestamptz,\"scheduleId\",status::text FROM \"AttendanceLog\" WHERE attendance_log_id=$1 FOR UPDATE",
+    let (student_id, staff_id): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT a."studentId", b.technical_staff_id
+           FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id=a."batchId"
+           WHERE a.attendance_log_id=$1 FOR SHARE OF b"#,
     )
     .bind(attendance_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if !scope.can_access_attendance_record(&student_id, staff_id.as_deref()) {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT user_id FROM \"User\" WHERE user_id=$1 FOR UPDATE")
+        .bind(&student_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let existing = sqlx::query(
+        r#"SELECT "timeIn"::timestamptz,"timeOut"::timestamptz,"scheduleId",
+                  "scheduleStartTime","scheduleEndTime","scheduleGraceMinutes",status::text
+           FROM "AttendanceLog" WHERE attendance_log_id=$1 AND "studentId"=$2 FOR UPDATE"#,
+    )
+    .bind(attendance_id)
+    .bind(&student_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let before_in: DateTime<Utc> = existing.try_get("timeIn")?;
     let before_out = existing.try_get::<Option<DateTime<Utc>>, _>("timeOut")?;
     let status: String = existing.try_get("status")?;
@@ -1130,26 +1171,40 @@ pub async fn correct(
             "Approved attendance must retain Time-Out.".into(),
         ));
     }
-    let schedule_id = existing.try_get::<Option<String>, _>("scheduleId")?;
-    let schedule_window = if let Some(schedule_id) = schedule_id {
-        let schedule = sqlx::query(
-            "SELECT \"startTime\",\"endTime\",\"graceMinutes\" FROM \"Schedule\" WHERE schedule_id=$1",
+    let shift_day = time_in.with_timezone(&manila_tz()).date_naive();
+    let schedule_id: Option<String> = existing.try_get("scheduleId")?;
+    if status != "REJECTED" {
+        let conflict = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM "AttendanceLog"
+                WHERE "studentId"=$1 AND attendance_log_id<>$2 AND status<>'REJECTED'
+                AND (
+                    ("scheduleId"=$3 AND "shiftDate"::date=$4
+                        AND ("timeOut" IS NOT NULL OR status='APPROVED'))
+                    OR ($6::timestamptz IS NULL AND $7 AND "timeOut" IS NULL AND status='PENDING')
+                    OR (($6::timestamptz IS NOT NULL OR $7) AND ("timeOut" IS NOT NULL OR status='PENDING')
+                        AND "timeIn"::timestamptz < COALESCE($6::timestamptz, 'infinity')
+                        AND COALESCE("timeOut"::timestamptz, 'infinity') > $5)
+                )
+            )"#,
         )
+        .bind(&student_id)
+        .bind(attendance_id)
         .bind(schedule_id)
-        .fetch_optional(&mut *tx)
+        .bind(shift_day)
+        .bind(time_in)
+        .bind(time_out)
+        .bind(status == "PENDING")
+        .fetch_one(&mut *tx)
         .await?;
-        if let Some(schedule) = schedule {
-            Some((
-                schedule.try_get::<String, _>("startTime")?,
-                schedule.try_get::<String, _>("endTime")?,
-                schedule.try_get::<i32, _>("graceMinutes")?,
-            ))
-        } else {
-            None
+        if conflict {
+            return Err(AppError::Conflict(
+                "Duty Shift overlaps another record or duplicates a recorded Schedule.".into(),
+            ));
         }
-    } else {
-        None
-    };
+    }
+
+    let schedule_window = attendance_schedule_window(&mut tx, &existing).await?;
     let (recorded, _) = schedule_capped_recorded_minutes(
         time_in,
         time_out,
@@ -1163,7 +1218,7 @@ pub async fn correct(
         0
     };
     sqlx::query(
-        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
+        "UPDATE \"AttendanceLog\" SET \"timeIn\"=$1,\"timeOut\"=$2,\"shiftDate\"=$8,\"recordedMinutes\"=$3,\"creditedMinutes\"=$4,\"correctedById\"=$5,\"correctionReason\"=$6,\"correctedAt\"=NOW(),\"updatedAt\"=NOW() WHERE attendance_log_id=$7",
     )
     .bind(time_in)
     .bind(time_out)
@@ -1172,6 +1227,7 @@ pub async fn correct(
     .bind(scope.user_id)
     .bind(reason.trim())
     .bind(attendance_id)
+    .bind(shift_day.and_hms_opt(0, 0, 0).unwrap())
     .execute(&mut *tx)
     .await?;
     crate::audit::write_audit_log_tx(
@@ -1474,14 +1530,17 @@ pub(crate) mod tests {
             .with_timezone(&Utc);
         let t_out = t_in + chrono::Duration::minutes(250); // 4.17h recorded
 
-        for (id, stu, batch, irregular) in [
-            (&att_review, &stu1, &batch1, false),
-            (&att_clean1, &stu1, &batch1, false),
-            (&att_clean2, &stu2, &batch2, false),
-            (&att_esc, &stu1, &batch1, true),
+        for (id, stu, batch, irregular, days_before) in [
+            (&att_review, &stu1, &batch1, false, 0),
+            (&att_clean1, &stu1, &batch1, false, 1),
+            (&att_clean2, &stu2, &batch2, false, 0),
+            (&att_esc, &stu1, &batch1, true, 2),
         ] {
+            let offset = chrono::Duration::days(days_before);
+            let shift_in = t_in - offset;
+            let shift_out = t_out - offset;
             sqlx::query("INSERT INTO \"AttendanceLog\" (attendance_log_id,\"studentId\",\"batchId\",\"shiftDate\",\"timeIn\",\"timeOut\",\"photoInKey\",\"isIrregular\",status,\"recordedMinutes\",\"creditedMinutes\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,$5,$6,'attendance/in.png',$7,'PENDING',250,0,NOW(),NOW())")
-                .bind(id).bind(stu).bind(batch).bind(t_in.date_naive().and_hms_opt(0, 0, 0).unwrap()).bind(t_in).bind(t_out).bind(irregular).execute(&pool).await.unwrap();
+                .bind(id).bind(stu).bind(batch).bind(shift_in.date_naive().and_hms_opt(0, 0, 0).unwrap()).bind(shift_in).bind(shift_out).bind(irregular).execute(&pool).await.unwrap();
         }
 
         let scope1 = ActorScope {

@@ -2,7 +2,7 @@ use crate::audit;
 use crate::auth::{create_opaque_token, hash_password, hash_password_async};
 use crate::error::{AppError, Result};
 use crate::middleware::AuthUser;
-use crate::scope::Role;
+use crate::scope::{fetch_batch_staff_for_share, Role};
 use crate::state::AppState;
 use crate::validation::is_valid_password_length;
 use axum::extract::{Multipart, State};
@@ -280,6 +280,50 @@ async fn insert_student_row(
     Ok(inserted)
 }
 
+fn passwords_for_new_accounts(
+    rows: &[ImportRow],
+    mut occupied_emails: HashSet<String>,
+    mut occupied_student_ids: HashSet<String>,
+) -> Vec<Option<String>> {
+    rows.iter()
+        .map(|row| {
+            let email = normalized_email(row.email.as_deref()?)?;
+            let student_id = row.student_id_no.as_deref().filter(|id| !id.is_empty())?;
+            row.full_name.as_deref().filter(|name| !name.is_empty())?;
+            let password = row.password.as_deref();
+            if password.is_some_and(|value| !is_valid_password_length(value))
+                || occupied_emails.contains(&email)
+                || occupied_student_ids.contains(student_id)
+            {
+                return None;
+            }
+            occupied_emails.insert(email);
+            occupied_student_ids.insert(student_id.to_owned());
+            password.map(str::to_owned)
+        })
+        .collect()
+}
+
+async fn find_import_target(
+    tx: &mut Transaction<'_, Postgres>,
+    email: &str,
+    student_id: Option<&str>,
+    overwrite: bool,
+) -> Result<Option<(String, String, Option<String>)>> {
+    let mut lookup = String::from(
+        r#"SELECT user_id, role::text, "batchId" FROM "User"
+           WHERE email=$1 OR "studentIdNo"=$2 ORDER BY (email=$1) DESC LIMIT 1"#,
+    );
+    if overwrite {
+        lookup.push_str(" FOR UPDATE");
+    }
+    Ok(sqlx::query_as(&lookup)
+        .bind(email)
+        .bind(student_id)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
 pub async fn students_import(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -365,239 +409,207 @@ pub async fn students_import(
         .await?
         .required_pre_ojt_hours;
 
-    let valid_rows: Vec<_> = rows
+    // These identifiers avoid hashing unused passwords. The write phase always reads current rows.
+    let candidate_emails: Vec<_> = rows
         .iter()
-        .filter_map(|r| {
-            let email = normalized_email(r.email.as_deref()?)?;
-            let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
-            r.full_name.as_deref().filter(|s| !s.is_empty())?;
-            Some((email, sid))
-        })
+        .filter_map(|row| normalized_email(row.email.as_deref()?))
         .collect();
-    let candidate_emails: Vec<_> = valid_rows.iter().map(|(email, _)| email.clone()).collect();
-    let candidate_sids: Vec<_> = valid_rows.iter().map(|(_, sid)| *sid).collect();
-    let mut seen_emails = HashSet::new();
-    let mut seen_sids = HashSet::new();
-    let mut existing_by_email: HashMap<String, String> = HashMap::new();
-    let mut existing_by_student_id: HashMap<String, String> = HashMap::new();
-    if !valid_rows.is_empty() {
-        for existing in sqlx::query("SELECT user_id AS id, email, \"studentIdNo\" FROM \"User\" WHERE email = ANY($1) OR \"studentIdNo\" = ANY($2)")
-            .bind(&candidate_emails)
-            .bind(&candidate_sids)
-            .fetch_all(&state.db)
-            .await?
-        {
-            let id: String = existing.try_get("id")?;
-            let email: String = existing.try_get("email")?;
-            existing_by_email.insert(email.to_lowercase(), id.clone());
-            if let Some(student_id) = existing.try_get::<Option<String>, _>("studentIdNo")? {
-                existing_by_student_id.insert(student_id, id);
-            }
-        }
-    }
-    let passwords: Vec<Option<String>> = rows
+    let candidate_ids: Vec<_> = rows
         .iter()
-        .map(|r| {
-            let email = normalized_email(r.email.as_deref()?)?;
-            let sid = r.student_id_no.as_deref().filter(|s| !s.is_empty())?;
-            r.full_name.as_deref().filter(|s| !s.is_empty())?;
-            let password = r.password.as_deref();
-            if password.is_some_and(|p| !is_valid_password_length(p)) {
-                return None;
-            }
-            if seen_emails.contains(&email)
-                || seen_sids.contains(sid)
-                || existing_by_email.contains_key(&email)
-                || existing_by_student_id.contains_key(sid)
-            {
-                return None;
-            }
-            seen_emails.insert(email);
-            seen_sids.insert(sid);
-            password.map(str::to_string)
-        })
+        .filter_map(|row| row.student_id_no.as_deref())
         .collect();
-    let hashed_passwords = tokio::task::spawn_blocking(move || hash_import_passwords(passwords))
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))??;
+    let existing: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT email,"studentIdNo" FROM "User" WHERE email=ANY($1) OR "studentIdNo"=ANY($2)"#,
+    )
+    .bind(candidate_emails)
+    .bind(candidate_ids)
+    .fetch_all(&state.db)
+    .await?;
+    let (occupied_emails, occupied_student_ids): (HashSet<_>, Vec<_>) =
+        existing.into_iter().unzip();
+    let passwords = passwords_for_new_accounts(
+        &rows,
+        occupied_emails,
+        occupied_student_ids.into_iter().flatten().collect(),
+    );
+    let mut hashed_passwords =
+        tokio::task::spawn_blocking(move || hash_import_passwords(passwords))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))??;
 
-    let mut created: Vec<ImportRow> = Vec::new();
-    let mut skipped: Vec<ImportRow> = Vec::new();
-    let mut overwritten: Vec<ImportRow> = Vec::new();
-    let mut flagged: Vec<ImportRow> = Vec::new();
-    let mut errors: Vec<RowError> = Vec::new();
+    let overwrite = resolution == "overwrite";
+    let (created, skipped, overwritten, flagged, errors) = 'write: loop {
+        let mut created: Vec<ImportRow> = Vec::new();
+        let mut skipped: Vec<ImportRow> = Vec::new();
+        let mut overwritten: Vec<ImportRow> = Vec::new();
+        let mut flagged: Vec<ImportRow> = Vec::new();
+        let mut errors: Vec<RowError> = Vec::new();
 
-    let mut tx = state.db.begin().await?;
-
-    for (row, pre_hash) in rows.iter().zip(hashed_passwords.iter()) {
-        if row.email.is_none() || row.student_id_no.is_none() || row.full_name.is_none() {
-            errors.push(RowError {
-                row: row.clone(),
-                message: "email, studentIdNo and fullName are required".into(),
-            });
-            continue;
+        let mut tx = state.db.begin().await?;
+        if let Some(bid) = batch_id.as_deref() {
+            let staff =
+                fetch_batch_staff_for_share(&mut tx, bid)
+                    .await
+                    .map_err(|err| match err {
+                        AppError::NotFound => AppError::BadRequest("Batch not found".into()),
+                        err => err,
+                    })?;
+            scope.can_manage_batch(staff.as_deref())?;
         }
-        if row
-            .password
-            .as_deref()
-            .is_some_and(|p| !is_valid_password_length(p))
-        {
-            errors.push(RowError {
-                row: row.clone(),
-                message: "Password must be at least 8 characters and no more than 72 UTF-8 bytes"
-                    .into(),
-            });
-            continue;
-        }
-        let Some(email) = row.email.as_deref().and_then(normalized_email) else {
-            errors.push(RowError {
-                row: row.clone(),
-                message: "Invalid email address".into(),
-            });
-            continue;
-        };
-        let mut existing_id = existing_by_email
-            .get(&email)
-            .or_else(|| {
-                row.student_id_no
-                    .as_ref()
-                    .and_then(|student_id| existing_by_student_id.get(student_id))
-            })
-            .cloned();
 
-        if existing_id.is_none() {
-            let fallback_hash;
-            let pw_hash = match (pre_hash.as_deref(), &row.password) {
-                (Some(hash), _) => hash,
-                (None, Some(password)) => {
-                    // A concurrent duplicate can leave this row's other identifier available.
-                    fallback_hash = hash_password_async(password.clone()).await?;
-                    &fallback_hash
-                }
-                (None, None) => "",
-            };
-            let (verification_token, raw_verification_token) = if row.password.is_none() {
-                let (raw, hash) = create_opaque_token();
-                (Some(hash), Some(raw))
-            } else {
-                (None, None)
-            };
-
-            let id = uuid::Uuid::new_v4().to_string();
-            let insert = sqlx::query(
-                "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT',CASE WHEN $10 IS NULL THEN 'ACTIVE'::\"UserStatus\" ELSE 'PENDING_VERIFICATION'::\"UserStatus\" END,$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
-            )
-            .bind(&id)
-            .bind(&email)
-            .bind(pw_hash)
-            .bind(row.full_name.as_ref().unwrap())
-            .bind(&row.student_id_no)
-            .bind(&row.program)
-            .bind(&row.section)
-            .bind(&batch_id)
-            .bind(required_hours)
-            .bind(&verification_token);
-            if insert_student_row(&mut tx, insert).await? {
-                existing_by_email.insert(email.clone(), id.clone());
-                if let Some(student_id) = &row.student_id_no {
-                    existing_by_student_id.insert(student_id.clone(), id.clone());
-                }
-
-                if let Some(raw_token) = raw_verification_token {
-                    queue_student_setup(
-                        &mut tx,
-                        &state.config.app_url,
-                        &id,
-                        &email,
-                        row.full_name.as_deref().unwrap_or_default(),
-                        &raw_token,
-                    )
-                    .await?;
-                }
-
-                created.push(row.clone());
+        for (index, row) in rows.iter().enumerate() {
+            if row.email.is_none() || row.student_id_no.is_none() || row.full_name.is_none() {
+                errors.push(RowError {
+                    row: row.clone(),
+                    message: "email, studentIdNo and fullName are required".into(),
+                });
                 continue;
             }
-
-            existing_id = sqlx::query_scalar(
-                "SELECT user_id FROM \"User\" WHERE email = $1 OR \"studentIdNo\" = $2 ORDER BY (email = $1) DESC LIMIT 1",
-            )
-            .bind(&email)
-            .bind(&row.student_id_no)
-            .fetch_optional(&mut *tx)
-            .await?;
-        }
-
-        let Some(eid) = existing_id else {
-            errors.push(RowError {
-                row: row.clone(),
-                message: "Conflicting student could not be found".into(),
-            });
-            continue;
-        };
-        match resolution.as_str() {
-            "flag" => {
-                flagged.push(row.clone());
+            if row
+                .password
+                .as_deref()
+                .is_some_and(|p| !is_valid_password_length(p))
+            {
+                errors.push(RowError {
+                    row: row.clone(),
+                    message:
+                        "Password must be at least 8 characters and no more than 72 UTF-8 bytes"
+                            .into(),
+                });
+                continue;
             }
-            "overwrite" => {
-                let target = sqlx::query(
-                    "SELECT u.role::text AS role, b.technical_staff_id AS coord FROM \"User\" u LEFT JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.user_id=$1",
-                )
-                .bind(&eid)
-                .fetch_one(&mut *tx)
-                .await?;
-                let role: String = target.try_get("role")?;
-                let coord: Option<String> = target.try_get("coord").unwrap_or(None);
-                if is_privileged_account(&role) {
-                    errors.push(RowError {
-                        row: row.clone(),
-                        message:
-                            "Student imports cannot overwrite Technical Staff or Technical Head accounts"
-                                .into(),
-                    });
-                    continue;
-                }
-                if scope.technical_staff_id().is_some()
-                    && (Role::parse(&role) != Some(Role::Student)
-                        || scope.can_manage_batch(coord.as_deref()).is_err())
-                {
-                    errors.push(RowError {
-                        row: row.clone(),
-                        message: "Student is outside your Technical Staff Scope".into(),
-                    });
-                    continue;
-                }
-                if let Some(bid) = &batch_id {
-                    sqlx::query(
-                        "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"batchId\"=$4, \"updatedAt\"=NOW() WHERE user_id=$5",
-                    )
-                    .bind(row.full_name.as_ref().unwrap())
-                    .bind(&row.program)
-                    .bind(&row.section)
-                    .bind(bid)
-                    .bind(&eid)
-                    .execute(&mut *tx)
+            let Some(email) = row.email.as_deref().and_then(normalized_email) else {
+                errors.push(RowError {
+                    row: row.clone(),
+                    message: "Invalid email address".into(),
+                });
+                continue;
+            };
+            let mut target =
+                find_import_target(&mut tx, &email, row.student_id_no.as_deref(), overwrite)
                     .await?;
+
+            if target.is_none() {
+                if let (None, Some(password)) = (&hashed_passwords[index], &row.password) {
+                    // A prefetched match vanished. Retry with this hash after releasing all write locks.
+                    tx.rollback().await?;
+                    hashed_passwords[index] = Some(hash_password_async(password.clone()).await?);
+                    continue 'write;
+                }
+                let pw_hash = hashed_passwords[index].as_deref().unwrap_or_default();
+                let (verification_token, raw_verification_token) = if row.password.is_none() {
+                    let (raw, hash) = create_opaque_token();
+                    (Some(hash), Some(raw))
                 } else {
-                    sqlx::query(
-                        "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"updatedAt\"=NOW() WHERE user_id=$4",
-                    )
-                    .bind(row.full_name.as_ref().unwrap())
-                    .bind(&row.program)
-                    .bind(&row.section)
-                    .bind(&eid)
-                    .execute(&mut *tx)
-                    .await?;
+                    (None, None)
+                };
+
+                let id = uuid::Uuid::new_v4().to_string();
+                let insert = sqlx::query(
+                    "INSERT INTO \"User\" (user_id, email, \"passwordHash\", \"fullName\", role, status, \"studentIdNo\", program, section, \"batchId\", \"requiredHours\", \"verificationToken\", \"verificationSentAt\", \"createdAt\", \"updatedAt\") VALUES ($1,$2,$3,$4,'STUDENT',CASE WHEN $10 IS NULL THEN 'ACTIVE'::\"UserStatus\" ELSE 'PENDING_VERIFICATION'::\"UserStatus\" END,$5,$6,$7,$8,$9,$10,CASE WHEN $10 IS NULL THEN NULL ELSE NOW() END,NOW(),NOW())",
+                )
+                .bind(&id)
+                .bind(&email)
+                .bind(pw_hash)
+                .bind(row.full_name.as_ref().unwrap())
+                .bind(&row.student_id_no)
+                .bind(&row.program)
+                .bind(&row.section)
+                .bind(&batch_id)
+                .bind(required_hours)
+                .bind(&verification_token);
+                if insert_student_row(&mut tx, insert).await? {
+                    if let Some(raw_token) = raw_verification_token {
+                        queue_student_setup(
+                            &mut tx,
+                            &state.config.app_url,
+                            &id,
+                            &email,
+                            row.full_name.as_deref().unwrap_or_default(),
+                            &raw_token,
+                        )
+                        .await?;
+                    }
+
+                    created.push(row.clone());
+                    continue;
                 }
-                overwritten.push(row.clone());
+
+                target =
+                    find_import_target(&mut tx, &email, row.student_id_no.as_deref(), overwrite)
+                        .await?;
             }
-            _ => {
-                skipped.push(row.clone());
+
+            let Some(target) = target else {
+                errors.push(RowError {
+                    row: row.clone(),
+                    message: "Conflicting student could not be found".into(),
+                });
+                continue;
+            };
+            match resolution.as_str() {
+                "flag" => {
+                    flagged.push(row.clone());
+                }
+                "overwrite" => {
+                    let (eid, role, current_batch) = target;
+                    if is_privileged_account(&role) {
+                        errors.push(RowError {
+                            row: row.clone(),
+                            message:
+                                "Student imports cannot overwrite Technical Staff or Technical Head accounts"
+                                    .into(),
+                        });
+                        continue;
+                    }
+                    if scope.technical_staff_id().is_some() {
+                        let staff_id = match current_batch.as_deref() {
+                            Some(batch) => fetch_batch_staff_for_share(&mut tx, batch).await?,
+                            None => None,
+                        };
+                        if Role::parse(&role) != Some(Role::Student)
+                            || scope.can_manage_batch(staff_id.as_deref()).is_err()
+                        {
+                            errors.push(RowError {
+                                row: row.clone(),
+                                message: "Student is outside your Technical Staff Scope".into(),
+                            });
+                            continue;
+                        }
+                    }
+                    if let Some(bid) = &batch_id {
+                        sqlx::query(
+                            "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"batchId\"=$4, \"updatedAt\"=NOW() WHERE user_id=$5",
+                        )
+                        .bind(row.full_name.as_ref().unwrap())
+                        .bind(&row.program)
+                        .bind(&row.section)
+                        .bind(bid)
+                        .bind(&eid)
+                        .execute(&mut *tx)
+                        .await?;
+                    } else {
+                        sqlx::query(
+                            "UPDATE \"User\" SET \"fullName\"=$1, program=$2, section=$3, \"updatedAt\"=NOW() WHERE user_id=$4",
+                        )
+                        .bind(row.full_name.as_ref().unwrap())
+                        .bind(&row.program)
+                        .bind(&row.section)
+                        .bind(&eid)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    overwritten.push(row.clone());
+                }
+                _ => {
+                    skipped.push(row.clone());
+                }
             }
         }
-    }
 
-    tx.commit().await?;
+        tx.commit().await?;
+        break (created, skipped, overwritten, flagged, errors);
+    };
 
     crate::audit::log_audit_failure(
         audit::write_audit_log(
@@ -654,6 +666,25 @@ pub async fn students_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_student_rows_do_not_queue_password_hashes() {
+        let rows: Vec<_> = (0..MAX_IMPORT_ROWS)
+            .map(|i| ImportRow {
+                email: Some(format!("student{i}@example.test")),
+                student_id_no: Some(i.to_string()),
+                full_name: Some("Existing Student".into()),
+                password: Some("unused-password".into()),
+                ..Default::default()
+            })
+            .collect();
+        let occupied_ids = (0..MAX_IMPORT_ROWS).map(|i| i.to_string()).collect();
+        let hashes = passwords_for_new_accounts(&rows, HashSet::new(), occupied_ids);
+        assert_eq!(hashes.len(), MAX_IMPORT_ROWS);
+        assert!(hashes.iter().all(Option::is_none));
+        let vacant = passwords_for_new_accounts(&rows[..1], HashSet::new(), HashSet::new());
+        assert_eq!(vacant, [Some("unused-password".into())]);
+    }
 
     #[test]
     fn import_rejects_invalid_email_and_normalizes_valid_email() {

@@ -60,6 +60,22 @@ in Asia/Manila (`YYYY-MM-DD`), calculated by the server.
 The backend serializes Time-In requests per student inside a database transaction
 and checks for any unclosed session before inserting a new attendance record.
 
+## Implemented: `GET /api/attendance/{id}`
+
+Reads one Duty Shift by its original attendance ID. Returns
+`{"attendance":{"id":"attendance-id","status":"PENDING","timeOut":null}}`.
+`status` is `PENDING`, `APPROVED`, `REJECTED`, or `ESCALATED`.
+`timeOut` is the saved RFC 3339 UTC timestamp or null. Responses are private
+and non-cacheable.
+
+The Student who owns the record, the Technical Staff currently assigned to the
+record's Batch, and the Technical Head can read it. A missing or out-of-scope
+record returns `404`. Missing or invalid authentication returns `401`.
+
+After an uncertain Time-Out submission, confirm the receipt only if this read
+returns the original ID, a stored `timeOut`, and status `PENDING` or
+`APPROVED`.
+
 ## Already supported; no addition planned
 
 - `GET /api/tasks?status=...` filters by assignment status. Accepted values:
@@ -353,3 +369,23 @@ assigned Technical Staff. The inspection notification gives the flagged unit
 count. `MESSAGE` is sent to each other conversation member if they have no
 unread message notification for that conversation. `SYSTEM_ALERT` is sent to
 each active Technical Head when an account reaches the sign-in lockout threshold.
+
+## Duty Shift history when a Schedule changes
+
+A Schedule keeps its ID when Technical Staff update its window. Each new Duty
+Shift saves the evaluated Schedule start, end, and grace at Time-In. Time-Out,
+open-shift warnings, and corrections use the saved window. Per-student,
+per-Manila-date Schedule completion continues to use the stable Schedule ID.
+
+A correction records the Manila date of the corrected Time-In. Within the same
+Student's records, duplicate Schedule completion or an overlapping Duty Shift
+returns `409`. A correction that removes Time-Out from an approved record
+returns `400`.
+
+During a coordinated rollout, stop old backend writers, run `prisma db push`
+against the intended database, apply `npm run db:post-push`, then start the
+new backend. The backfill copies the currently available window for linked
+legacy rows with no saved window and leaves stored minutes untouched. A repeat
+run preserves existing snapshots. Schedule edits also backfill linked legacy
+rows in their write transaction. Windows overwritten before the upgrade
+cannot be reconstructed by the backfill.

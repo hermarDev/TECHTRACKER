@@ -178,6 +178,9 @@ model AttendanceLog {
   batch            Batch            @relation(fields: [batchId], references: [id])
   scheduleId       String?
   schedule         Schedule?        @relation(fields: [scheduleId], references: [id])
+  scheduleStartTime    String?
+  scheduleEndTime      String?
+  scheduleGraceMinutes Int?
   shiftDate        DateTime
   timeIn           DateTime
   timeOut          DateTime?

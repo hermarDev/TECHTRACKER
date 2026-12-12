@@ -24,11 +24,13 @@ export interface UnitInspectorPanelProps {
   unitIndex: number;
   totalUnits: number;
   item: DraftItem;
+  photo?: File;
+  photoNeedsSave: boolean;
   hasNextUnit: boolean;
   hasPrevUnit: boolean;
   canUndo: boolean;
   submitting: boolean;
-  uploading: boolean;
+  savingPhoto: boolean;
   conditionButtonRef?: (el: HTMLButtonElement | null) => void;
   remarksRef?: (el: HTMLTextAreaElement | null) => void;
   onSelectCondition: (condition: Condition) => void;
@@ -38,10 +40,9 @@ export interface UnitInspectorPanelProps {
   onPrevUnit: () => void;
   onNextUnit: () => void;
   onUndo: () => void;
-  onUploadingChange: (uploading: boolean) => void;
-  onPhotoUploaded: (file: { key: string; name: string }) => void;
-  onPhotoRemoved: () => void;
-  onAuthExpired: () => void;
+  onSavingPhotoChange: (saving: boolean) => void;
+  onPhotoSaved: (file: File) => Promise<boolean>;
+  onPhotoRemoved: () => Promise<boolean>;
 }
 
 export function UnitInspectorPanel({
@@ -49,11 +50,13 @@ export function UnitInspectorPanel({
   unitIndex,
   totalUnits,
   item,
+  photo,
+  photoNeedsSave,
   hasNextUnit,
   hasPrevUnit,
   canUndo,
   submitting,
-  uploading,
+  savingPhoto,
   conditionButtonRef,
   remarksRef,
   onSelectCondition,
@@ -63,15 +66,14 @@ export function UnitInspectorPanel({
   onPrevUnit,
   onNextUnit,
   onUndo,
-  onUploadingChange,
-  onPhotoUploaded,
+  onSavingPhotoChange,
+  onPhotoSaved,
   onPhotoRemoved,
-  onAuthExpired,
 }: UnitInspectorPanelProps) {
   const isFlagged =
     item.reviewed && item.condition !== null && item.condition !== "FUNCTIONING";
   const remarksMissing = isUnitMissingRemarks(item);
-  const hasOptionalContent = Boolean(item.remarks.trim() || item.photoKey);
+  const hasOptionalContent = Boolean(item.remarks.trim() || item.photoKey || item.photoName || photo);
   const [optionalUnitId, setOptionalUnitId] = React.useState<string | null>(null);
   const optionalOpen = optionalUnitId === unit.id;
 
@@ -255,16 +257,18 @@ export function UnitInspectorPanel({
           </div>
 
           <InspectionPhotoCapture
+            key={unit.id}
             unitId={unit.id}
             unitCode={unit.unitCode}
+            photo={photo}
+            photoNeedsSave={photoNeedsSave}
             photoKey={item.photoKey}
             photoName={item.photoName}
             disabled={submitting}
-            uploading={uploading}
-            onUploadingChange={onUploadingChange}
-            onUploaded={onPhotoUploaded}
+            saving={savingPhoto}
+            onSavingChange={onSavingPhotoChange}
+            onSave={onPhotoSaved}
             onRemove={onPhotoRemoved}
-            onAuthExpired={onAuthExpired}
           />
         </div>
       )}
@@ -275,7 +279,7 @@ export function UnitInspectorPanel({
           <Button
             type="button"
             className="min-h-11 w-full sm:w-auto"
-            disabled={submitting || uploading}
+            disabled={submitting || savingPhoto}
             onClick={onSaveAndNext}
           >
             <Check className="size-4" aria-hidden="true" />
@@ -285,7 +289,7 @@ export function UnitInspectorPanel({
           <Button
             type="button"
             className="min-h-11 w-full sm:w-auto"
-            disabled={submitting || uploading}
+            disabled={submitting || savingPhoto}
             onClick={onMarkFunctioningAndNext}
           >
             <Check className="size-4" aria-hidden="true" />

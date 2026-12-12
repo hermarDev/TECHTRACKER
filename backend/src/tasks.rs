@@ -225,7 +225,7 @@ pub struct TaskListPage {
 }
 
 pub async fn list(db: &PgPool, scope: &ActorScope<'_>, q: TasksQuery) -> Result<TaskListPage> {
-    let (page, page_size, skip) = normalize_pagination(q.page, q.page_size);
+    let (page, page_size, skip) = normalize_pagination(q.page, q.page_size)?;
     let search = q.search.as_deref().unwrap_or_default().trim().to_string();
     // Status lives on the assignment, not the task; ignore unknown values instead of failing the query.
     let status = match q.status.as_deref() {

@@ -50,6 +50,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/attendance/current-duty", get(current_duty))
         .route("/api/attendance", get(list).post(create))
+        .route("/api/attendance/:id", get(get_one))
         .route("/api/attendance/:id/review", post(review))
         .route("/api/attendance/:id/correct", post(correct))
         .route("/api/attendance/:id/escalate", post(escalate))
@@ -57,6 +58,39 @@ pub fn router() -> Router<AppState> {
         .route("/api/admin/attendance/approve-clean", post(approve_clean))
         .route("/api/admin/attendance/approve-selected", post(approve_selected))
         .route("/api/admin/live-duty", get(live_duty))
+}
+
+async fn get_one(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Response {
+    let result = async {
+        let scope = auth.scope()?;
+        let row = sqlx::query(
+            r#"SELECT a."studentId", b.technical_staff_id, a.status::text, a."timeOut"::timestamptz
+               FROM "AttendanceLog" a JOIN "Batch" b ON b.batch_id = a."batchId"
+               WHERE a.attendance_log_id = $1"#,
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+        let student_id: String = row.try_get("studentId")?;
+        let staff_id: Option<String> = row.try_get("technical_staff_id")?;
+        if !scope.can_access_attendance_record(&student_id, staff_id.as_deref()) {
+            return Err(AppError::NotFound);
+        }
+        Ok(Json(json!({
+            "attendance": {
+                "id": id,
+                "status": row.try_get::<String, _>("status")?,
+                "timeOut": row.try_get::<Option<chrono::DateTime<Utc>>, _>("timeOut")?,
+            }
+        })))
+    }
+    .await;
+    ([(header::CACHE_CONTROL, "private, no-store")], result).into_response()
 }
 
 async fn live_duty(
@@ -80,7 +114,7 @@ async fn live_duty(
         "SELECT COUNT(*)::bigint FROM \"User\" u JOIN \"Batch\" b ON b.batch_id=u.\"batchId\" WHERE u.role::text='STUDENT' AND u.status::text='ACTIVE'",
     );
     let mut open_query = QueryBuilder::<sqlx::Postgres>::new(
-        "SELECT a.attendance_log_id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.batch_id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.schedule_id AS schedule_id,s.label AS schedule_name,s.\"startTime\" AS start_time,s.\"endTime\" AS end_time,s.\"graceMinutes\" AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.user_id=a.\"studentId\" JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
+        "SELECT a.attendance_log_id AS attendance_id,a.\"studentId\" AS student_id,a.\"shiftDate\"::date AS shift_date,a.\"timeIn\"::timestamptz AS time_in,a.\"isIrregular\" AS is_irregular,u.\"fullName\" AS student_name,u.\"studentIdNo\" AS student_id_no,b.batch_id AS batch_id,b.name AS batch_name,b.section AS batch_section,s.schedule_id AS schedule_id,s.label AS schedule_name,COALESCE(a.\"scheduleStartTime\",s.\"startTime\") AS start_time,COALESCE(a.\"scheduleEndTime\",s.\"endTime\") AS end_time,COALESCE(a.\"scheduleGraceMinutes\",s.\"graceMinutes\") AS grace_minutes,COALESCE(s.label,'Unscheduled') AS schedule_label FROM \"AttendanceLog\" a JOIN \"User\" u ON u.user_id=a.\"studentId\" JOIN \"Batch\" b ON b.batch_id=a.\"batchId\" LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"timeOut\" IS NULL AND a.status = 'PENDING'",
     );
 
     if actor_scope.role == crate::scope::Role::Admin {
@@ -268,7 +302,7 @@ async fn current_duty_payload(
         }
     };
     let open_session_query = sqlx::query(
-        "SELECT a.attendance_log_id AS id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status = 'PENDING' ORDER BY a.\"timeIn\" DESC LIMIT 1",
+        "SELECT a.attendance_log_id AS id,a.\"scheduleId\",a.\"shiftDate\"::timestamptz,a.\"timeIn\"::timestamptz,COALESCE(a.\"scheduleStartTime\",s.\"startTime\") AS \"startTime\",COALESCE(a.\"scheduleEndTime\",s.\"endTime\") AS \"endTime\",COALESCE(a.\"scheduleGraceMinutes\",s.\"graceMinutes\") AS \"graceMinutes\" FROM \"AttendanceLog\" a LEFT JOIN \"Schedule\" s ON s.schedule_id=a.\"scheduleId\" WHERE a.\"studentId\"=$1 AND a.\"timeOut\" IS NULL AND a.status = 'PENDING' ORDER BY a.\"timeIn\" DESC LIMIT 1",
     )
     .bind(student_id)
     .fetch_optional(&state.db);
@@ -449,7 +483,7 @@ async fn list(
 ) -> Result<Json<serde_json::Value>> {
     // role check
     let scope = auth.scope()?;
-    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, page_size, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let search = q.search.clone().unwrap_or_default().trim().to_string();
     let status = q.status.clone();
     let irregular = q.irregular.clone();
@@ -492,7 +526,7 @@ async fn list(
         "SELECT COUNT(*) as c FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     let mut data_query = QueryBuilder::new(
-        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no, u.\"requiredHours\" as student_required_hours FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
+        "SELECT a.attendance_log_id AS id, a.\"studentId\", a.\"batchId\", a.\"scheduleId\", a.\"scheduleStartTime\", a.\"scheduleEndTime\", a.\"scheduleGraceMinutes\", a.\"shiftDate\"::timestamptz, a.\"timeIn\"::timestamptz, a.\"timeOut\"::timestamptz, a.\"photoInKey\", a.\"photoOutKey\", a.\"isIrregular\", a.\"irregularReason\", a.status::text, a.\"recordedMinutes\", a.\"creditedMinutes\", a.\"reviewerId\", a.\"reviewerRemarks\", a.\"reviewedAt\"::timestamptz, a.\"createdAt\"::timestamptz, u.\"fullName\" as student_name, u.\"studentIdNo\" as student_no, u.\"requiredHours\" as student_required_hours FROM \"AttendanceLog\" a JOIN \"Batch\" b ON a.\"batchId\"=b.batch_id JOIN \"User\" u ON a.\"studentId\"=u.user_id WHERE TRUE",
     );
     if scope.role == crate::scope::Role::Student {
         count_query
@@ -604,7 +638,17 @@ async fn list(
         .into_iter()
         .map(|r| {
             let sid: Option<String> = r.try_get("scheduleId")?;
-            let sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
+            let mut sched = sid.as_ref().and_then(|s| sched_map.get(s)).cloned();
+            if let (Some(schedule), Some(start), Some(end), Some(grace)) = (
+                sched.as_mut(),
+                r.try_get::<Option<String>, _>("scheduleStartTime")?,
+                r.try_get::<Option<String>, _>("scheduleEndTime")?,
+                r.try_get::<Option<i32>, _>("scheduleGraceMinutes")?,
+            ) {
+                schedule["startTime"] = json!(start);
+                schedule["endTime"] = json!(end);
+                schedule["graceMinutes"] = json!(grace);
+            }
             let student_id: String = r.try_get("studentId")?;
             let recorded_minutes = r.try_get::<i32, _>("recordedMinutes")?;
             let credited_minutes = r.try_get::<i32, _>("creditedMinutes")?;

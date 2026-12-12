@@ -239,7 +239,7 @@ pub(crate) async fn query_audit_logs(
     technical_staff_scope: Option<&str>,
 ) -> crate::error::Result<Value> {
     let filters = AuditFilters::new(params)?;
-    let (page, page_size, skip) = normalize_pagination(params.page, params.page_size);
+    let (page, page_size, skip) = normalize_pagination(params.page, params.page_size)?;
     let mut twin = TwinQuery::new(
         "SELECT COUNT(*) AS c FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.user_id=a.\"actorId\" WHERE TRUE",
         "SELECT a.audit_log_id AS id,a.\"actorId\",a.action,a.\"entityType\",a.\"entityId\",a.details,a.\"createdAt\"::timestamptz,u.\"fullName\" AS \"actorFullName\",u.email AS \"actorEmail\",u.role::text AS \"actorRole\" FROM \"AuditLog\" a LEFT JOIN \"User\" u ON u.user_id=a.\"actorId\" WHERE TRUE",

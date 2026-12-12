@@ -1,6 +1,6 @@
 use crate::auth::SessionPayload;
 use crate::error::AppError;
-use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,16 @@ impl Role {
     }
 }
 
-pub(crate) const CONVERSATION_ACCESS_PREDICATE: &str = "((u.role::text='STUDENT' AND c.type::text='BATCH' AND u.\"batchId\"=c.\"batchId\") OR (EXISTS (SELECT 1 FROM \"ConversationMember\" cm WHERE cm.\"conversationId\"=c.conversation_id AND cm.\"userId\"=u.user_id) AND (u.role::text<>'STUDENT' OR c.type::text<>'BATCH')))";
+pub(crate) const CONVERSATION_ACCESS_PREDICATE: &str = r#"(
+    (u.role::text='STUDENT' AND c.type::text='BATCH' AND u."batchId"=c."batchId")
+    OR (u.role::text='ADMIN' AND c.type::text='BATCH' AND EXISTS (
+        SELECT 1 FROM "Batch" b WHERE b.batch_id=c."batchId" AND b.technical_staff_id=u.user_id
+    ))
+    OR ((c.type::text<>'BATCH' OR u.role::text='SUPERADMIN') AND EXISTS (
+        SELECT 1 FROM "ConversationMember" cm
+        WHERE cm."conversationId"=c.conversation_id AND cm."userId"=u.user_id
+    ))
+)"#;
 
 pub(crate) const CONVERSATION_MEMBER_CANDIDATES: &str = r#"
     SELECT stored."userId" FROM "ConversationMember" stored
@@ -29,7 +38,38 @@ pub(crate) const CONVERSATION_MEMBER_CANDIDATES: &str = r#"
     UNION
     SELECT student.user_id FROM "User" student
     WHERE c.type = 'BATCH' AND student."batchId" = c."batchId" AND student.role = 'STUDENT'
+    UNION
+    SELECT b.technical_staff_id FROM "Batch" b
+    WHERE c.type = 'BATCH' AND b.batch_id = c."batchId" AND b.technical_staff_id IS NOT NULL
 "#;
+
+pub(crate) async fn has_conversation_access<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    conversation_id: &str,
+    user_id: &str,
+) -> Result<bool, AppError> {
+    let query = format!(
+        "SELECT EXISTS (SELECT 1 FROM \"Conversation\" c JOIN \"User\" u ON u.user_id=$2 WHERE c.conversation_id=$1 AND {CONVERSATION_ACCESS_PREDICATE})"
+    );
+    Ok(sqlx::query_scalar(&query)
+        .bind(conversation_id)
+        .bind(user_id)
+        .fetch_one(db)
+        .await?)
+}
+
+pub(crate) async fn fetch_batch_staff_for_share(
+    tx: &mut Transaction<'_, Postgres>,
+    batch_id: &str,
+) -> Result<Option<String>, AppError> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT technical_staff_id FROM \"Batch\" WHERE batch_id=$1 FOR SHARE",
+    )
+    .bind(batch_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::NotFound)
+}
 
 /// Deep authorization and Technical Staff Scope module enforcing role gates,
 /// batch/room isolation, and cross-domain evidence read access.

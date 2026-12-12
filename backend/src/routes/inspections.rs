@@ -47,7 +47,7 @@ pub(super) async fn list(
     Query(q): Query<InspQuery>,
 ) -> Result<Json<serde_json::Value>> {
     let scope = auth.scope()?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let allow_open = if scope.role == crate::scope::Role::Student {
         crate::policy::SystemPolicy::load(&state.db)
             .await?

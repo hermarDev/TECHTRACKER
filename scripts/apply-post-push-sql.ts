@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { readFile } from "node:fs/promises";
 import { PrismaClient } from "@prisma/client";
 
 /**
@@ -8,7 +9,12 @@ import { PrismaClient } from "@prisma/client";
 const prisma = new PrismaClient();
 
 async function main() {
+  const backfillWindows = await readFile(
+    new URL("../prisma/sql/backfill_attendance_schedule_windows.sql", import.meta.url),
+    "utf8",
+  );
   await prisma.$transaction([
+    prisma.$executeRawUnsafe(backfillWindows),
     prisma.$executeRaw`DROP INDEX IF EXISTS "AttendanceLog_one_open_per_student_day"`,
     prisma.$executeRaw`
       CREATE UNIQUE INDEX IF NOT EXISTS "AttendanceLog_one_open_per_student_day"

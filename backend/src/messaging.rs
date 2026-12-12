@@ -1,5 +1,7 @@
-use crate::error::Result;
-use crate::scope::{CONVERSATION_ACCESS_PREDICATE, CONVERSATION_MEMBER_CANDIDATES};
+use crate::error::{AppError, Result};
+use crate::scope::{
+    has_conversation_access, CONVERSATION_ACCESS_PREDICATE, CONVERSATION_MEMBER_CANDIDATES,
+};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -23,6 +25,18 @@ pub(crate) async fn insert_message(
     sender_id: &str,
     input: &MessageInput,
 ) -> Result<String> {
+    // Keep Batch assignment stable between the authorization check and commit.
+    sqlx::query(
+        r#"SELECT b.batch_id FROM "Conversation" c JOIN "Batch" b ON b.batch_id=c."batchId"
+           WHERE c.conversation_id=$1 AND c.type='BATCH' FOR SHARE OF b"#,
+    )
+    .bind(conversation_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if !has_conversation_access(&mut *tx, conversation_id, sender_id).await? {
+        return Err(AppError::Forbidden);
+    }
+
     let id = Uuid::new_v4().to_string();
     // The conversation update serializes sends before checking for unread notices.
     sqlx::query(r#"UPDATE "Conversation" SET "updatedAt"=NOW() WHERE conversation_id=$1"#)

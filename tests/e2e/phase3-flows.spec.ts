@@ -402,14 +402,38 @@ test("notifications can be marked read individually and in bulk", async ({ page 
     { id: "n-1", isRead: false, type: "ASSIGNMENT", title: "New task assigned", body: "Calibrate the multimeter", link: null, createdAt: "2026-01-02T00:00:00.000Z" },
     { id: "n-2", isRead: false, type: "ESCALATION", title: "Schedule escalated", body: "Your Technical Staff was notified", link: null, createdAt: "2026-01-01T00:00:00.000Z" },
   ];
-  await page.route("**/api/notifications?*", (route) =>
-    route.fulfill({ json: { data: notifications, page: 1, pageSize: 15, total: 2, unread: 2, totalPages: 1 } }),
-  );
+  await page.route("**/api/notifications?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const category = params.get("category");
+    const unreadOnly = params.get("unreadOnly") === "true";
+    const page = Math.max(1, Number(params.get("page") ?? 1));
+    const requestedSize = Number(params.get("pageSize") ?? 15);
+    const pageSize = [5, 15, 25, 50].includes(requestedSize) ? requestedSize : 15;
+    const filtered = notifications.filter((notification) => {
+      const matchesCategory = !category || category === "ALL" || notification.type === category
+        || (category === "TASKS" && notification.type === "ASSIGNMENT");
+      return matchesCategory && (!unreadOnly || !notification.isRead);
+    });
+    const offset = (page - 1) * pageSize;
+    return route.fulfill({ json: {
+      data: filtered.slice(offset, offset + pageSize),
+      page,
+      pageSize,
+      total: filtered.length,
+      unread: notifications.filter((notification) => !notification.isRead).length,
+      totalPages: Math.ceil(filtered.length / pageSize),
+    } });
+  });
   const patches: Array<{ ids?: string[]; all?: boolean }> = [];
   await page.route("**/api/notifications", async (route) => {
     if (route.request().method() !== "PATCH") return route.continue();
-    patches.push(route.request().postDataJSON());
-    await route.fulfill({ json: { markedRead: 2 } });
+    const patch: (typeof patches)[number] = route.request().postDataJSON();
+    patches.push(patch);
+    const marked = notifications.filter((notification) =>
+      patch.all ? !notification.isRead : patch.ids?.includes(notification.id),
+    );
+    for (const notification of marked) notification.isRead = true;
+    await route.fulfill({ json: { markedRead: marked.length } });
   });
 
   await login(page, STUDENT_EMAIL, "/student");

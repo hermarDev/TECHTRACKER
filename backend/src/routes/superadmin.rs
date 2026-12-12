@@ -476,7 +476,7 @@ pub(super) async fn esc_list(
     Query(q): Query<PageQ>,
 ) -> Result<Json<serde_json::Value>> {
     auth.scope()?.require_superadmin()?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"EscalationCase\" WHERE TRUE");
     let mut data_query = QueryBuilder::new("SELECT e.escalation_case_id AS id,e.\"sourceType\"::text,e.\"sourceId\",e.\"raisedById\",e.\"studentId\",e.summary,e.\"policyDetails\",e.status::text,e.\"rulingNote\",e.\"ruledById\",e.\"ruledAt\"::timestamptz,e.\"createdAt\"::timestamptz,s.\"fullName\" AS \"studentName\",s.email AS \"studentEmail\",s.\"studentIdNo\",rb.\"fullName\" AS \"raisedName\",rb.role::text AS \"raisedRole\",ub.\"fullName\" AS \"ruledName\",ub.role::text AS \"ruledRole\",att.\"timeIn\"::timestamptz AS \"timeIn\",att.\"timeOut\"::timestamptz AS \"timeOut\",att.\"photoInKey\" AS \"photoInKey\",att.\"photoOutKey\" AS \"photoOutKey\",COALESCE(att.\"reviewerRemarks\",task_remark.body) AS \"coordinatorRemarks\",task.title AS \"taskTitle\" FROM \"EscalationCase\" e JOIN \"User\" s ON s.user_id=e.\"studentId\" JOIN \"User\" rb ON rb.user_id=e.\"raisedById\" LEFT JOIN \"User\" ub ON ub.user_id=e.\"ruledById\" LEFT JOIN \"AttendanceLog\" att ON e.\"sourceType\"::text='ATTENDANCE' AND att.attendance_log_id=e.\"sourceId\" LEFT JOIN \"TaskAssignment\" ta ON e.\"sourceType\"::text='TASK_REVIEW' AND ta.task_assignment_id=e.\"sourceId\" LEFT JOIN \"Task\" task ON task.task_id=ta.\"taskId\" LEFT JOIN LATERAL (SELECT tr.body FROM \"TaskRemark\" tr WHERE tr.\"assignmentId\"=ta.task_assignment_id AND tr.visibility::text='STUDENT_VISIBLE' ORDER BY tr.\"createdAt\" DESC LIMIT 1) task_remark ON TRUE WHERE TRUE");
@@ -1053,7 +1053,7 @@ async fn admins_list(
     Query(q): Query<AdminsQ>,
 ) -> Result<Json<serde_json::Value>> {
     auth.scope()?.require_superadmin()?;
-    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size);
+    let (page, ps, skip) = super::normalize_pagination(q.page, q.page_size)?;
     let mut count_query =
         QueryBuilder::new("SELECT COUNT(*) AS c FROM \"User\" WHERE role::text='ADMIN'");
     let mut data_query = QueryBuilder::new("SELECT u.user_id AS id,u.email,u.\"fullName\",u.phone,u.status::text,u.\"createdAt\"::timestamptz,(SELECT COUNT(*)::bigint FROM \"Batch\" b WHERE b.technical_staff_id=u.user_id) AS \"coordinatedBatches\",(SELECT COUNT(*)::bigint FROM \"LabRoom\" r WHERE r.\"assignedAdminId\"=u.user_id) AS \"assignedRooms\" FROM \"User\" u WHERE u.role::text='ADMIN'");
