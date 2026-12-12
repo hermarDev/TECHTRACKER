@@ -20,15 +20,18 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   type Condition,
   type DraftItem,
+  type InspectionReceipt,
   type Room,
   type RoomUnit,
   type RosterChange,
   type UndoEntry,
   type UnitFilter,
   computeChecklistCounts,
+  createDraftSessionId,
   createEmptyDraftItem,
   getBulkFunctioningCandidates,
   getUnitStatusLabel,
+  inspectionReceiptMatchesSubmission,
   matchesUnitFilter,
 } from "@/components/inspections/types";
 import { useInspectionDraft } from "@/components/inspections/useInspectionDraft";
@@ -505,15 +508,18 @@ function RoomChecklist({
           return;
         }
       }
+      const submissionPayload = {
+        roomId: room.id,
+        summaryNote: draft.summaryNote.trim() || null,
+        items,
+      };
       const res = await fetch("/api/inspections", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: abort.signal,
         body: JSON.stringify({
-          roomId: room.id,
+          ...submissionPayload,
           retryId: draft.sessionId,
-          summaryNote: draft.summaryNote.trim() || null,
-          items,
         }),
       });
       if (res.status === 401) {
@@ -522,6 +528,7 @@ function RoomChecklist({
       }
       const payload = (await res.json()) as {
         error?: string;
+        inspection?: InspectionReceipt;
         rosterChanges?: RosterChange[];
         roomUnits?: RoomUnit[];
       };
@@ -539,6 +546,21 @@ function RoomChecklist({
       }
       if (!res.ok) {
         const message = payload.error ?? "The inspection could not be submitted.";
+        setSubmitError(message);
+        toast.error(message);
+        return;
+      }
+      if (
+        payload.inspection &&
+        Array.isArray(payload.inspection.items) &&
+        !inspectionReceiptMatchesSubmission(payload.inspection, submissionPayload)
+      ) {
+        updateDraft((prev) => ({
+          ...prev,
+          sessionId: createDraftSessionId(),
+        }));
+        const message =
+          "An earlier Lab Inspection submission from this draft was already saved, so your newer edits were kept instead of discarding this draft. Review your changes and submit again to save a new Lab Inspection, or reset this draft.";
         setSubmitError(message);
         toast.error(message);
         return;

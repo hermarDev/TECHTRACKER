@@ -7,18 +7,17 @@ import {
   readDraftPhotos,
   writeDraftPhoto,
 } from "@/lib/inspection-draft-photos";
-import { type InspectionDraft, getDraftStorageKey } from "./types";
+import {
+  type InspectionDraft,
+  createDraftSessionId,
+  getDraftStorageKey,
+} from "./types";
 
 export type DraftSaveStatus = "idle" | "saved" | "restored" | "screen-only";
 
 function createEmptyDraft(): InspectionDraft {
   return {
-    sessionId:
-      typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-            byte.toString(16).padStart(2, "0")
-          ).join(""),
+    sessionId: createDraftSessionId(),
     summaryNote: "",
     items: {},
   };
