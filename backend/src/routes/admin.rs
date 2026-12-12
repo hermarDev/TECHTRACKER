@@ -269,7 +269,7 @@ async fn reports(
     let (rows, total): (Vec<ReportRow>, i64) = match kind.as_deref() {
         Some("task-progress") => {
             let mut data_query = QueryBuilder::new(
-                "SELECT COALESCE(b.name,'Unassigned batch') AS batch, COALESCE(b.section,'') AS section, 'Task Progress' AS metric, a.status::text AS value, u.\"fullName\" || ' - ' || t.title AS label FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.task_id=a.\"taskId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.batch_id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
+                "SELECT COALESCE(b.name,'Unassigned batch') AS batch, COALESCE(NULLIF(u.section,''), b.section, '') AS section, 'Task Progress' AS metric, a.status::text AS value, u.\"fullName\" || ' - ' || t.title AS label FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.task_id=a.\"taskId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.batch_id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
             );
             let mut count_query = QueryBuilder::new(
                 "SELECT COUNT(*) AS c FROM \"TaskAssignment\" a JOIN \"Task\" t ON t.task_id=a.\"taskId\" JOIN \"User\" u ON u.user_id=a.\"studentId\" LEFT JOIN \"Batch\" b ON b.batch_id=COALESCE(t.\"batchId\", u.\"batchId\") WHERE TRUE",
@@ -300,12 +300,35 @@ async fn reports(
                     .push(" AND COALESCE(t.\"batchId\", u.\"batchId\")=")
                     .push_bind(bid);
             }
+            if let Some(section) = q
+                .section
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                data_query.push(" AND u.section=").push_bind(section);
+                count_query.push(" AND u.section=").push_bind(section);
+            }
+            for query in [&mut data_query, &mut count_query] {
+                if let Some(d) = date_from {
+                    query
+                        .push(" AND (a.\"createdAt\" AT TIME ZONE 'UTC') >= (")
+                        .push_bind(d)
+                        .push("::date::timestamp AT TIME ZONE 'Asia/Manila')");
+                }
+                if let Some(d) = date_to {
+                    query
+                        .push(" AND (a.\"createdAt\" AT TIME ZONE 'UTC') < ((")
+                        .push_bind(d)
+                        .push("::date + 1)::timestamp AT TIME ZONE 'Asia/Manila')");
+                }
+            }
             let total = count_query
                 .build()
                 .fetch_one(&state.db)
                 .await?
                 .try_get("c")?;
-            data_query.push(" ORDER BY a.\"createdAt\" DESC");
+            data_query.push(" ORDER BY a.\"createdAt\" DESC, a.task_assignment_id ASC");
             apply_report_limit(&mut data_query, is_export, page_size, skip);
             (
                 report_rows(data_query.build().fetch_all(&state.db).await?, false)?,

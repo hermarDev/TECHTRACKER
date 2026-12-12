@@ -13,6 +13,7 @@ const password = randomUUID();
 const passwordHash = hash(password, 4);
 const users: string[] = [];
 const batches: string[] = [];
+const tasks: string[] = [];
 const importedEmails: string[] = [];
 
 async function api(path: string, cookie?: string, method = "GET", body?: object) {
@@ -81,8 +82,10 @@ function importForm(csv: string, batchId: string, duplicateResolution: string) {
 
 afterAll(async () => {
   await db.auditLog.deleteMany({
-    where: { OR: [{ actorId: { in: users } }, { entityId: { in: [...users, ...batches] } }] },
+    where: { OR: [{ actorId: { in: users } }, { entityId: { in: [...users, ...batches, ...tasks] } }] },
   });
+  await db.notification.deleteMany({ where: { userId: { in: users } } });
+  await db.task.deleteMany({ where: { id: { in: tasks } } });
   await db.conversationMember.deleteMany({ where: { userId: { in: users } } });
   await db.passwordResetToken.deleteMany({ where: { user: { email: { in: importedEmails } } } });
   await db.emailOutbox.deleteMany({ where: { toEmail: { in: importedEmails } } });
@@ -371,4 +374,161 @@ it("GH #77: records exactly one audit entry per verification, student status/tra
       where: { entityId: pending.id, action: "STUDENT_BATCH_TRANSFERRED" },
     }),
   ).toBe(2);
+});
+
+it("GH #75: filters task-progress by Student section and inclusive Manila assignment creation dates across JSON, CSV, and PDF", async () => {
+  const head = await actor("SUPERADMIN");
+  const staff1 = await actor("ADMIN");
+  const staff2 = await actor("ADMIN");
+  const batchA = await batch(staff1.id, "BSIT-4A");
+  const batchB = await batch(staff2.id, "BSIT-4B");
+
+  const stuA1 = await actor("STUDENT", {
+    batchId: batchA.id,
+    fullName: "SecA Student",
+    section: "BSIT-4A",
+  });
+  const stuA2 = await actor("STUDENT", {
+    batchId: batchA.id,
+    fullName: "SecB Student",
+    section: "BSIT-4B",
+  });
+  const stuOther = await actor("STUDENT", {
+    batchId: batchB.id,
+    fullName: "Other Staff Student",
+    section: "BSIT-4A",
+  });
+
+  const boundaries = [
+    { name: "BeforeFrom", at: new Date("2026-10-09T15:59:59Z"), bothSections: true },
+    { name: "AtFromStart", at: new Date("2026-10-09T16:00:00Z"), bothSections: true },
+    { name: "Mid1", at: new Date("2026-10-10T01:00:00Z"), bothSections: false },
+    { name: "Mid2", at: new Date("2026-10-10T02:00:00Z"), bothSections: false },
+    { name: "Mid3", at: new Date("2026-10-10T03:00:00Z"), bothSections: false },
+    { name: "Mid4", at: new Date("2026-10-10T04:00:00Z"), bothSections: false },
+    { name: "AtToEnd", at: new Date("2026-10-11T15:59:59Z"), bothSections: true },
+    { name: "AfterTo", at: new Date("2026-10-11T16:00:00Z"), bothSections: true },
+  ];
+
+  const run = randomUUID().slice(0, 8);
+  for (const { name, at, bothSections } of boundaries) {
+    const task = await db.task.create({
+      data: {
+        title: `Task ${name} ${run}`,
+        instructions: "Boundary test",
+        deadline: new Date("2026-10-15T00:00:00Z"),
+        batchId: batchA.id,
+        createdById: staff1.id,
+        assignments: {
+          create: bothSections
+            ? [
+                { studentId: stuA1.id, status: "ASSIGNED", createdAt: at },
+                { studentId: stuA2.id, status: "SUBMITTED", createdAt: at },
+              ]
+            : [{ studentId: stuA1.id, status: "ASSIGNED", createdAt: at }],
+        },
+      },
+    });
+    tasks.push(task.id);
+  }
+
+  const otherTask = await db.task.create({
+    data: {
+      title: `Other Task ${run}`,
+      instructions: "Scope check",
+      deadline: new Date("2026-10-15T00:00:00Z"),
+      batchId: batchB.id,
+      createdById: staff2.id,
+      assignments: {
+        create: [{ studentId: stuOther.id, status: "ASSIGNED", createdAt: new Date("2026-10-09T16:00:00Z") }],
+      },
+    },
+  });
+  tasks.push(otherTask.id);
+
+  const baseParams = `type=task-progress&dateFrom=2026-10-10&dateTo=2026-10-11`;
+  const secAPage1 = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4A&page=1&pageSize=5`,
+    staff1.cookie,
+  );
+  expect(secAPage1.status).toBe(200);
+  const secABody1 = await secAPage1.json();
+  expect(secABody1).toMatchObject({ total: 6, totalPages: 2, page: 1, pageSize: 5 });
+  expect(secABody1.data).toHaveLength(5);
+
+  const secAPage2 = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4A&page=2&pageSize=5`,
+    staff1.cookie,
+  );
+  const secABody2 = await secAPage2.json();
+  expect(secABody2.data).toHaveLength(1);
+  const secALabels = [...secABody1.data, ...secABody2.data].map((r: { label: string }) => r.label);
+  expect(secALabels[0]).toContain("SecA Student - Task AtToEnd");
+  expect(secALabels[5]).toContain("SecA Student - Task AtFromStart");
+
+  const secACsv = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4A&format=csv`,
+    staff1.cookie,
+  );
+  expect(secACsv.status).toBe(200);
+  expect((await secACsv.text()).trim().split("\n")).toHaveLength(7);
+
+  const secBJsonRes = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4B`,
+    staff1.cookie,
+  );
+  expect(secBJsonRes.status).toBe(200);
+  const secBBody = await secBJsonRes.json();
+  expect(secBBody.total).toBe(2);
+  expect(secBBody.data).toEqual([
+    expect.objectContaining({
+      section: "BSIT-4B",
+      value: "SUBMITTED",
+      label: expect.stringContaining("SecB Student - Task AtToEnd"),
+    }),
+    expect.objectContaining({
+      section: "BSIT-4B",
+      value: "SUBMITTED",
+      label: expect.stringContaining("SecB Student - Task AtFromStart"),
+    }),
+  ]);
+
+  const csvRes = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4B&format=csv`,
+    staff1.cookie,
+  );
+  expect(csvRes.status).toBe(200);
+  const csvLines = (await csvRes.text()).trim().split("\n");
+  expect(csvLines).toHaveLength(3);
+  expect(csvLines[1]).toContain("BSIT-4B");
+  expect(csvLines[1]).toContain("SecB Student - Task AtToEnd");
+  expect(csvLines[2]).toContain("SecB Student - Task AtFromStart");
+
+  const pdfRes = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchA.id}&section=BSIT-4B&format=pdf`,
+    staff1.cookie,
+  );
+  expect(pdfRes.status).toBe(200);
+  expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+  const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+  expect(Buffer.from(pdfBytes.slice(0, 5)).toString("ascii")).toBe("%PDF-");
+
+  // Role and Batch scope preserved
+  const staff1UnfilteredBatch = await api(
+    `/api/admin/reports?${baseParams}&section=BSIT-4A`,
+    staff1.cookie,
+  );
+  expect((await staff1UnfilteredBatch.json()).total).toBe(6);
+
+  const staff1ForeignBatch = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchB.id}&section=BSIT-4A`,
+    staff1.cookie,
+  );
+  expect((await staff1ForeignBatch.json()).total).toBe(0);
+
+  const headForeignBatch = await api(
+    `/api/admin/reports?${baseParams}&batchId=${batchB.id}&section=BSIT-4A`,
+    head.cookie,
+  );
+  expect((await headForeignBatch.json()).total).toBe(1);
 });
