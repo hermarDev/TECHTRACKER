@@ -1,0 +1,97 @@
+import "dotenv/config";
+import { randomUUID } from "node:crypto";
+import { PrismaClient, type Role } from "@prisma/client";
+import { hash } from "bcryptjs";
+import { afterAll, expect, it } from "vitest";
+import { buildUniquePng } from "./png-fixture";
+
+const db = new PrismaClient();
+const base = process.env.RUST_BACKEND_URL ?? "http://127.0.0.1:8080";
+const password = randomUUID();
+const passwordHash = hash(password, 10);
+const users: string[] = [];
+const batches: string[] = [];
+
+async function api(path: string, cookie?: string, method = "GET", body?: object) {
+  const headers = new Headers(cookie ? { cookie } : undefined);
+  if (body && !(body instanceof FormData)) headers.set("content-type", "application/json");
+  return fetch(`${base}${path}`, {
+    method,
+    headers,
+    body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+  });
+}
+
+async function actor(role: Role, batchId?: string) {
+  const email = `audit15-a-${randomUUID()}@example.test`;
+  const user = await db.user.create({
+    data: { role, batchId, email, fullName: "Attendance Fixture", passwordHash: await passwordHash, status: "ACTIVE" },
+  });
+  users.push(user.id);
+  const login = await api("/api/auth/login", undefined, "POST", { email, password });
+  expect(login.status).toBe(200);
+  const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
+  expect(cookie).toMatch(/^techtracker_session=/);
+  return { ...user, cookie: cookie! };
+}
+
+async function batch(technicalStaffId: string) {
+  const group = await db.batch.create({
+    data: { technicalStaffId, name: `Audit 15 ${randomUUID()}`, section: "A", academicYear: "2026-2027" },
+  });
+  batches.push(group.id);
+  return group;
+}
+
+async function punch(cookie: string, fields: Record<string, string>) {
+  const form = new FormData();
+  const bytes = new Uint8Array(buildUniquePng(randomUUID()));
+  form.set("photo", new Blob([bytes], { type: "image/png" }), "evidence.png");
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  return api("/api/attendance", cookie, "POST", form);
+}
+
+afterAll(async () => {
+  await db.notification.deleteMany({ where: { userId: { in: users } } });
+  await db.attendanceLog.deleteMany({ where: { batchId: { in: batches } } });
+  await db.auditLog.deleteMany({ where: { actorId: { in: users } } });
+  await db.user.updateMany({ where: { id: { in: users } }, data: { batchId: null } });
+  await db.batch.deleteMany({ where: { id: { in: batches } } });
+  await db.user.deleteMany({ where: { id: { in: users } } });
+  await db.$disconnect();
+});
+
+it("closes Time-In for an inactive Batch while allowing existing Time-Out", async () => {
+  const staff = await actor("ADMIN");
+  const group = await batch(staff.id);
+  const closing = await actor("STUDENT", group.id);
+  const stale = await actor("STUDENT", group.id);
+  const schedule = await db.schedule.create({
+    data: { batchId: group.id, label: "Duty", startTime: "00:00", endTime: "23:59" },
+  });
+  const current = "/api/attendance/current-duty";
+  const openPage = await api(current, stale.cookie);
+  expect(openPage.status).toBe(200);
+  const { canTimeIn, shiftDate } = await openPage.json();
+  expect(canTimeIn).toBe(true);
+  const timeIn = { action: "TIME_IN", scheduleId: schedule.id, shiftDate };
+  const opened = await punch(closing.cookie, timeIn);
+  expect(opened.status).toBe(201);
+  const { receipt } = await opened.json();
+
+  await db.batch.update({ where: { id: group.id }, data: { isActive: false } });
+  const inactive = await api(current, stale.cookie);
+  expect(inactive.status).toBe(200);
+  expect.soft(await inactive.json()).toMatchObject({ canTimeIn: false, schedules: [] });
+  expect.soft((await punch(stale.cookie, timeIn)).status).toBe(409);
+  const history = await api("/api/attendance", stale.cookie);
+  expect(history.status).toBe(200);
+  expect.soft((await history.json()).items).toEqual([]);
+
+  const open = await api(current, closing.cookie);
+  expect(open.status).toBe(200);
+  expect(await open.json()).toMatchObject({ canTimeIn: false, canTimeOut: true, openSession: { id: receipt.id } });
+  const closed = await punch(closing.cookie, { action: "TIME_OUT", attendanceId: receipt.id });
+  expect(closed.status).toBe(200);
+  expect(await closed.json()).toMatchObject({ attendance: { timeOut: expect.any(String) }, currentDuty: { canTimeIn: false, canTimeOut: false } });
+}, 25_000);

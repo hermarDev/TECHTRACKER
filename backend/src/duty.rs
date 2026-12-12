@@ -476,11 +476,17 @@ pub async fn time_in(
     // Serialize Time-In requests for this student, including simultaneous submissions.
     let mut tx = db.begin().await?;
     // Batch edits take an exclusive Batch row lock before replacing the Schedule window.
-    sqlx::query(r#"SELECT batch_id FROM "Batch" WHERE batch_id=$1 FOR SHARE"#)
-        .bind(input.batch_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let batch_active: bool =
+        sqlx::query_scalar(r#"SELECT "isActive" FROM "Batch" WHERE batch_id=$1 FOR SHARE"#)
+            .bind(input.batch_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    if !batch_active {
+        return Err(AppError::Conflict(
+            "This Batch is inactive. Time-In is closed.".into(),
+        ));
+    }
     let sched = sqlx::query(
         r#"SELECT "startTime","endTime","graceMinutes" FROM "Schedule"
            WHERE schedule_id=$1 AND "batchId"=$2 AND "isActive"=true"#,

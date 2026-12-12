@@ -293,7 +293,7 @@ async fn current_duty_payload(
     let schedules_query = async {
         match batch_id.as_deref() {
         Some(batch_id) => {
-            sqlx::query("SELECT schedule_id AS id,label,\"startTime\",\"endTime\",\"graceMinutes\",\"batchId\" FROM \"Schedule\" WHERE \"batchId\"=$1 AND \"isActive\"=true ORDER BY label ASC")
+            sqlx::query("SELECT s.schedule_id AS id,s.label,s.\"startTime\",s.\"endTime\",s.\"graceMinutes\",s.\"batchId\" FROM \"Schedule\" s JOIN \"Batch\" b ON b.batch_id=s.\"batchId\" WHERE s.\"batchId\"=$1 AND s.\"isActive\" AND b.\"isActive\" ORDER BY s.label ASC")
                 .bind(batch_id)
                 .fetch_all(&state.db)
                 .await
