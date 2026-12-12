@@ -75,6 +75,14 @@ export const CONDITION_LABELS: Record<Condition, string> = {
   NEEDS_REPAIR: "Needs repair",
 };
 
+export function createDraftSessionId(): string {
+  return typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+}
+
 export function createEmptyDraftItem(): DraftItem {
   return {
     condition: null,
@@ -223,4 +231,79 @@ export function summarizeInspectionFindings(
   const breakdown = parts.length > 0 ? parts.join(" · ") : null;
 
   return { total, functioning, maintenance, repair, flagged, photos, headline, breakdown };
+}
+
+export type InspectionSubmissionItem = {
+  unitId: string;
+  condition: Condition;
+  remarks: string | null;
+  photoKey: string | null;
+};
+
+export type InspectionSubmissionPayload = {
+  roomId: string;
+  summaryNote: string | null;
+  items: InspectionSubmissionItem[];
+};
+
+export type InspectionReceipt = {
+  id: string;
+  roomId?: string;
+  summaryNote?: string | null;
+  items?: Array<{
+    unitId: string;
+    condition: string;
+    remarks?: string | null;
+    photoKey?: string | null;
+  }>;
+};
+
+function normalizeOptionalString(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Compares a server inspection receipt against the current submission payload
+ * by unit ID so unit ordering and whitespace do not cause false conflicts.
+ */
+export function inspectionReceiptMatchesSubmission(
+  receipt: InspectionReceipt,
+  submission: InspectionSubmissionPayload,
+): boolean {
+  if (receipt.roomId !== undefined && receipt.roomId !== submission.roomId) {
+    return false;
+  }
+  if (
+    normalizeOptionalString(receipt.summaryNote) !==
+    normalizeOptionalString(submission.summaryNote)
+  ) {
+    return false;
+  }
+  if (!Array.isArray(receipt.items) || receipt.items.length !== submission.items.length) {
+    return false;
+  }
+
+  const receiptByUnit = new Map<
+    string,
+    { condition: string; remarks: string | null; photoKey: string | null }
+  >();
+  for (const item of receipt.items) {
+    if (receiptByUnit.has(item.unitId)) return false;
+    receiptByUnit.set(item.unitId, {
+      condition: item.condition,
+      remarks: normalizeOptionalString(item.remarks),
+      photoKey: normalizeOptionalString(item.photoKey),
+    });
+  }
+
+  for (const item of submission.items) {
+    const saved = receiptByUnit.get(item.unitId);
+    if (!saved) return false;
+    if (saved.condition !== item.condition) return false;
+    if (saved.remarks !== normalizeOptionalString(item.remarks)) return false;
+    if (saved.photoKey !== normalizeOptionalString(item.photoKey)) return false;
+  }
+
+  return true;
 }
